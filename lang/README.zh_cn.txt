@@ -1,4 +1,4 @@
-aVim ("Agentic Vim") 的 README.txt，Vim 9.2 版本的分支。
+aVim ("Agentic Vim") 的 README.txt，0.1.0 版，Vim 9.2.1514 的分支。
 
 
 什么是 aVIM？

@@ -1,4 +1,4 @@
-README.txt for aVim ("Agentic Vim"), a fork of version 9.2 of Vim.
+README.txt for aVim ("Agentic Vim") version 0.1.0, a fork of Vim 9.2.1514.
 
 
 WHAT IS aVIM?

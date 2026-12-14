@@ -6379,6 +6379,7 @@ avim-push-error	avim.txt	/*avim-push-error*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*
+avim-version	avim.txt	/*avim-version*
 avim.txt	avim.txt	/*avim.txt*
 avoid-hit-enter	version5.txt	/*avoid-hit-enter*
 aw	motion.txt	/*aw*

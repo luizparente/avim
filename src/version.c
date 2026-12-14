@@ -3974,6 +3974,14 @@ list_version(void)
      */
     init_longVersion();
     msg(longVersion);
+    // aVim is a fork of Vim: keep the Vim version it is based on visible.
+    msg_puts(_("\nBased on Vim "));
+    msg_puts(Version);
+    if (highest_patch() != 0)
+    {
+	msg_puts(".");
+	msg_outnum((long)highest_patch());
+    }
 #ifdef MSWIN
 # ifdef FEAT_GUI_MSWIN
 #  ifdef VIMDLL
@@ -4278,7 +4286,8 @@ intro_message(
 	N_("aVim - Agentic Vim"),
 	"",
 	N_("version "),
-	N_("a fork of Vim, by Bram Moolenaar et al."),
+	N_("based on Vim "),
+	N_("Vim is a creation of Bram Moolenaar et al."),
 #ifdef MODIFIED_BY
 	" ",
 #endif
@@ -4299,6 +4308,7 @@ intro_message(
 #ifdef FEAT_GUI
     static char	*(gui_lines[]) =
     {
+	NULL,
 	NULL,
 	NULL,
 	NULL,
@@ -4364,7 +4374,8 @@ intro_message(
 		    p = N_("menu  Help->Sponsor           for information    ");
 	    }
 	    if (*p != NUL)
-		do_intro_line(row, (char_u *)_(p), i == 2, 0);
+		do_intro_line(row, (char_u *)_(p),
+						     i == 2 ? 1 : i == 3 ? 2 : 0, 0);
 	    ++row;
 	}
     }
@@ -4378,7 +4389,7 @@ intro_message(
 do_intro_line(
     int		row,
     char_u	*mesg,
-    int		add_version,
+    int		add_version,	// 1: add the aVim version, 2: add the Vim version
     int		attr)
 {
     char_u	vers[20];
@@ -4401,7 +4412,12 @@ do_intro_line(
 
     // Center the message horizontally.
     col = vim_strsize(mesg);
-    if (add_version)
+    if (add_version == 1)
+    {
+	vim_strncpy(vers, (char_u *)AVIM_VERSION, sizeof(vers) - 1);
+	col += (int)STRLEN(vers);
+    }
+    else if (add_version == 2)
     {
 	STRCPY(vers, mediumVersion);
 	if (highest_patch())

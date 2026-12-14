@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 9.2.  Last change: 2026 Dec 14
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 14
 
 
 		  aVim REFERENCE MANUAL
@@ -9,6 +9,15 @@ aVim, the Agentic Vim window layout.			*avim* *aVim*
 aVim is a fork of Vim.  Everything in Vim still works, this file describes
 what aVim adds.  The rest of the help files are the ones of Vim, they apply
 to aVim as well.  aVim is maintained by Luiz Parente.
+
+							*avim-version*
+This is aVim version 0.1.0.  It is based on Vim 9.2.1514, the patch level is
+the one in the "Included patches" line of `:version`.  aVim has its own
+version number, it is shown at the top of the |:intro| screen and in the first
+line of `:version`, which also tells which Vim version aVim is based on.  The
+number of the Vim version is the one that |v:version|, |has()| and
+`:help version9` refer to, so scripts and plugins keep working: they never see
+the aVim version.
 
 1. Panels			|avim-panels|
 2. Moving between panels	|avim-keys|

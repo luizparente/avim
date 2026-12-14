@@ -1,4 +1,4 @@
-aVim ("Agentic Vim") 用 README.txt: Vim バージョン 9.2 のフォーク
+aVim ("Agentic Vim") 用 README.txt: バージョン 0.1.0、Vim 9.2.1514 のフォーク
 
 
 aVIM とは？

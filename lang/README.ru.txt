@@ -1,4 +1,4 @@
-README.txt для aVim ("Agentic Vim"), форка Vim версии 9.2.
+README.txt для aVim ("Agentic Vim"), версии 0.1.0, форка Vim 9.2.1514.
 
 
 ЧТО ТАКОЕ aVIM?

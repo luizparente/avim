@@ -1,4 +1,4 @@
-README.txt за aVim („Agentic Vim“), форк верзије 9.2 едитора Vim.
+README.txt за aVim („Agentic Vim“), верзије 0.1.0, форк едитора Vim 9.2.1514.
 
 
 ШТА ЈЕ aVIM?

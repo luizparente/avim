@@ -56,10 +56,14 @@
  * VIM_VERSION_MEDIUM is used for the startup-screen.
  * VIM_VERSION_LONG is used for the ":version" command and "Vim -h".
  */
+// The aVim version.  The Vim version it is based on is VIM_VERSION_MAJOR,
+// VIM_VERSION_MINOR and the patch level in version.c.  "v:version" keeps
+// reporting the Vim version, so that plugins keep working.
+#define AVIM_VERSION	      "0.1.0"
 #define VIM_VERSION_NODOT     "avim" VIM_VERSION_MAJOR_STR VIM_VERSION_MINOR_STR
 #define VIM_VERSION_SHORT     VIM_VERSION_MAJOR_STR "." VIM_VERSION_MINOR_STR
 #define VIM_VERSION_MEDIUM    VIM_VERSION_SHORT
-#define VIM_VERSION_LONG_ONLY "aVim - Agentic Vim " VIM_VERSION_MEDIUM
+#define VIM_VERSION_LONG_ONLY "aVim - Agentic Vim " AVIM_VERSION
 #define VIM_VERSION_LONG_HEAD VIM_VERSION_LONG_ONLY " (" VIM_VERSION_DATE_ONLY
 #define VIM_VERSION_LONG      VIM_VERSION_LONG_HEAD ")"
 #define VIM_VERSION_LONG_DATE VIM_VERSION_LONG_HEAD ", compiled "

@@ -7,6 +7,8 @@
 A fork of [Vim](https://github.com/vim/vim) for those who take
 an AI-first approach to programming.
 
+**Version 0.1.0**, based on Vim 9.2.1514.
+
 If you:
 
 1. Code primarily with AI,

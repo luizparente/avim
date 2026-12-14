@@ -19,6 +19,7 @@ to aVim as well.  aVim is maintained by Luiz Parente.
 6. Colors			|avim-colors|
 7. Disabling			|avim-disable|
 8. Names and environment	|avim-names|
+9. Commit Dialog		|avim-commit|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -50,14 +51,15 @@ File Explorer		In the same place as the Diff Explorer, you choose
 			which one is shown.  Lists all the files, see
 			|avim-file-explorer|.
 Main Panel		Has tabs, see |avim-tabs|.  The first tab, the Agent,
-			is a |terminal| window.  This is where an AI harness
-			runs.  For now it starts the 'shell', like the
-			Built-In Terminal does.  The other tabs are files.
+			is where an AI harness runs, in a |terminal| window.
+			It starts with a choice of harness, see
+			|avim-harness|.  The other tabs are files.
 Built-In Terminal	A |terminal| window below the Main Panel.
 
-The cursor starts in the Main Panel, in Terminal-Job mode.  Everything you
-type goes to the job, as in any |terminal| window.  To use the keys below,
-first go to Terminal-Normal mode with CTRL-\ CTRL-N or CTRL-W N, see
+The cursor starts in the Main Panel, on the choice of harness.  Once a harness
+runs the cursor is in Terminal-Job mode, everything you type goes to the job,
+as in any |terminal| window.  To use the keys below, first go to
+Terminal-Normal mode with CTRL-\ CTRL-N or CTRL-W N, see
 |Terminal-mode|.  This mode and Normal mode are called "Standard Mode" here,
 in contrast to Insert mode and Terminal-Job mode.
 
@@ -77,10 +79,11 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Tab>		Go to the next panel: Diff Explorer, Main Panel,
 			Built-In Terminal, then the Diff Explorer again.
 	<Space>d	Go to the Diff Explorer.
-	<Space>e	Go to the File Explorer.
+	<Space>f	Go to the File Explorer.
 	<Space>t	Go to the Built-In Terminal.
 	<Space>m	Go to the Main Panel.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
+	<Space>c	Open the Commit Dialog, see |avim-commit|.
 
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
@@ -89,8 +92,15 @@ moves the cursor right.  All other Vim keys are unchanged.
 When arriving in a terminal panel you are in Terminal-Normal mode.  Use "i" or
 "a" to start typing in the job.  In the Built-In Terminal <Esc> goes back to
 Terminal-Normal mode, so that <Space> and <Tab> work for the panels again.  In
-the Main Panel <Esc> goes to the job, an agent has its own use for it, use
-CTRL-\ CTRL-N there.  A terminal does not show new output while in
+the Main Panel <Esc> goes to the job, an agent has its own use for it.
+							*avim-shift-escape*
+CTRL-] leaves the job in the Main Panel and in the Built-In Terminal, so that
+the keys above work again.  This works in every terminal, and agent harnesses
+do not use the key.  <S-Esc> (Shift and Escape) does the same, but needs a
+terminal that tells Vim about the Shift key (kitty, WezTerm, foot, iTerm2,
+Ghostty, xterm with modifyOtherKeys).  Many others send a plain <Esc> for it,
+which the Main Panel passes to the job.  CTRL-\ CTRL-N works as well.  To use
+any other key see |g:avim_leave_key|.  A terminal does not show new output while in
 Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
 mode, so that the Main Panel and the Built-In Terminal keep updating while the
 cursor is in another panel.
@@ -118,6 +128,46 @@ Agent, on the far left.  There is a tab for every file that is opened in the
 Main Panel, either from the Diff Explorer or with a command such as `:edit`.
 A "+" after the name of a file means it has changes that are not written.
 
+							*avim-harness*
+The Agent tab does not start a program by itself.  It shows a choice of
+harness, at the top-left of the Main Panel: >
+
+		Choose the agent harness
+
+	 > 1  Claude     starts `claude`
+	   2  Copilot    starts `copilot`
+	   3  Other...   type the command to start
+<
+Use j and k (or the arrow keys) to move, <CR> to start the selected one, or
+press the number.  Claude starts `claude` and Copilot starts `copilot`, when
+the command is not in $PATH you get a message and the choice stays.  Other
+asks for a command, which is run by the shell like any command that is typed
+there, with its arguments.  <Esc> in the question or an empty answer goes back
+to the choice.
+
+The program runs in the Agent tab, in place of the choice, until it ends.  The
+choice is not remembered yet, it comes again the next time aVim is started.
+
+							*g:avim_harness*
+To skip the choice, put the command in this variable in your |vimrc|: >
+	let g:avim_harness = 'claude --continue'
+<	It is run in the Agent tab when aVim starts, with a shell, like "Other".
+
+							*g:avim_commit_key*
+							*g:avim_leave_key*
+What a terminal sends for a key differs, some cannot tell CTRL-Shift-C from
+CTRL-C or Shift-Escape from <Escape>.  These variables add keys of your
+choice, in your |vimrc|, each a key notation or a |List| of them: >
+	let g:avim_commit_key = '<C-g>'
+	let g:avim_leave_key = ['<F9>', '<C-Space>']
+<	g:avim_commit_key	opens the Commit Dialog, in Standard Mode and
+				in the job of a terminal panel.
+	g:avim_leave_key	leaves the job in the Main Panel and in the
+				Built-In Terminal.
+The keys come on top of the ones that are already there.  Choose a key that
+the harness you run does not use, and that your terminal sends to aVim.  To
+see what a key sends, type CTRL-V and then the key in Insert mode.
+
 <S-Tab> shows the next tab, after the last one it is the Agent again.  It also
 works when the cursor is in another panel, the cursor stays there.  The job in
 the Agent keeps running while another tab is shown.
@@ -142,7 +192,7 @@ started in, with the number of added and deleted lines (`git diff HEAD
 --numstat`).  The files are in a tree, with the directories that have changed
 files in them.  Everything is closed at first: >
 
-	 Changes (3)
+	 Diff Explorer (3)
 
 	  sub                          1
 	  M a.txt                  +2 -1
@@ -196,7 +246,7 @@ directories in the current directory: >
 <
 Hidden files are shown, the ".git" directory is not.  It also works outside of
 a git repository.  The keys are the ones of the Diff Explorer, see
-|avim-tree-keys|.  <Space>e goes to it, <Space>d goes back to the Diff
+|avim-tree-keys|.  <Space>f goes to it, <Space>d goes back to the Diff
 Explorer.  Both are in the same panel, they take turns.  Each remembers what
 is open and where the cursor was.
 
@@ -249,7 +299,7 @@ and the changes use these highlight groups.  They are defined with "default",
 a color scheme can change them:
 
 	AvimRibbon	the ribbon
-	AvimTitle	"Changes"
+	AvimTitle	the title of an explorer
 	AvimBranch	the branch name
 	AvimSection	the name of a directory
 	AvimCount	the number of changed files in a directory
@@ -309,5 +359,84 @@ work: >
 Your vimrc file (~/.vimrc or ~/.vim/vimrc) and the ~/.vim directory are the
 same as for Vim, so that your settings and plugins keep working.  The window
 title ends in "aVim" instead of "VIM".
+
+==============================================================================
+9. Commit Dialog					*avim-commit*
+
+CTRL-Shift-C (or <Space>c in Standard Mode) opens a dialog in the middle of
+the screen, over everything else, with a shadow behind it.  It also opens from
+the job in a terminal window.  The keys go to the dialog until it is closed.
+It does not open when there is nothing to commit or when the directory is not
+in a git repository.
+
+The terminal decides what CTRL-Shift-C sends.  Most send the same as for
+CTRL-C (some keep it for copying), then aVim
+cannot tell and <Space>c is the way.  In a terminal panel first leave the job
+with CTRL-], then <Space>c works.  To use any other key see
+|g:avim_commit_key|.  Terminals that report
+the Shift (kitty, WezTerm, foot, Alacritty, iTerm2, Ghostty, xterm with
+modifyOtherKeys) work.  The sequences are the keys <F20>, <F21> and <F22>,
+which are not used for anything else. >
+	 Committing to branch main.
+
+	 Files  (2 of 3 selected)
+	 [x] M a.txt                                          +2 -1
+	 [ ] ? new.txt
+	 [x] D sub/b.txt                                      +0 -1
+
+	 Commit message
+	 Fix the thing
+	 |
+
+	 [ ] Commit and push
+
+	                       Commit
+<
+The parts, in the order of <Tab>.  <S-Tab> goes back, and after the last part
+the first one comes again.  The focus is in the files when the dialog opens,
+every time.
+
+	1. The files: a list of all the files that are in the Diff Explorer.
+	   All of them are selected, they are in the commit.  The list scrolls.
+	   Keys:
+		j k <Down> <Up>		move the cursor
+		<PageDown> <PageUp>	move a page
+		g G <Home> <End>	first and last file
+		<Space> <CR> x		select or unselect the file
+		a			select all, or when all are selected
+					select none
+	2. The commit message, a text area.  Keys: the text, <CR> for a new
+	   line, <BS> <Del> <Left> <Right> <Up> <Down> <Home> <End>, CTRL-U
+	   (delete before the cursor), CTRL-K (delete after it) and CTRL-W
+	   (delete a word).  The first line is the subject.
+	3. "Commit and push".  <Space>, <CR> or x select it.  When selected the
+	   changes are pushed to the remote after the commit.  When not, only
+	   the commit is made.
+	4. The button.  It says "Commit", or "Commit and push" when that is
+	   selected.  <CR> or <Space> press it.
+
+<Esc> and CTRL-C close the dialog from every part, nothing is changed: the
+files are not staged or unstaged.  What was typed in the text area is there
+when the dialog is opened again.
+
+What is selected is only used when the button is pressed.  Then the selected
+files are staged (`git add`), the other ones are unstaged (`git reset`, also
+when they were staged before) and the commit is made with the message.  When
+this fails, for example because there is no message, nothing is selected, or a
+hook of git says no, the reason is shown above the button and the dialog stays.
+
+With "Commit and push" the push runs in the background, `git push` when the
+branch has an upstream.  When it has none the branch is pushed to "origin" (or
+the first remote) with `git push -u`.  git does not ask for a password in the
+background, a remote that needs one fails and the message says so.  The result
+is shown in a message for a few seconds.
+
+The colors are the groups AvimDlgNormal (the dialog), AvimDlgBorder,
+AvimDlgShadow, AvimDlgTitle, AvimDlgLabel, AvimDlgLabelFocus, AvimDlgInput (the
+text area), AvimDlgCursor, AvimDlgSel (the part that has the focus, the same
+green as the ribbon), AvimDlgSelNC (the line with the cursor in the files,
+when the focus is elsewhere), AvimDlgBtn, AvimDlgBtnFocus, AvimDlgDim and
+AvimDlgErr.  The colors of the status letters and of the counts are the ones
+of the Diff Explorer, see |avim-colors|.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

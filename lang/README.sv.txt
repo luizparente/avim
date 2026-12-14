@@ -1,139 +1,80 @@
-README.txt för version 9.1 av Vim: Vi IMproved.
+README.txt för aVim ("Agentic Vim"), en fork av version 9.2 av Vim.
 
 
-VAD ÄR VIM?
+VAD ÄR aVIM?
 
-Vim är en kraftigt förbättrad version av den gamla goda UNIX-editorn Vi.  Många nya
-funktioner har lagts till: ångra på flera nivåer, syntaxmarkering, kommandoradshistorik
-historik, onlinehjälp, stavningskontroll, filnamns komplettering, blockoperationer,
-skriptspråk etc.  Det finns också ett grafiskt användargränssnitt (GUI) tillgängligt.
-Vi-kompatibiliteten bibehålls dock, så de som har Vi "i fingrarna" kommer
-känna sig som hemma.  Se "runtime/doc/vi_diff.txt" för skillnader jämfört med Vi.
+aVim är en fork av Vim för dig som programmerar med AI i första hand.
 
-Denna editor är mycket användbar för att redigera program och andra vanliga textfiler.
-Alla kommandon ges med vanliga tangentbordstecken, så de som kan skriva
-med tio fingrar kan arbeta mycket snabbt.  Dessutom kan funktionsknapparna
-mappas till kommandon av användaren, och musen kan användas.
+Om du:
 
-Vim syftar också till att tillhandahålla en (mestadels) POSIX-kompatibel vi-implementering när
-kompileras med en minimal uppsättning funktioner (vanligtvis kallad vim.tiny), som används
-av många Linux-distributioner som standardvi-redigerare.
+1. Kodar huvudsakligen med AI,
+2. Nästan alltid bara granskar diffarna,
+3. Behöver ett bättre sätt att hantera flera agentsessioner och worktrees,
 
-Vim körs under MS-Windows (7, 8, 10, 11), macOS, Haiku, VMS och nästan alla
-varianter av UNIX.  Det bör inte vara särskilt svårt att porta till andra system.
-Äldre versioner av Vim körs på MS-DOS, MS-Windows 95/98/Me/NT/2000/XP/Vista,
-Amiga DOS, Atari MiNT, BeOS, RISC OS och OS/2.  Dessa underhålls inte längre.
+Välkommen hem.  aVim är gjort för dig.
 
+Vårt mål är en modern visuell upplevelse utan krångel med olika uppsättningar,
+konfigurationer och tredjepartsberoenden.  Allt är inbyggt och fungerar direkt.
 
-DISTRIBUTION
+    +------------------------------------------+
+    | aVim                                     |
+    +--------------+---------------------------+
+    |              | Agent | file1 | file2     |
+    |    Diff      +---------------------------+
+    |   Explorer   |        Main Panel         |
+    |              +---------------------------+
+    |              |    Built-In Terminal      |
+    |  * branch    |                           |
+    +--------------+---------------------------+
 
-Du kan ofta använda din favoritpakethanterare för att installera Vim.  På Mac och
-Linux är en liten version av Vim förinstallerad, men du behöver ändå installera Vim
-om du vill ha fler funktioner.
-
-Det finns separata distributioner för Unix, PC, Amiga och vissa andra system.
-Denna README.txt-fil medföljer runtime-arkivet.  Den innehåller
-dokumentation, syntaxfiler och andra filer som används vid körning.  För att köra
-Vim måste du skaffa antingen ett av binärarkiven eller ett källarkiv.
-Vilket du behöver beror på vilket system du vill köra det på och om du
-vill eller måste kompilera det själv.  Se "https://www.vim.org/download.php" för
-en översikt över de distributioner som för närvarande finns tillgängliga.
-
-Några populära ställen att hämta den senaste versionen av Vim:
-* Kolla in git-arkivet från github: https://github.com/vim/vim.
-* Hämta källkoden som ett arkiv: https://github.com/vim/vim/tags.
-* Hämta en Windows-körbar fil från vim-win32-installer-arkivet:
-  https://github.com/vim/vim-win32-installer/releases.
+Diff Explorer listar vad som har ändrats.  Main Panel kör din agent (Claude,
+Copilot eller valfritt kommando) i första fliken och öppnar filer, med
+ändringarna visade direkt i texten, i de andra flikarna.  Built-In Terminal
+finns under.  Panelerna syns alltid och kan inte stängas.
 
 
-KOMPILERING
+GENVÄGAR
 
-Om du har skaffat en binär distribution behöver du inte kompilera Vim.  Om du
-har skaffat en källkodsdistribution finns allt du behöver för att kompilera Vim i
-katalogen "src".  Se src/INSTALL för instruktioner.
+Det aVim lägger till i Vim, i standardläge (allt utom Insert-läget).  Alla
+andra Vim-tangenter är oförändrade.
 
+    Tab / Shift+Tab         nästa panel / nästa flik i Main Panel
+    Space d f t m           gå till Diff Explorer, File Explorer, Terminal,
+                            Main Panel
+    Space c, Ctrl+Shift+C   öppna Commit Dialog
+    Ctrl+], Shift+Esc       i en terminalpanel: lämna jobbet, så att
+                            tangenterna ovan fungerar igen
+    Esc                     i Built-In Terminal: sluta skriva
+    X                       stäng fliken för filen som visas
+    Shift+Piltangenter      hoppa till nästa eller föregående ändring i en fil
+    Enter / Space, l / h    i en explorer: öppna / stäng en katalog, öppna en
+                            fil
 
-INSTALLATION
-
-Se någon av dessa filer för systemspecifika instruktioner.  Antingen i
-READMEdir-katalogen (i arkivet) eller i toppkatalogen (om du packar upp en
-arkiv):
-
-README_ami.txt        Amiga
-README_unix.txt       Unix
-README_dos.txt        MS-DOS och MS-Windows
-README_mac.txt        Macintosh
-README_haiku.txt      Haiku
-README_vms.txt        VMS
-
-Det finns andra README_*.txt-filer, beroende på vilken distribution du använde.
-
-
-DOKUMENTATION
-
-Vim-tutorn är en timmes lång utbildningskurs för nybörjare.  Ofta kan den
-startas som "vimtutor".  Se ":help tutor" för mer information.
-
-Det bästa är att använda ":help" i Vim.  Om du ännu inte har en körbar fil, läs
-"runtime/doc/help.txt".  Den innehåller hänvisningar till andra dokumentationsfiler.
-Användarhandboken läses som en bok och rekommenderas för att lära sig använda Vim.  Se
-":help user-manual".
+Vissa terminaler skickar Ctrl+Shift+C som Ctrl+C och Shift+Esc som Esc; de
+andra tangenterna fungerar alltid.  För egna tangenter se "g:avim_commit_key"
+och "g:avim_leave_key" i ":help avim".
 
 
-KOPIERING
+INSTÄLLNINGAR  (i din ~/.vimrc)
 
-Vim är Charityware.  Du kan använda och kopiera det så mycket du vill, men du
-uppmuntras att göra en donation för att hjälpa föräldralösa barn i Uganda.  Läs filen
-"runtime/doc/uganda.txt" för mer information (skriv ":help uganda" i Vim).
-
-Sammanfattning av licensen: Det finns inga begränsningar för användning eller distribution av en
-oförändrad kopia av Vim.  Delar av Vim får också distribueras, men licenstexten
-texten måste alltid inkluderas.  För modifierade versioner gäller några begränsningar.
-Licensen är GPL-kompatibel, du kan kompilera Vim med GPL-bibliotek och
-distribuera det.
+    g:avim_harness      kommando att köra i fliken Agent, hoppar över frågan
+    g:avim_commit_key   extra tangenter som öppnar Commit Dialog
+    g:avim_leave_key    extra tangenter som lämnar jobbet i en terminalpanel
+    g:avim_icons        'plain' för markörer som fungerar i alla typsnitt
 
 
-SPONSRING
+BYGGA
 
-Att fixa buggar och lägga till nya funktioner tar mycket tid och ansträngning.  För att visa
-din uppskattning för arbetet och motivera utvecklarna att fortsätta arbeta med
-Vim, skicka gärna en donation.
+    cd src
+    ./configure --with-features=huge --enable-terminal --disable-gui --without-x
+    make
+    VIMRUNTIME=../runtime ./avim
 
-Pengarna du donerar kommer huvudsakligen att användas för att hjälpa barn i Uganda.  Se
-"runtime/doc/uganda.txt".  Men samtidigt ökar donationerna
-utvecklingsteamets motivation att fortsätta arbeta med Vim!
-
-För den senaste informationen om sponsring, se Vims webbplats:
-	https://www.vim.org/sponsor/
+Se "src/INSTALL" för installation och ":help avim" för allt annat.
 
 
-BIDRA
+MEDVERKANDE
 
-Om du vill hjälpa till att förbättra Vim, se filen CONTRIBUTING.md.
-
-
-INFORMATION
-
-Om du använder macOS kan du använda MacVim: https://macvim.org
-
-De senaste nyheterna om Vim finns på Vims hemsida:
-	https://www.vim.org/
-
-Om du har problem, ta en titt på Vims dokumentation eller tips:
-	https://www.vim.org/docs.php
-	https://vim.fandom.com/wiki/Vim_Tips_Wiki
-
-Om du fortfarande har problem eller andra frågor, använd någon av mailinglistorna
-för att diskutera dem med Vim-användare och utvecklare:
-	https://www.vim.org/maillist.php
-
-Om inget annat fungerar, rapportera buggar direkt till vim-dev-maillistan:
-	<vim-dev@vim.org>
-
-
-HUVUDFÖRFATTARE
-
-Det mesta av Vim har skapats av Bram Moolenaar <Bram@vim.org>, ":help Bram-Moolenaar"
-
-Skicka övriga kommentarer, patchar, blommor och förslag till vim-dev
-: <vim-dev@vim.org>
+aVim underhålls av Luiz Parente.  Editorn under huven är Vim, skapad av Bram
+Moolenaar och Vims bidragsgivare.  Vim är Charityware, se
+"runtime/doc/uganda.txt".

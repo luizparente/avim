@@ -120,6 +120,8 @@ def Layout()
   open_dirs = {diff: {}, files: {}}
   view_items = {diff: {}, files: {}}
   cursor_key = {diff: '', files: ''}
+  tabs = []
+  picker_buf = 0
 
   var left_width = max([28, min([44, &columns / 4])])
   var term_rows = max([6, &lines / 4])
@@ -127,11 +129,15 @@ def Layout()
   only!
 
   # Main Panel: takes the whole window first, the others are split off it.
-  # Its first tab is the Agent.
-  terminal ++curwin
+  # Its first tab is the Agent: the harness that was chosen with
+  # g:avim_harness, or the choice of one.
   win_ids.main = win_getid()
-  tabs = [bufnr()]
-  b:avim_panel = 'main'
+  var preset = get(g:, 'avim_harness', '')
+  if preset != ''
+    StartAgent(preset)
+  else
+    ShowPicker()
+  endif
 
   # Built-In Terminal: below the Main Panel only.
   execute 'belowright terminal ++rows=' .. term_rows
@@ -141,6 +147,7 @@ def Layout()
   # to get to Standard Mode and the panel keys.  Not in the Main Panel, an
   # agent uses <Esc> itself.
   tnoremap <buffer> <Esc> <C-\><C-N>
+  LeaveJobMapping()
 
   # The tabs of the Main Panel: one line above it.
   win_gotoid(win_ids.main)
@@ -212,6 +219,178 @@ def ResumeTerminal()
 enddef
 
 # Arrive in Terminal-Normal mode when the current window has a terminal.
+# Agent harness {{{1
+
+# What the Agent tab offers: the label, the command that is started and what is
+# said about it.  An empty command is asked for.
+const HARNESSES = [
+  {label: 'Claude', cmd: 'claude', note: 'starts `claude`'},
+  {label: 'Copilot', cmd: 'copilot', note: 'starts `copilot`'},
+  {label: 'Other', cmd: '', note: 'type the command to start'},
+]
+# The buffer with the choice, and the line that is selected.
+var picker_buf = 0
+var picker_sel = 0
+var picker_error = ''
+# TRUE while the agent is being started, its buffer is not a file for a tab.
+var starting_agent = false
+
+# Show the choice of a harness in the Main Panel, as its first tab.
+def ShowPicker()
+  enew
+  picker_buf = bufnr()
+  tabs = [picker_buf]
+  picker_sel = 0
+  picker_error = ''
+  setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
+  setlocal nonumber norelativenumber nowrap nolist nospell nocursorline
+  setlocal signcolumn=no foldcolumn=0 statusline=%=
+  b:avim_panel = 'main'
+  nnoremap <buffer> <silent> j <ScriptCmd>MovePicker(1)<CR>
+  nnoremap <buffer> <silent> <Down> <ScriptCmd>MovePicker(1)<CR>
+  nnoremap <buffer> <silent> k <ScriptCmd>MovePicker(-1)<CR>
+  nnoremap <buffer> <silent> <Up> <ScriptCmd>MovePicker(-1)<CR>
+  nnoremap <buffer> <silent> <CR> <ScriptCmd>ChoosePicker(picker_sel)<CR>
+  for i in range(len(HARNESSES))
+    execute 'nnoremap <buffer> <silent> ' .. (i + 1) .. ' <ScriptCmd>ChoosePicker(' .. i .. ')<CR>'
+  endfor
+  RenderPicker()
+enddef
+
+# Draw the choice at the top-left of the Main Panel.
+def RenderPicker()
+  if picker_buf == 0 || !bufexists(picker_buf) || get(tabs, 0, -1) != picker_buf
+    return
+  endif
+  var utf8 = &encoding == 'utf-8'
+  var items: list<string> = []
+  for i in range(len(HARNESSES))
+    var h = HARNESSES[i]
+    items->add((i == picker_sel ? (utf8 ? ' ▸ ' : ' > ') : '   ') .. (i + 1) .. '  '
+          .. printf('%-11S', h.label .. (h.cmd == '' ? '...' : '')) .. h.note)
+  endfor
+  var width = max(mapnew(items, (_, l) => strdisplaywidth(l))) + 3
+  var left = 1
+  var top = 1
+  var pad = repeat(' ', left)
+  var lines = repeat([''], top)
+  add(lines, pad .. 'Choose the agent harness')
+  add(lines, '')
+  var first = len(lines) + 1
+  for l in items
+    add(lines, pad .. PadRight(l, width))
+  endfor
+  add(lines, '')
+  add(lines, pad .. ' Enter: start    j/k: move    1-' .. len(HARNESSES) .. ': pick')
+  add(lines, picker_error == '' ? '' : pad .. ' ' .. picker_error)
+
+  setbufvar(picker_buf, '&modifiable', true)
+  silent deletebufline(picker_buf, 1, '$')
+  setbufline(picker_buf, 1, lines)
+  for type in ['AvimTitle', 'AvimDir', 'AvimDel']
+    prop_remove({type: type, bufnr: picker_buf, all: true})
+  endfor
+  prop_remove({type: 'AvimSelected', bufnr: picker_buf, all: true})
+  prop_add(top + 1, left + 1, {bufnr: picker_buf, type: 'AvimTitle', length: 24})
+  var row = first + picker_sel
+  prop_add(row, left + 1, {bufnr: picker_buf, type: 'AvimSelected',
+        length: strlen(lines[row - 1]) - left})
+  prop_add(first + len(items) + 1, left + 1, {bufnr: picker_buf, type: 'AvimDir',
+        length: strlen(lines[first + len(items)]) - left})
+  if picker_error != ''
+    prop_add(first + len(items) + 2, left + 2, {bufnr: picker_buf, type: 'AvimDel',
+          length: strlen(picker_error)})
+  endif
+  setbufvar(picker_buf, '&modifiable', false)
+  # Make sure nothing that was on the screen before shines through.
+  redraw!
+enddef
+
+def PadRight(text: string, w: number): string
+  var dw = strdisplaywidth(text)
+  return dw >= w ? text : text .. repeat(' ', w - dw)
+enddef
+
+def MovePicker(step: number)
+  picker_sel = (picker_sel + step + len(HARNESSES)) % len(HARNESSES)
+  picker_error = ''
+  RenderPicker()
+enddef
+
+def ChoosePicker(idx: number)
+  picker_sel = idx
+  picker_error = ''
+  var h = HARNESSES[idx]
+  var cmd = h.cmd
+  if cmd == ''
+    # Any command, as it would be typed in a shell.
+    cmd = trim(input('Command to start: ', '', 'shellcmd'))
+    redraw
+    if cmd == ''
+      RenderPicker()
+      return
+    endif
+  elseif !executable(cmd)
+    picker_error = cmd .. ' was not found in $PATH.'
+    RenderPicker()
+    return
+  endif
+  RenderPicker()
+  StartAgent(cmd)
+enddef
+
+# Start "cmd" in the Main Panel, in place of the choice (if it is shown), as
+# its first tab.  "cmd" is run by the shell, so that anything that can be typed
+# there works.
+export def StartAgent(cmd: string)
+  var win = win_ids.main
+  var old = winbufnr(win)
+  var from = win_getid()
+  win_gotoid(win)
+  starting_agent = true
+  var nr = 0
+  try
+    nr = term_start(has('win32') ? [&shell, &shellcmdflag, cmd] : [&shell, '-c', cmd],
+          {curwin: true})
+  finally
+    starting_agent = false
+  endtry
+  if nr == 0
+    win_gotoid(from)
+    return
+  endif
+  var was_picker = old == picker_buf && old != nr
+  if empty(tabs)
+    tabs = [nr]
+  elseif was_picker || index(tabs, old) == 0
+    tabs[0] = nr
+  endif
+  b:avim_panel = 'main'
+  # <S-Esc> leaves Terminal-Job mode, so that the keys of the panels work
+  # again.  The agent keeps <Esc> for itself.
+  LeaveJobMapping()
+  if was_picker
+    # The choice is not needed any more.
+    silent! remove(getbufvar(old, ''), 'avim_panel')
+    execute 'silent! bwipeout ' .. old
+    picker_buf = 0
+  endif
+  if from != win
+    win_gotoid(from)
+  endif
+  RedrawTabs()
+enddef
+
+# Shift+Escape leaves Terminal-Job mode in the current terminal buffer.  Only
+# terminals that tell Vim about the Shift can do this, the others send a plain
+# <Esc>.  CTRL-] does the same everywhere, no agent harness uses it.  The
+# sequences of such terminals are keys that are not used for anything else.
+def LeaveJobMapping()
+  for key in ['<S-Esc>', '<F23>', '<F24>', '<C-]>'] + UserKeys('avim_leave_key')
+    execute 'tnoremap <buffer> <silent> ' .. key .. ' <C-\><C-N>'
+  endfor
+enddef
+
 def ArriveInTerminal()
   if &buftype == 'terminal'
     # A terminal may be in Terminal-Job mode, where TAB and SPACE go to the
@@ -276,11 +455,39 @@ export def Cycle(step: number = 1)
   Goto(PANELS[((cur + step) % n + n) % n])
 enddef
 
+# The keys the user chose with a variable, as a list.  The variable is a key
+# notation like '<C-g>' or a List of them, so that a key can be used that the
+# terminal does send, whatever the terminal is.
+def UserKeys(name: string): list<string>
+  var value = get(g:, name, [])
+  if type(value) == v:t_string
+    value = value == '' ? [] : [value]
+  endif
+  if type(value) != v:t_list
+    return []
+  endif
+  return filter(copy(value), (_, k) => type(k) == v:t_string && k != '')
+enddef
+
 def SetupMappings()
+  # The Commit Dialog.  Most terminals send Ctrl+Shift+C as a plain Ctrl+C,
+  # the ones that tell the difference send one of these sequences, they are
+  # keys that are not used for anything else.  <Space>c works everywhere.
+  execute "set <F20>=\<Esc>[99;6u"
+  execute "set <F21>=\<Esc>[27;6;99~"
+  execute "set <F22>=\<Esc>[27;6;67~"
+  # Shift+Escape, see LeaveJobMapping().
+  execute "set <F23>=\<Esc>[27;2u"
+  execute "set <F24>=\<Esc>[27;2;27~"
+  for key in ['<C-S-C>', '<F20>', '<F21>', '<F22>'] + UserKeys('avim_commit_key')
+    execute 'nnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
+    execute 'tnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
+  endfor
+  nnoremap <silent> <Space>c <ScriptCmd>avim#commit#Open()<CR>
   nnoremap <silent> <Tab> <ScriptCmd>Cycle()<CR>
   nnoremap <silent> <S-Tab> <ScriptCmd>NextTab()<CR>
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
-  nnoremap <silent> <Space>e <ScriptCmd>GotoView('files')<CR>
+  nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>t <ScriptCmd>Goto('term')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
 enddef
@@ -483,6 +690,9 @@ enddef
 
 # Called when a buffer is displayed in a window.
 def OnBufWinEnter()
+  if starting_agent
+    return
+  endif
   ForceNumber()
   if win_getid() != get(win_ids, 'main', -1)
     return
@@ -616,6 +826,7 @@ def OnTextChanged()
 enddef
 
 def OnResized()
+  RenderPicker()
   RedrawView('diff')
   RedrawView('files')
   RedrawTabs()
@@ -729,6 +940,12 @@ def SetupBorders()
   sign_define('AvimAdd', {linehl: 'AvimDiffAdd'})
 enddef
 
+# Update the explorers after git was used by the Commit Dialog.
+export def AfterGit()
+  Refresh()
+  RedrawView('files')
+enddef
+
 # The 'statusline' of the Diff Explorer: the border with the branch.
 export def BranchLine(): string
   var bar = &encoding == 'utf-8' ? '──' : '--'
@@ -820,7 +1037,7 @@ def Unquote(path: string): string
   return path
 enddef
 
-def ParseGit(status: list<string>, numstat: list<string>): dict<any>
+export def ParseGit(status: list<string>, numstat: list<string>): dict<any>
   var counts: dict<list<string>> = {}
   for l in numstat
     var f = split(l, "\t")
@@ -1065,12 +1282,12 @@ enddef
 def RenderDiff(data: dict<any>, width: number): list<any>
   var rows: list<list<any>> = []
   if has_key(data, 'error')
-    add(rows, Row([[' Changes', 'AvimTitle']], [], width))
+    add(rows, Row([[' Diff Explorer', 'AvimTitle']], [], width))
     add(rows, ['', []])
     add(rows, Row([[' ' .. data.error, 'AvimDir']], [], width))
   else
     var changes = data.tracked + data.untracked
-    add(rows, Row([[' Changes', 'AvimTitle'], [' (' .. len(changes) .. ')', 'AvimDir']],
+    add(rows, Row([[' Diff Explorer', 'AvimTitle'], [' (' .. len(changes) .. ')', 'AvimDir']],
           [], width))
     add(rows, ['', []])
     if empty(changes)
@@ -1086,7 +1303,7 @@ enddef
 # The lines of the File Explorer: the files in the current directory.
 def RenderFiles(width: number): list<any>
   var rows: list<list<any>> = []
-  add(rows, Row([[' Files', 'AvimTitle'], [' (' .. fnamemodify(getcwd(), ':t') .. ')', 'AvimDir']],
+  add(rows, Row([[' File Explorer', 'AvimTitle'], [' (' .. fnamemodify(getcwd(), ':t') .. ')', 'AvimDir']],
         [], width))
   add(rows, ['', []])
   var before = len(rows)

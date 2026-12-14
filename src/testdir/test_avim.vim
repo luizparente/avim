@@ -8,6 +8,12 @@ CheckUnix
 CheckExecutable git
 
 func SetUp()
+  " Load the autoload scripts now, the tests go to another directory and the
+  " 'runtimepath' of the test is relative.
+  call avim#Stop()
+  call avim#commit#Reset()
+  " The Main Panel starts a shell, without this it asks which harness to start.
+  let g:avim_harness = &shell
   set timeoutlen=100
   let s:save_cwd = getcwd()
   let s:save_encoding = &encoding
@@ -16,17 +22,24 @@ endfunc
 func TearDown()
   " Panels cannot be closed, unless they are no longer panels.  Needed for the
   " test runner to clean up.
+  call avim#commit#Reset()
   call avim#Release()
   set timeoutlen&
   exe 'cd ' .. fnameescape(s:save_cwd)
   silent! nunmap <Tab>
   silent! nunmap <S-Tab>
   silent! nunmap <Space>d
+  silent! nunmap <Space>f
   silent! nunmap <Space>e
   silent! nunmap <Space>t
   silent! nunmap <Space>m
+  silent! nunmap <Space>c
+  silent! nunmap <C-G>
+  silent! tunmap <C-G>
+  silent! tunmap <F9>
+  unlet! g:avim_commit_key g:avim_leave_key
   silent! autocmd! avim
-  unlet! g:avim_disable g:avim_icons
+  unlet! g:avim_disable g:avim_icons g:avim_harness
   set fillchars& laststatus& showtabline& tabline&
 endfunc
 
@@ -315,8 +328,8 @@ func Test_avim_diff_explorer()
   let lines = s:DiffLines()
 
   " a tree, everything is closed.  The directories come first.
-  call assert_equal([' Changes (3)', '', ' ▸ sub', ' · M a.txt', ' · ? new.txt'], s:Tree())
-  call assert_match('^ Changes (3) *$', lines[0])
+  call assert_equal([' Diff Explorer (3)', '', ' ▸ sub', ' · M a.txt', ' · ? new.txt'], s:Tree())
+  call assert_match('^ Diff Explorer (3) *$', lines[0])
   call assert_match('^ . sub \+1 *$', lines[2])
   call assert_match('^ . M a.txt \++2 -1 *$', lines[3])
   " every line is as wide as the panel
@@ -336,7 +349,7 @@ func Test_avim_diff_explorer()
   call cursor(3, 1)
   call feedkeys("\<CR>", 'xt')
   let lines = s:DiffLines()
-  call assert_equal([' Changes (3)', '', ' ▾ sub', '  · D b.txt', ' · M a.txt', ' · ? new.txt'], s:Tree())
+  call assert_equal([' Diff Explorer (3)', '', ' ▾ sub', '  · D b.txt', ' · M a.txt', ' · ? new.txt'], s:Tree())
   call assert_match('^  . D b.txt \++0 -1 *$', lines[3])
   " the cursor stays on the directory
   call assert_equal(3, line('.'))
@@ -383,13 +396,13 @@ func Test_avim_diff_explorer_nested_directories()
   call avim#Setup()
   let panels = s:Panels()
   call WaitForAssert({-> assert_match('sub', join(s:DiffLines(), "\n"))})
-  call assert_equal([' Changes (2)', '', ' ▸ sub'], s:Tree())
+  call assert_equal([' Diff Explorer (2)', '', ' ▸ sub'], s:Tree())
 
   call win_gotoid(panels.diff)
   call cursor(3, 1)
   call feedkeys('l', 'xt')
   " only the next level, the directory in it is closed
-  call assert_equal([' Changes (2)', '', ' ▾ sub', '  ▸ deep'], s:Tree())
+  call assert_equal([' Diff Explorer (2)', '', ' ▾ sub', '  ▸ deep'], s:Tree())
   call cursor(4, 1)
   call feedkeys('l', 'xt')
   call cursor(5, 1)
@@ -485,7 +498,7 @@ func Test_avim_branch_at_bottom_of_diff_explorer()
   let branch = trim(system('git branch --show-current'))
   call avim#Setup()
   let panels = s:Panels()
-  call WaitForAssert({-> assert_match('Changes', join(s:DiffLines(), "\n"))})
+  call WaitForAssert({-> assert_match('Diff Explorer', join(s:DiffLines(), "\n"))})
   redraw!
 
   " the border below the Diff Explorer, at the bottom of the screen
@@ -805,7 +818,7 @@ func Test_avim_jump_to_changes()
   call assert_equal('', maparg('<S-Down>', 'n'))
 endfunc
 
-" The File Explorer is in the left panel too, <Space>e goes there.
+" The File Explorer is in the left panel too, <Space>f goes there.
 func Test_avim_file_explorer()
   call s:MakeRepo()
   call mkdir('sub/deep', 'p')
@@ -815,10 +828,10 @@ func Test_avim_file_explorer()
   call avim#Setup()
   let panels = s:Panels()
   let diffbuf = winbufnr(panels.diff)
-  call WaitForAssert({-> assert_match('Changes', join(s:DiffLines(), "\n"))})
+  call WaitForAssert({-> assert_match('Diff Explorer', join(s:DiffLines(), "\n"))})
 
   call win_gotoid(panels.diff)
-  call feedkeys(' e', 'xt')
+  call feedkeys(' f', 'xt')
   call assert_equal(panels.diff, win_getid())
   call assert_notequal(diffbuf, winbufnr(panels.diff))
   call assert_equal('files', b:avim_view)
@@ -829,7 +842,7 @@ func Test_avim_file_explorer()
 
   " directories first, closed.  The ".git" directory is not shown.
   let lines = s:Tree()
-  call assert_equal(' Files (' .. fnamemodify(getcwd(), ':t') .. ')', lines[0])
+  call assert_equal(' File Explorer (' .. fnamemodify(getcwd(), ':t') .. ')', lines[0])
   call assert_equal([
         \ '',
         \ ' ▸ sub',
@@ -887,7 +900,7 @@ func Test_avim_file_explorer()
   call feedkeys(' d', 'xt')
   call assert_equal(diffbuf, winbufnr(panels.diff))
   call assert_equal(panels.diff, win_getid())
-  call feedkeys(' e', 'xt')
+  call feedkeys(' f', 'xt')
   call assert_notequal(diffbuf, winbufnr(panels.diff))
   call assert_match('deep', join(s:Tree(), "\n"))
   call assert_equal(match(s:Tree(), ' a.txt$') + 1, line('.'))
@@ -917,7 +930,7 @@ func Test_avim_file_explorer_without_repository()
   call avim#Setup()
   let panels = s:Panels()
   call win_gotoid(panels.diff)
-  call feedkeys(' e', 'xt')
+  call feedkeys(' f', 'xt')
   call assert_match('x.txt', join(getline(1, '$'), "\n"))
   " an empty directory shows nothing below it
   call cursor(3, 1)
@@ -936,7 +949,7 @@ func Test_avim_file_explorer_empty_directory()
   call avim#Setup()
   let panels = s:Panels()
   call win_gotoid(panels.diff)
-  call feedkeys(' e', 'xt')
+  call feedkeys(' f', 'xt')
   call assert_match('(empty)', join(getline(1, '$'), "\n"))
 endfunc
 
@@ -1079,7 +1092,7 @@ func Test_avim_cursor_line_is_lit()
   call assert_equal('AvimSelected', s:Lit(buf)['2'][0])
 
   " it is lit in the File Explorer too, and not in the other windows
-  call feedkeys(' e', 'xt')
+  call feedkeys(' f', 'xt')
   let filesbuf = winbufnr(panels.diff)
   call assert_notequal(buf, filesbuf)
   call assert_equal(1, len(s:Lit(filesbuf)))
@@ -1149,6 +1162,515 @@ func Test_avim_close_tab()
   call assert_equal('', maparg('X', 'n'))
 endfunc
 
+" The lines of the Commit Dialog, without the spaces at the end.
+func s:Dlg()
+  return map(getbufline(winbufnr(avim#commit#Popup()), 1, '$'), {_, l -> trim(l, " \t", 2)})
+endfunc
+
+" The types of the text properties of line "lnum" (1 is the first) of the
+" dialog.
+func s:DlgTypes(lnum)
+  return map(prop_list(a:lnum, {'bufnr': winbufnr(avim#commit#Popup())}), {_, p -> p.type})
+endfunc
+
+func s:SkipSmallScreen()
+  if &columns < 60 || &lines < 30
+    throw 'Skipped: the screen is too small for the commit dialog'
+  endif
+endfunc
+
+" A repository where a.txt is changed, sub/b.txt is deleted and new.txt is new.
+func s:MakeChanges()
+  let dir = s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call writefile(['one', 'TWO', 'three'], 'a.txt')
+  call delete('sub/b.txt')
+  call writefile(['new'], 'new.txt')
+  return dir
+endfunc
+
+" The Commit Dialog: what it shows, the order of the Tab key, the label of the
+" button, and where it is.
+func Test_avim_commit_dialog()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  let panels = s:Panels()
+  let branch = trim(system('git branch --show-current'))
+  call assert_false(avim#commit#IsOpen())
+
+  call avim#commit#Open()
+  call assert_true(avim#commit#IsOpen())
+  let lines = s:Dlg()
+  call assert_equal('Committing to branch ' .. branch .. '.', lines[0])
+  call assert_equal('Files  (3 of 3 selected)', lines[2])
+  " all files are selected, with a check box on the far left
+  call assert_match('^\[x\] M a.txt \++2 -1$', lines[3])
+  call assert_match('^\[x\] ? new.txt$', lines[4])
+  call assert_match('^\[x\] D sub/b.txt \++0 -1$', lines[5])
+  call assert_equal('Commit message', lines[7])
+  call assert_equal('[ ] Commit and push', lines[7 + 1 + 5])
+  call assert_equal('Commit', trim(lines[-1]))
+
+  " in the middle of the screen, with the shadow one line and two columns
+  " off, below it
+  let pos = popup_getpos(avim#commit#Popup())
+  call assert_equal((&columns - pos.width) / 2 + 1, pos.col)
+  call assert_equal((&lines - pos.height) / 2 + 1, pos.line)
+  let shadow = popup_getpos(avim#commit#Shadow())
+  call assert_equal([pos.line + 1, pos.col + 2, pos.width, pos.height],
+        \ [shadow.line, shadow.col, shadow.width, shadow.height])
+  call assert_true(popup_getoptions(avim#commit#Shadow()).zindex
+        \ < popup_getoptions(avim#commit#Popup()).zindex)
+
+  " the focus is in the files, the line of the cursor is lit
+  call assert_match('AvimDlgSel', join(s:DlgTypes(4), ' '))
+  call assert_match('AvimDlgLabelFocus', join(s:DlgTypes(3), ' '))
+
+  " the keys go to the dialog, not to the window behind it
+  let curwin = win_getid()
+  call feedkeys('jjk', 'xt')
+  call assert_equal(curwin, win_getid())
+  call assert_match('AvimDlgSel', join(s:DlgTypes(5), ' '))
+  call assert_notmatch('AvimDlgSel\>', join(s:DlgTypes(4), ' '))
+
+  " Space unselects, Enter selects, "a" unselects all and selects all
+  call feedkeys(' ', 'xt')
+  call assert_match('^\[ \] ? new.txt$', s:Dlg()[4])
+  call assert_equal('Files  (2 of 3 selected)', s:Dlg()[2])
+  call feedkeys("\<CR>", 'xt')
+  call assert_match('^\[x\] ? new.txt$', s:Dlg()[4])
+  call feedkeys('a', 'xt')
+  call assert_equal('Files  (0 of 3 selected)', s:Dlg()[2])
+  call feedkeys('a', 'xt')
+  call assert_equal('Files  (3 of 3 selected)', s:Dlg()[2])
+
+  " Tab: the message, the "Commit and push" check box, the button, and
+  " around again
+  call feedkeys("\<Tab>", 'xt')
+  call assert_match('AvimDlgLabelFocus', join(s:DlgTypes(8), ' '))
+  " the line of the cursor in the files is dim now
+  call assert_notmatch('AvimDlgSel\>', join(s:DlgTypes(5), ' '))
+  call assert_match('AvimDlgSelNC', join(s:DlgTypes(5), ' '))
+  call feedkeys("\<Tab>", 'xt')
+  call assert_match('AvimDlgSel\>', join(s:DlgTypes(14), ' '))
+  call assert_equal('Commit', trim(s:Dlg()[-1]))
+  call feedkeys(' ', 'xt')
+  call assert_equal('[x] Commit and push', s:Dlg()[13])
+  call assert_equal('Commit and push', trim(s:Dlg()[-1]))
+  call feedkeys("\<Tab>", 'xt')
+  call assert_match('AvimDlgBtnFocus', join(s:DlgTypes(len(s:Dlg())), ' '))
+  call feedkeys("\<Tab>", 'xt')
+  call assert_match('AvimDlgSel\>', join(s:DlgTypes(5), ' '))
+  " and back
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_match('AvimDlgBtnFocus', join(s:DlgTypes(len(s:Dlg())), ' '))
+  call feedkeys(' ', 'xt')
+  call assert_equal('[x] Commit and push', s:Dlg()[13])
+
+  " Escape closes it
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call assert_equal([], popup_list())
+endfunc
+
+" The text area: typing, new lines, deleting and the cursor.
+func Test_avim_commit_dialog_message()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call feedkeys("\<Tab>", 'xt')
+  let first = 8 + 1
+  call feedkeys('Fix ém', 'xt')
+  call assert_equal('Fix ém', s:Dlg()[first - 1])
+  call feedkeys("\<BS>m", 'xt')
+  call assert_equal('Fix ém', s:Dlg()[first - 1])
+  call feedkeys("\<CR>\<CR>Details", 'xt')
+  call assert_equal(['Fix ém', '', 'Details'], s:Dlg()[first - 1 : first + 1])
+  call assert_match('AvimDlgCursor', join(s:DlgTypes(first + 2), ' '))
+  call feedkeys("\<Left>\<Left>\<BS>", 'xt')
+  call assert_equal('Detals', s:Dlg()[first + 1])
+  call feedkeys("\<Home>\<BS>", 'xt')
+  call assert_equal(['Fix ém', 'Detals'], [s:Dlg()[first - 1], s:Dlg()[first]])
+  call feedkeys("\<Up>\<End>!\<Down>\<Home>\<Del>", 'xt')
+  call assert_equal('Fix ém!', s:Dlg()[first - 1])
+  call assert_equal('etals', s:Dlg()[first])
+  " delete a word
+  call feedkeys("\<Up>\<End>\<C-W>", 'xt')
+  call assert_equal('Fix', s:Dlg()[first - 1])
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" A message with more lines than there is room for scrolls.
+func Test_avim_commit_dialog_message_scroll()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  let first = 8 + 1
+  call feedkeys("\<Tab>1\<CR>2\<CR>3\<CR>4\<CR>5\<CR>6\<CR>7", 'xt')
+  call assert_equal(['3', '4', '5', '6', '7'], s:Dlg()[first - 1 : first + 3])
+  call assert_match('AvimDlgCursor', join(s:DlgTypes(first + 4), ' '))
+  call feedkeys("\<Up>\<Up>\<Up>\<Up>\<Up>", 'xt')
+  call assert_equal(['2', '3', '4', '5', '6'], s:Dlg()[first - 1 : first + 3])
+  " a long line scrolls sideways, the cursor stays in view
+  call feedkeys("\<Esc>", 'xt')
+  call avim#commit#Reset()
+  call avim#commit#Open()
+  call feedkeys("\<Tab>" .. repeat('abcdefghij', 12), 'xt')
+  let line = s:Dlg()[first - 1]
+  call assert_true(strdisplaywidth(line) <= popup_getpos(avim#commit#Popup()).core_width)
+  call assert_equal('j', line[-1 :])
+  call assert_match('AvimDlgCursor', join(s:DlgTypes(first), ' '))
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" The commit: what is selected is committed, the rest is not, also when it
+" was staged already.
+func Test_avim_commit_dialog_commit()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  " staged before, to be left out of the commit
+  call system('git add new.txt')
+  call avim#commit#Open()
+  " empty message
+  call feedkeys("\<Tab>\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_true(avim#commit#IsOpen())
+  call assert_equal('Write a commit message.', trim(s:Dlg()[-2]))
+  call assert_match('AvimDlgErr', join(s:DlgTypes(len(s:Dlg()) - 1), ' '))
+  call assert_match('AvimDlgLabelFocus', join(s:DlgTypes(8), ' '))
+  " nothing selected: back to the files, "a", and to the button
+  call feedkeys("\<S-Tab>a\<Tab>\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_true(avim#commit#IsOpen())
+  call assert_equal('Select at least one file.', trim(s:Dlg()[-2]))
+  call assert_equal('Files  (0 of 3 selected)', s:Dlg()[2])
+  " the files, then the message
+  call feedkeys("a", 'xt')
+  call feedkeys("j ", 'xt')
+  call assert_equal('Files  (2 of 3 selected)', s:Dlg()[2])
+  call feedkeys("\<Tab>Change a\<CR>\<CR>The body.\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call assert_equal(['Change a', '', 'The body.'],
+        \ systemlist('git log -1 --format=%B')[: 2])
+  call assert_equal(['D	sub/b.txt', 'M	a.txt'],
+        \ sort(systemlist('git show --name-status --format= HEAD')))
+  " not committed, and not staged anymore
+  call assert_equal(['?? new.txt'], systemlist('git status --short'))
+  call assert_equal(2, len(systemlist('git log --oneline')))
+  call assert_equal([], popup_list())
+endfunc
+
+" Escape changes nothing: no files are staged or unstaged, and the message
+" is there when the dialog is opened again.
+func Test_avim_commit_dialog_escape()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call system('git add new.txt')
+  let before = systemlist('git status --short')
+  call avim#commit#Open()
+  call feedkeys("j j ", 'xt')
+  call feedkeys("\<Tab>My draft", 'xt')
+  call feedkeys("\<Tab>\<Tab>", 'xt')
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call assert_equal(before, systemlist('git status --short'))
+  call assert_equal(1, len(systemlist('git log --oneline')))
+  " the files are all selected again, the text is back
+  call avim#commit#Open()
+  call assert_equal('Files  (3 of 3 selected)', s:Dlg()[2])
+  call assert_equal('[ ] Commit and push', s:Dlg()[13])
+  call assert_equal('My draft', s:Dlg()[8])
+  " the same keys in the other order: Escape in the text, and a second one
+  call feedkeys("\<Esc>", 'xt')
+  " opening twice does not make a second dialog
+  call avim#commit#Open()
+  let id = avim#commit#Popup()
+  call avim#commit#Open()
+  call assert_equal(id, avim#commit#Popup())
+  call assert_equal(2, len(popup_list()))
+  call feedkeys("\<C-C>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+endfunc
+
+" Without changes there is no dialog, and outside a repository neither.
+func Test_avim_commit_dialog_nothing_to_commit()
+  call s:MakeRepo()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call assert_false(avim#commit#IsOpen())
+  call assert_match('nothing to commit', execute('messages'))
+  cd /
+  call avim#commit#Open()
+  call assert_false(avim#commit#IsOpen())
+endfunc
+
+" "Commit and push" pushes to the remote, also when the branch has no
+" upstream yet.  Only to a repository on this computer.
+func Test_avim_commit_dialog_push()
+  call s:SkipSmallScreen()
+  let dir = s:MakeChanges()
+  let remote = tempname()
+  call mkdir(remote, 'p')
+  call system('git -C ' .. shellescape(remote) .. ' init -q --bare')
+  call system('git remote add origin ' .. shellescape(remote))
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+
+  " without the check box nothing is pushed
+  call avim#commit#Open()
+  call feedkeys("\<Tab>One\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call assert_equal(2, len(systemlist('git log --oneline')))
+  sleep 300m
+  call assert_equal([], systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s 2>/dev/null'))
+
+  " with it: the remote gets the commit, the branch an upstream
+  call writefile(['changed'], 'a.txt')
+  call avim#commit#Open()
+  call feedkeys("\<Tab>Two\<Tab> \<Tab>\<CR>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call WaitForAssert({-> assert_equal(['Two', 'One', 'init'],
+        \ systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s'))})
+  call assert_match('^origin/', trim(system('git rev-parse --abbrev-ref @{u}')))
+
+  " and the next time with that upstream
+  call writefile(['again'], 'a.txt')
+  call avim#commit#Open()
+  call feedkeys("\<Tab>Three\<Tab> \<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_equal(['Three', 'Two', 'One', 'init'],
+        \ systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s'))})
+  call popup_clear()
+endfunc
+
+" Shift+Escape leaves the job of the Main Panel and the Built-In Terminal, so
+" that the keys for the panels work.  Escape is for the agent.
+func Test_avim_shift_escape_leaves_job_mode()
+  call avim#Setup()
+  let panels = s:Panels()
+  for name in ['main', 'term']
+    let buf = winbufnr(panels[name])
+    call win_gotoid(panels[name])
+    call feedkeys('i', 'xt')
+    call assert_notmatch('normal', term_getstatus(buf))
+    " <F23> and <F24> are what the sequences of terminals are for
+    call feedkeys("\<F23>", 'xt')
+    call assert_match('normal', term_getstatus(buf))
+    call feedkeys('i', 'xt')
+    call assert_notmatch('normal', term_getstatus(buf))
+    call feedkeys("\<F24>", 'xt')
+    call assert_match('normal', term_getstatus(buf))
+    call assert_equal(panels[name], win_getid())
+    " CTRL-] works in every terminal
+    call feedkeys('i', 'xt')
+    call assert_notmatch('normal', term_getstatus(buf))
+    call feedkeys("\<C-]>", 'xt')
+    call assert_match('normal', term_getstatus(buf))
+    " the keys for the panels work
+    call feedkeys(' d', 'xt')
+    call assert_equal(panels.diff, win_getid())
+  endfor
+  call win_gotoid(panels.main)
+  call assert_notequal('', maparg('<S-Esc>', 't'))
+  call assert_notequal('', maparg('<C-]>', 't'))
+  call win_gotoid(panels.diff)
+  call assert_equal('', maparg('<C-]>', 't'))
+  call assert_equal('', maparg('<F23>', 't'))
+  call assert_equal('', maparg('<S-Esc>', 't'))
+endfunc
+
+" The Commit Dialog is opened with Ctrl+Shift+C, also from the job in a terminal
+" window, and with <Space>c.  A terminal that does not tell the difference
+" between Ctrl+C and Ctrl+Shift+C sends Ctrl+C.
+func Test_avim_commit_dialog_mappings()
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+  for key in ['<C-S-C>', '<F20>', '<F21>', '<F22>']
+    call assert_match('avim#commit#Open()', maparg(key, 'n'), key)
+    call assert_match('avim#commit#Open()', maparg(key, 't'), key)
+  endfor
+  call assert_match('avim#commit#Open()', maparg('<Space>c', 'n'))
+  " the sequences of terminals that tell Ctrl+Shift+C from Ctrl+C
+  call assert_equal("\<Esc>[99;6u", &t_FA)
+  call assert_equal("\<Esc>[27;6;99~", &t_FB)
+  call assert_equal("\<Esc>[27;6;67~", &t_FC)
+  call assert_equal("\<Esc>[27;2u", &t_FD)
+  call assert_equal("\<Esc>[27;2;27~", &t_FE)
+  call assert_equal('', maparg('<C-C>', 'n'))
+endfunc
+
+" The Main Panel shows a choice of agent harness, until one is started.  Never
+" start the real programs: a fake "claude" is first in $PATH.
+func s:FakeHarness(name)
+  let bin = tempname()
+  call mkdir(bin, 'p')
+  call writefile(['#!/bin/sh', 'echo FAKE-' .. toupper(a:name) .. ' "$@"', 'exec sleep 30'], bin .. '/' .. a:name)
+  call setfperm(bin .. '/' .. a:name, 'rwxr-xr-x')
+  return bin
+endfunc
+
+func s:PickerLines()
+  return map(getbufline(winbufnr(s:Panels().main), 1, '$'), {_, l -> trim(l)})
+endfunc
+
+func Test_avim_agent_picker()
+  unlet g:avim_harness
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let buf = winbufnr(panels.main)
+  " no terminal in the Main Panel, the choice is its first tab
+  call assert_equal('nofile', getbufvar(buf, '&buftype'))
+  call assert_equal(['Agent'], avim#TabLabels())
+  let lines = filter(s:PickerLines(), {_, l -> l != ''})
+  call assert_equal('Choose the agent harness', lines[0])
+  call assert_match('^▸ 1  Claude \+starts `claude`$', lines[1])
+  call assert_match('^2  Copilot \+starts `copilot`$', lines[2])
+  call assert_match('^3  Other\.\.\. \+type the command to start$', lines[3])
+  " docked at the top-left: right below the top, with a small margin
+  let raw = getbufline(buf, 1, '$')
+  let title = match(raw, 'Choose')
+  call assert_inrange(0, 2, title)
+  call assert_match('^ \{1,2}Choose', raw[title])
+  " nothing is running in the Main Panel
+  call assert_equal('', term_getstatus(buf))
+  call assert_equal(0, getbufvar(buf, '&number'))
+
+  " the selected line is lit, it follows j and k
+  func! s:Selected(buf)
+    for lnum in range(1, line('$', bufwinid(a:buf)))
+      if index(map(prop_list(lnum, {'bufnr': a:buf}), {_, p -> p.type}), 'AvimSelected') >= 0
+        return trim(getbufline(a:buf, lnum)[0])
+      endif
+    endfor
+    return ''
+  endfunc
+  call assert_match('^▸ 1  Claude', s:Selected(buf))
+  call win_gotoid(panels.main)
+  call feedkeys('j', 'xt')
+  call assert_match('^▸ 2  Copilot', s:Selected(buf))
+  call feedkeys("\<Down>j", 'xt')
+  call assert_match('^▸ 1  Claude', s:Selected(buf))
+  call feedkeys('k', 'xt')
+  call assert_match('^▸ 3  Other', s:Selected(buf))
+  call feedkeys("\<Up>", 'xt')
+  call assert_match('^▸ 2  Copilot', s:Selected(buf))
+
+  " the keys for the panels still work, the panels are all there
+  call feedkeys(' d', 'xt')
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal(panels, s:Panels())
+  delfunc s:Selected
+endfunc
+
+func Test_avim_agent_picker_start_claude()
+  unlet g:avim_harness
+  let bin = s:FakeHarness('claude')
+  let save_path = $PATH
+  let $PATH = bin .. ':' .. $PATH
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let picker = winbufnr(panels.main)
+  call win_gotoid(panels.main)
+  call feedkeys("\<CR>", 'xt')
+  let $PATH = save_path
+
+  " the same window and tab now has a terminal, that runs "claude"
+  call assert_equal(panels.main, s:Panels().main)
+  let buf = winbufnr(panels.main)
+  call assert_notequal(picker, buf)
+  call assert_equal('terminal', getbufvar(buf, '&buftype'))
+  call assert_false(bufexists(picker))
+  call assert_equal(['Agent'], avim#TabLabels())
+  call WaitForAssert({-> assert_match('FAKE-CLAUDE', term_getline(buf, 1))})
+  call assert_match('claude', join(job_info(term_getjob(buf)).cmd, ' '))
+  " a panel again: it cannot be closed, Shift+Escape gets out of the job
+  call assert_equal('main', getbufvar(buf, 'avim_panel'))
+  call assert_notequal('', maparg('<S-Esc>', 't'))
+  call assert_fails('bwipe ' .. buf, 'E1590')
+  call assert_equal(panels, s:Panels())
+  " the other panels are not changed
+  call assert_equal('terminal', getbufvar(winbufnr(panels.term), '&buftype'))
+endfunc
+
+func Test_avim_agent_picker_start_copilot_and_not_found()
+  unlet g:avim_harness
+  let bin = s:FakeHarness('copilot')
+  let save_path = $PATH
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let picker = winbufnr(panels.main)
+  call win_gotoid(panels.main)
+
+  " not in $PATH: the choice stays, and says why
+  let $PATH = bin
+  call feedkeys('1', 'xt')
+  call assert_equal(picker, winbufnr(panels.main))
+  call assert_equal('nofile', getbufvar(picker, '&buftype'))
+  call assert_match('claude was not found in \$PATH\.', join(s:PickerLines(), "\n"))
+  " the message goes away when moving
+  call feedkeys('j', 'xt')
+  call assert_notmatch('was not found', join(s:PickerLines(), "\n"))
+
+  let $PATH = bin .. ':' .. save_path
+  call feedkeys('2', 'xt')
+  let $PATH = save_path
+  let buf = winbufnr(panels.main)
+  call assert_equal('terminal', getbufvar(buf, '&buftype'))
+  call WaitForAssert({-> assert_match('FAKE-COPILOT', term_getline(buf, 1))})
+endfunc
+
+func Test_avim_agent_picker_other()
+  unlet g:avim_harness
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let picker = winbufnr(panels.main)
+  call win_gotoid(panels.main)
+
+  " nothing typed: nothing starts
+  call feedkeys("3\<CR>", 'xt')
+  call assert_equal(picker, winbufnr(panels.main))
+  call feedkeys("3\<Esc>", 'xt')
+  call assert_equal(picker, winbufnr(panels.main))
+
+  " any command, as typed in a shell
+  call feedkeys("3echo OTHER-$((1+2)); exec sleep 30\<CR>", 'xt')
+  let buf = winbufnr(panels.main)
+  call assert_equal('terminal', getbufvar(buf, '&buftype'))
+  call WaitForAssert({-> assert_match('OTHER-3', term_getline(buf, 1))})
+endfunc
+
+" g:avim_harness starts a harness without asking.
+func Test_avim_harness_setting()
+  let g:avim_harness = 'echo PRESET-HARNESS; exec sleep 30'
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let buf = winbufnr(panels.main)
+  call assert_equal('terminal', getbufvar(buf, '&buftype'))
+  call WaitForAssert({-> assert_match('PRESET-HARNESS', term_getline(buf, 1))})
+  call assert_equal(['Agent'], avim#TabLabels())
+endfunc
+
 func Test_avim_disable()
   let g:avim_disable = 1
   call avim#Start()
@@ -1190,3 +1712,30 @@ func Test_avim_starts_in_terminal()
 endfunc
 
 " vim: shiftwidth=2 sts=2 expandtab
+
+" Whatever the terminal sends, the user can choose the keys that open the
+" Commit Dialog and that leave the job in a terminal.
+func Test_avim_choose_keys()
+  call s:MakeRepo()
+  call s:MakeChanges()
+  let g:avim_commit_key = '<C-G>'
+  let g:avim_leave_key = ['<F9>', '<F10>']
+  call avim#Setup()
+  let panels = s:Panels()
+  call assert_match('avim#commit#Open()', maparg('<C-G>', 'n'))
+  call assert_match('avim#commit#Open()', maparg('<C-G>', 't'))
+  for name in ['main', 'term']
+    call win_gotoid(panels[name])
+    call assert_notequal('', maparg('<F9>', 't'))
+    call assert_notequal('', maparg('<F10>', 't'))
+    call feedkeys('i', 'xt')
+    call assert_notmatch('normal', term_getstatus(bufnr()))
+    call feedkeys("\<F10>", 'xt')
+    call assert_match('normal', term_getstatus(bufnr()))
+  endfor
+  call win_gotoid(panels.diff)
+  call feedkeys("\<C-G>", 'xt')
+  call assert_true(avim#commit#IsOpen())
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+endfunc

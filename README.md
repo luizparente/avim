@@ -71,6 +71,33 @@ Put them in your `~/.vimrc`.
 | `g:avim_leave_key`  | extra key(s) that leave the job in a terminal panel                     |
 | `g:avim_icons`      | `'plain'` for markers that work in any font, instead of Nerd Font icons |
 
+## Quick install
+
+Linux and macOS:
+
+```
+curl -fsSL https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_install/quick_install.sh | bash
+```
+
+Windows, in PowerShell (experimental):
+
+```
+irm https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_install/quick_install.ps1 | iex
+```
+
+This downloads aVim, installs the build tools when they are missing (on Linux
+it asks for `sudo` for that, on macOS it installs the Command Line Tools, not
+the full Xcode), builds aVim from source and installs it in `~/.avim`
+(`%LOCALAPPDATA%\avim` on Windows). It sets `AVIM_HOME` and adds aVim to your
+`PATH`, so open a new terminal and type `avim`. A progress bar shows how far it
+is. The scripts detect your system (the Linux package manager, macOS, or a
+Windows shell such as Git Bash) and adapt.
+
+Already have the source? Run `scripts/install/install.sh` (or
+`scripts\install\install.ps1`) for the same thing from your copy. To remove
+aVim and its environment variables, run `scripts/uninstall/uninstall.sh` (or
+`scripts\uninstall\uninstall.ps1`). The build tools stay installed.
+
 ## Building
 
 ```

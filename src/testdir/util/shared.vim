@@ -311,7 +311,7 @@ func s:GetJustBuildVimExe()
     endif
     return '..\vim.exe'
   endif
-  return '../vim'
+  return '../avim'
 endfunc
 
 " Get $VIMPROG to run the Vim executable.
@@ -321,7 +321,7 @@ func GetVimProg()
   if filereadable('vimcmd')
     return readfile('vimcmd')[0]
   endif
-  echo 'Cannot read the "vimcmd" file, falling back to ../vim.'
+  echo 'Cannot read the "vimcmd" file, falling back to ../avim.'
 
   " Probably the script was sourced instead of running "make".
   " We assume Vim was just build in the src directory then.
@@ -336,7 +336,7 @@ func GetVimCommand(...)
   if filereadable('vimcmd')
     let lines = readfile('vimcmd')
   else
-    echo 'Cannot read the "vimcmd" file, falling back to ../vim.'
+    echo 'Cannot read the "vimcmd" file, falling back to ../avim.'
     let lines = [s:GetJustBuildVimExe()]
   endif
 

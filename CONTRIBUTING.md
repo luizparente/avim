@@ -43,7 +43,7 @@ the git project. By making Signed-off commits a standard practice, we help
 maintain a legally compliant and well-governed codebase while fostering trust
 within our contributor community.
 
-When merging PRs into Vim, the current maintainer @chrisbra usually adds missing
+When merging PRs into aVim, the current maintainer, Luiz Parente, usually adds missing
 `Signed-off-by` trailers for the author user name and email address as well for
 anybody that explicitly *ACK*s a pull request as a statement that those
 approvers are happy with that particular change.
@@ -192,7 +192,7 @@ mailing list. For other questions you can join [`#vim`][19], use the
 [8]: https://vi.stackexchange.com
 [9]: http://www.vim.org/maillist.php#vim-use
 [10]: https://github.com/vim/vim/discussions
-[11]: https://github.com/vim/vim/blob/master/.github/MAINTAINERS
+[11]: https://github.com/luizparente/avim/blob/master/.github/MAINTAINERS
 [12]: https://github.com/vim/vim/blob/master/src/testdir/test_filetype.vim
 [13]: https://github.com/vim/vim/blob/master/runtime/doc/filetype.txt
 [14]: https://github.com/vim/vim/blob/master/runtime/doc/syntax.txt

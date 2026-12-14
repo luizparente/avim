@@ -4806,6 +4806,7 @@ E1587	builtin.txt	/*E1587*
 E1588	eval.txt	/*E1588*
 E1589	remote.txt	/*E1589*
 E159	sign.txt	/*E159*
+E1590	avim.txt	/*E1590*
 E16	cmdline.txt	/*E16*
 E160	sign.txt	/*E160*
 E161	repeat.txt	/*E161*
@@ -6200,6 +6201,7 @@ a:var	userfunc.txt	/*a:var*
 a<	motion.txt	/*a<*
 a>	motion.txt	/*a>*
 aB	motion.txt	/*aB*
+aVim	avim.txt	/*aVim*
 aW	motion.txt	/*aW*
 a[	motion.txt	/*a[*
 a]	motion.txt	/*a]*
@@ -6357,6 +6359,22 @@ autocommands	autocmd.txt	/*autocommands*
 autoformat	change.txt	/*autoformat*
 autoload	userfunc.txt	/*autoload*
 autoload-functions	userfunc.txt	/*autoload-functions*
+avim	avim.txt	/*avim*
+avim-changes	avim.txt	/*avim-changes*
+avim-close-tab	avim.txt	/*avim-close-tab*
+avim-colors	avim.txt	/*avim-colors*
+avim-cursor-line	avim.txt	/*avim-cursor-line*
+avim-diff-explorer	avim.txt	/*avim-diff-explorer*
+avim-disable	avim.txt	/*avim-disable*
+avim-file-explorer	avim.txt	/*avim-file-explorer*
+avim-icons	avim.txt	/*avim-icons*
+avim-keys	avim.txt	/*avim-keys*
+avim-names	avim.txt	/*avim-names*
+avim-no-close	avim.txt	/*avim-no-close*
+avim-panels	avim.txt	/*avim-panels*
+avim-tabs	avim.txt	/*avim-tabs*
+avim-tree-keys	avim.txt	/*avim-tree-keys*
+avim.txt	avim.txt	/*avim.txt*
 avoid-hit-enter	version5.txt	/*avoid-hit-enter*
 aw	motion.txt	/*aw*
 a{	motion.txt	/*a{*
@@ -7853,6 +7871,8 @@ g:ada_space_errors	ft_ada.txt	/*g:ada_space_errors*
 g:ada_standard_types	ft_ada.txt	/*g:ada_standard_types*
 g:ada_with_gnat_project_files	ft_ada.txt	/*g:ada_with_gnat_project_files*
 g:ada_withuse_ordinary	ft_ada.txt	/*g:ada_withuse_ordinary*
+g:avim_disable	avim.txt	/*g:avim_disable*
+g:avim_icons	avim.txt	/*g:avim_icons*
 g:cargo_makeprg_params	ft_rust.txt	/*g:cargo_makeprg_params*
 g:cargo_shell_command_runner	ft_rust.txt	/*g:cargo_shell_command_runner*
 g:clojure_align_multiline_strings	indent.txt	/*g:clojure_align_multiline_strings*

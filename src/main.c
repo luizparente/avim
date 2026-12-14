@@ -1,10 +1,9 @@
 /* vi:set ts=8 sts=4 sw=4 noet:
  *
- * VIM - Vi IMproved	by Bram Moolenaar
+ * aVim - Agentic Vim	maintained by Luiz Parente
  *
- * Do ":help uganda"  in Vim to read copying and usage conditions.
- * Do ":help credits" in Vim to see a list of people who contributed.
- * See README.txt for an overview of the Vim source code.
+ * aVim is a fork of Vim - Vi IMproved, by Bram Moolenaar and contributors.
+ * See README.txt for an overview of the aVim source code.
  */
 
 #define EXTERN
@@ -2090,6 +2089,7 @@ get_number_arg(
 parse_command_name(mparm_T *parmp)
 {
     char_u	*initstr;
+    char_u	namebuf[MAXPATHL];
 
     initstr = gettail((char_u *)parmp->argv[0]);
 
@@ -2097,6 +2097,32 @@ parse_command_name(mparm_T *parmp)
     set_vim_var_string(VV_PROGNAME, initstr, -1);
     set_progpath((char_u *)parmp->argv[0]);
 # endif
+
+    // aVim: the executables are called "avim", "aview", "aex", "avimdiff",
+    // "ravim", "gavim", "eavim" and so on.  Remove the "a" in front of "vim",
+    // "view" and "ex", so that the code below only sees the names that Vim
+    // has.
+    vim_strncpy(namebuf, initstr, sizeof(namebuf) - 1);
+    {
+	int i;
+
+	for (i = 0; i < 3 && namebuf[i] != NUL; ++i)
+	{
+	    if (TOLOWER_ASC(namebuf[i]) == 'a'
+		    && (STRNICMP(namebuf + i + 1, "vim", 3) == 0
+			|| STRNICMP(namebuf + i + 1, "view", 4) == 0
+			|| STRNICMP(namebuf + i + 1, "ex", 2) == 0))
+	    {
+		mch_memmove(namebuf + i, namebuf + i + 1,
+						   STRLEN(namebuf + i + 1) + 1);
+		break;
+	    }
+	    // only skip the prefixes of restricted, evim and GUI
+	    if (vim_strchr((char_u *)"regREG", namebuf[i]) == NULL)
+		break;
+	}
+    }
+    initstr = namebuf;
 
     if (TOLOWER_ASC(initstr[0]) == 'r')
     {
@@ -3505,7 +3531,9 @@ source_startup_scripts(mparm_T *parmp)
 	 * - second user exrc file ($VIM/.exrc for Dos)
 	 * The first that exists is used, the rest is ignored.
 	 */
-	if (process_env((char_u *)"VIMINIT", TRUE) != OK)
+	// aVim: $AVIMINIT is used before $VIMINIT.
+	if (process_env((char_u *)"AVIMINIT", TRUE) != OK
+		&& process_env((char_u *)"VIMINIT", TRUE) != OK)
 	{
 	    if (do_source((char_u *)USR_VIMRC_FILE, TRUE,
 						      DOSO_VIMRC, NULL) == FAIL
@@ -3762,7 +3790,7 @@ usage(void)
     mch_msg(_("\n\nUsage:"));
     for (i = 0; ; ++i)
     {
-	mch_msg(_(" vim [arguments] "));
+	mch_msg(_(" avim [arguments] "));
 	mch_msg(_(use[i]));
 	if (i == ARRAY_LENGTH(use) - 1)
 	    break;

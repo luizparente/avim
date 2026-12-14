@@ -1454,6 +1454,13 @@ do_buffer_ext(
     if ((flags & DOBUF_NOPOPUP) && bt_popup(buf) && !bt_terminal(buf))
 	return OK;
 #endif
+    // The buffer of an aVim panel cannot be deleted, that would close the panel
+    // or replace what it shows.
+    if (unload && buf_in_avim_panel(buf))
+    {
+	emsg(_(e_cannot_close_an_avim_panel));
+	return FAIL;
+    }
     if (action == DOBUF_GOTO && buf != curbuf
 	    && !check_can_set_curbuf_forceit((flags & DOBUF_FORCEIT) != 0))
 	// disallow navigating to another buffer when 'winfixbuf' is applied
@@ -4103,14 +4110,14 @@ maketitle(void)
 
 	    // format: "<filename> [flags] <(path)> [argument info] <- servername>"
 	    // example:
-	    //	    buffer.c + (/home/vim/src) (1 of 2) - VIM
+	    //	    buffer.c + (/home/vim/src) (1 of 2) - aVim
 
 	    // reserve some space for different parts of the title.
 	    // use sizeof() to introduce 'size_t' so we don't have to
 	    // cast sizes to it.
 #define SPACE_FOR_FNAME (sizeof(buf) - 100)
 #define SPACE_FOR_DIR   (sizeof(buf) - 20)
-#define SPACE_FOR_ARGNR (sizeof(buf) - 10)  // at least room for " - VIM"
+#define SPACE_FOR_ARGNR (sizeof(buf) - 10)  // at least room for " - aVim"
 
 	    // file name
 	    if (curbuf->b_fname == NULL)
@@ -4242,7 +4249,7 @@ maketitle(void)
 		(serverName != NULL)
 		    ? serverName :
 #endif
-		    (char_u *)"VIM");
+		    (char_u *)"aVim");
 
 	    if (maxlen > 0)
 	    {

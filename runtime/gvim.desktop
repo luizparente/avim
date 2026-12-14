@@ -2,25 +2,25 @@
 # Edit the src/po/gvim.desktop.in file instead.
 [Desktop Entry]
 # Translators: This is the Application Name used in the GVim desktop file
-Name[af]=GVim
-Name[ca]=GVim
-Name[de]=GVim
-Name[eo]=GVim
-Name[es]=GVim
-Name[fi]=GVim
-Name[fr]=GVim
-Name[ga]=GVim
+Name[af]=aVim (GUI)
+Name[ca]=aVim (GUI)
+Name[de]=aVim (GUI)
+Name[eo]=aVim (GUI)
+Name[es]=aVim (GUI)
+Name[fi]=aVim (GUI)
+Name[fr]=aVim (GUI)
+Name[ga]=aVim (GUI)
 Name[hy]=ԳՎիմ
-Name[it]=GVim
-Name[ja]=GVim
+Name[it]=aVim (GUI)
+Name[ja]=aVim (GUI)
 Name[ru]=gVim
-Name[sr]=GVim
-Name[sv]=GVim
+Name[sr]=aVim (GUI)
+Name[sv]=aVim (GUI)
 Name[ta]=சிவிம்
-Name[tr]=GVim
-Name[uk]=GVim
-Name[zh_CN]=GVim
-Name=GVim
+Name[tr]=aVim (GUI)
+Name[uk]=aVim (GUI)
+Name[zh_CN]=aVim (GUI)
+Name=aVim (GUI)
 # Translators: This is the Generic Application Name used in the Vim desktop file
 GenericName[af]=Teksverwerker
 GenericName[ca]=Editor de text
@@ -117,8 +117,8 @@ Comment[tk]=Metin faýllary editle
 Comment[vi]=Soạn thảo tập tin văn bản
 Comment[wa]=Asspougnî des fitcs tecses
 Comment[zh_TW]=編輯文字檔
-TryExec=gvim
-Exec=gvim -f %F
+TryExec=gavim
+Exec=gavim -f %F
 Terminal=false
 Type=Application
 # Translators: Search terms to find this application. Do NOT change the semicolons! The list MUST also end with a semicolon!

@@ -271,9 +271,9 @@ CC=
 
 # Defaults used when auto/config.mk does not exist.
 srcdir = .
-VIMNAME = vim
-EXNAME = ex
-VIEWNAME = view
+VIMNAME = avim
+EXNAME = aex
+VIEWNAME = aview
 
 ######################## auto/config.mk ######################## {{{1
 # At this position auto/config.mk is included. When starting from the
@@ -994,8 +994,8 @@ VIMMINOR = 2
 
 ### Location of Vim files (should not need to be changed, and  {{{1
 ### some things might not work when they are changed!)
-VIMDIR = /vim
-VIMRTDIR = /vim$(VIMMAJOR)$(VIMMINOR)
+VIMDIR = /avim
+VIMRTDIR = /avim$(VIMMAJOR)$(VIMMINOR)
 HELPSUBDIR = /doc
 COLSUBDIR = /colors
 SYNSUBDIR = /syntax
@@ -2765,12 +2765,13 @@ install-icons:
 	fi
 	if test -d $(DESKTOPPATH) -a -w $(DESKTOPPATH); then \
 	   if test -f po/vim.desktop -a -f po/gvim.desktop; then \
-		$(INSTALL_DATA) po/vim.desktop po/gvim.desktop \
-			$(DESKTOPPATH); \
+		$(INSTALL_DATA) po/vim.desktop $(DESKTOPPATH)/avim.desktop; \
+		$(INSTALL_DATA) po/gvim.desktop $(DESKTOPPATH)/gavim.desktop; \
 	   else \
 		$(INSTALL_DATA) $(SCRIPTSOURCE)/vim.desktop \
-			$(SCRIPTSOURCE)/gvim.desktop \
-			$(DESKTOPPATH); \
+			$(DESKTOPPATH)/avim.desktop; \
+		$(INSTALL_DATA) $(SCRIPTSOURCE)/gvim.desktop \
+			$(DESKTOPPATH)/gavim.desktop; \
 	   fi; \
 	   if test -z "$(DESTDIR)" -a -x "$(UPDATE_DESKTOP_DATABASE)"; then \
 	      $(UPDATE_DESKTOP_DATABASE) -q $(DESKTOPPATH); \
@@ -2868,8 +2869,8 @@ installmanlinks:
 
 uninstall: uninstall_runtime
 	-rm -f $(DEST_BIN)/$(VIMTARGET)
-	-rm -f $(DEST_BIN)/vimtutor
-	-rm -f $(DEST_BIN)/gvimtutor
+	-rm -f $(DEST_BIN)/$(VIMNAME)tutor
+	-rm -f $(DEST_BIN)/$(GVIMNAME)tutor
 	-rm -f $(DEST_BIN)/$(EXTARGET) $(DEST_BIN)/$(VIEWTARGET)
 	-rm -f $(DEST_BIN)/$(GVIMTARGET) $(DEST_BIN)/$(GVIEWTARGET)
 	-rm -f $(DEST_BIN)/$(RVIMTARGET) $(DEST_BIN)/$(RVIEWTARGET)
@@ -2975,7 +2976,7 @@ uninstall_runtime:
 	-rm -f $(SYS_OPTWIN_FILE)
 	-rm -f $(DEST_COL)/*.vim $(DEST_COL)/README.txt
 	-rm -rf $(DEST_COL)/tools
-	-rm -f $(DESKTOPPATH)/vim.desktop $(DESKTOPPATH)/gvim.desktop
+	-rm -f $(DESKTOPPATH)/avim.desktop $(DESKTOPPATH)/gavim.desktop
 	-rm -f $(ICON16PATH)/gvim.png $(ICON32PATH)/gvim.png $(ICON48PATH)/gvim.png
 	-rm -rf $(DEST_COL)/lists
 	-rm -f $(DEST_SYN)/shared/*.vim $(DEST_SYN)/shared/README.txt
@@ -3110,8 +3111,8 @@ pixmaps:
 
 # Update the synmenu.vim file with the latest Syntax menu.
 # This is only needed when runtime/makemenu.vim was changed.
-menu: ./vim ../runtime/makemenu.vim
-	./vim --clean -X --not-a-term -S ../runtime/makemenu.vim
+menu: ./$(VIMTARGET) ../runtime/makemenu.vim
+	./$(VIMTARGET) --clean -X --not-a-term -S ../runtime/makemenu.vim
 
 # Start configure from scratch
 scrub scratch:

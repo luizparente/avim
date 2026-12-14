@@ -1,4 +1,4 @@
-*mbyte.txt*	For Vim version 9.2.  Last change: 2026 Feb 14
+*mbyte.txt*	For Vim version 9.2.  Last change: 2026 Dec 14
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar et al.
@@ -1132,8 +1132,7 @@ meaning in the mappings.  Examples: >
 	\\	y	maps \ to y
 
 If you write a keymap file that will be useful for others, consider submitting
-it to the Vim maintainer for inclusion in the distribution:
-<maintainer@vim.org>
+it to the aVim maintainer, Luiz Parente, for inclusion in the distribution.
 
 
 HEBREW KEYMAP						*keymap-hebrew*

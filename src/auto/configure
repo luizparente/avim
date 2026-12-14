@@ -1576,7 +1576,7 @@ Optional Packages:
   --with-developer-dir=PATH    use PATH as location for Xcode developer tools
   --with-local-dir=PATH   search PATH instead of /usr/local for local libraries.
   --without-local-dir     do not search /usr/local for local libraries.
-  --with-vim-name=NAME    what to call the Vim executable
+  --with-vim-name=NAME    what to call the aVim executable
   --with-ex-name=NAME     what to call the Ex executable
   --with-view-name=NAME   what to call the View executable
   --with-global-runtime=DIR    global runtime directory in 'runtimepath', comma-separated for multiple directories
@@ -5323,7 +5323,7 @@ then :
   withval=$with_vim_name; VIMNAME="$withval"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $VIMNAME" >&5
 printf "%s\n" "$VIMNAME" >&6; }
 else case e in #(
-  e) VIMNAME="vim"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to $VIMNAME" >&5
+  e) VIMNAME="avim"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to $VIMNAME" >&5
 printf "%s\n" "Defaulting to $VIMNAME" >&6; } ;;
 esac
 fi
@@ -5338,8 +5338,8 @@ then :
   withval=$with_ex_name; EXNAME="$withval"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $EXNAME" >&5
 printf "%s\n" "$EXNAME" >&6; }
 else case e in #(
-  e) EXNAME="ex"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to ex" >&5
-printf "%s\n" "Defaulting to ex" >&6; } ;;
+  e) EXNAME="aex"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to aex" >&5
+printf "%s\n" "Defaulting to aex" >&6; } ;;
 esac
 fi
 
@@ -5353,8 +5353,8 @@ then :
   withval=$with_view_name; VIEWNAME="$withval"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $VIEWNAME" >&5
 printf "%s\n" "$VIEWNAME" >&6; }
 else case e in #(
-  e) VIEWNAME="view"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to view" >&5
-printf "%s\n" "Defaulting to view" >&6; } ;;
+  e) VIEWNAME="aview"; { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: Defaulting to aview" >&5
+printf "%s\n" "Defaulting to aview" >&6; } ;;
 esac
 fi
 

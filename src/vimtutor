@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Start Vim on a copy of the tutor file.
+# Start aVim (a fork of Vim) on a copy of the tutor file.
 
 # Type "man vimtutor" (or "vimtutor --help") to learn more about the supported
 # command-line options.
@@ -10,9 +10,9 @@
 # otherwise fall back to using the English tutor.  To request any bundled
 # tutor, specify its ISO639 name as an argument, e.g. "vimtutor nl".
 
-# Vim could be called "vim" or "vi".  Also check for "vimN", for people who
+# aVim is called "avim".  Vim could be called "vim" or "vi".  Also check for "vimN", for people who
 # have Vim installed with its version number.
-seq="vim vim91 vim90 vim81 vim80 vim8 vim74 vim73 vim72 vim71 vim70 vim7 vim6 vi"
+seq="avim vim vim91 vim90 vim81 vim80 vim8 vim74 vim73 vim72 vim71 vim70 vim7 vim6 vi"
 
 usage()
 {
@@ -112,7 +112,7 @@ validateChapter()
 while [ "$1" != "" ]; do
     case "$1" in
 	-g | --gui )
-	    seq="gvim gvim91 gvim90 gvim81 gvim80 gvim8 gvim74 gvim73 gvim72 gvim71 gvim70 gvim7 gvim6 $seq"
+	    seq="gavim gvim gvim91 gvim90 gvim81 gvim80 gvim8 gvim74 gvim73 gvim72 gvim71 gvim70 gvim7 gvim6 $seq"
 	    ;;
 	-l | --language )
 	    shift
@@ -199,7 +199,7 @@ done
 # When no Vim version was found fall back to "vim", you'll get an error message
 # below.
 if test -z "$VIM"; then
-    VIM=vim
+    VIM=avim
 fi
 
 # Use Vim to copy the tutor, it knows the value of $VIMRUNTIME

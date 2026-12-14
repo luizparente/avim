@@ -4275,14 +4275,14 @@ intro_message(
     char	*p;
     static char	*(lines[]) =
     {
-	N_("VIM - Vi IMproved"),
+	N_("aVim - Agentic Vim"),
 	"",
 	N_("version "),
-	N_("by Bram Moolenaar et al."),
+	N_("a fork of Vim, by Bram Moolenaar et al."),
 #ifdef MODIFIED_BY
 	" ",
 #endif
-	N_("Vim is open source and freely distributable"),
+	N_("aVim is open source and freely distributable"),
 	"",
 	N_("Help poor children in Uganda!"),
 	N_("type  :help Kuwasha<Enter>    for information "),

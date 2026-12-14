@@ -1,6 +1,6 @@
-*help.txt*	For Vim version 9.2.  Last change: 2026 Feb 14
+*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 13
 
-			VIM - main help file
+			aVim (a fork of Vim) - main help file
 									 k
       Move around:  Use the cursor keys, or "h" to go left,	       h   l
 		    "j" to go down, "k" to go up, "l" to go right.	 j
@@ -152,6 +152,7 @@ Special issues ~
 |term.txt|	using different terminals and mice
 |terminal.txt|	Terminal window support
 |popup.txt|	popup window support
+|avim.txt|	aVim: the Agentic Vim window layout
 |vim9.txt|	using Vim9 script
 |vim9class.txt|	using Vim9 script classes
 

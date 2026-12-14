@@ -6,7 +6,7 @@
 
 AWK = awk
 
-VIMPROG = ../../src/vim
+VIMPROG = ../../src/avim
 
 # include the config.mk from the source directory.  It's only needed to set
 # AWK, used for "make html".  Comment this out if the include gives problems.

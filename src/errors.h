@@ -3858,3 +3858,5 @@ EXTERN char e_comparison_operators_cannot_be_chained_str[]
 EXTERN char e_unsafe_socket_directory_str[]
 	INIT(= N_("E1589: Socket directory is not safe to use: %s"));
 #endif
+EXTERN char e_cannot_close_an_avim_panel[]
+	INIT(= N_("E1590: Cannot close an aVim panel"));

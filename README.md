@@ -1,21 +1,84 @@
-# [![Vim The editor](https://github.com/vim/vim/raw/master/runtime/vimlogo.gif)](https://www.vim.org)
+# aVim
 
-[![Github Build status](https://github.com/vim/vim/workflows/GitHub%20CI/badge.svg)](https://github.com/vim/vim/actions?query=workflow%3A%22GitHub+CI%22)
-[![Coverage Status](https://codecov.io/gh/vim/vim/coverage.svg?branch=master)](https://codecov.io/gh/vim/vim?branch=master)
-[![Coverity Scan](https://scan.coverity.com/projects/241/badge.svg)](https://scan.coverity.com/projects/vim)
-[![Debian CI](https://badges.debian.net/badges/debian/testing/vim/version.svg)](https://buildd.debian.org/vim)
-[![Packages](https://repology.org/badge/tiny-repos/vim.svg)](https://repology.org/metapackage/vim)
-[![Fossies codespell report](https://fossies.org/linux/test/vim-master.tar.gz/codespell.svg)](https://fossies.org/linux/test/vim-master.tar.gz/codespell.html)
+**aVim** ("Agentic Vim") is an AI-first editor.  It is a fork of
+[Vim](https://github.com/vim/vim), and it is open about that: the editing
+engine, the key bindings, the scripting languages and the runtime files are
+Vim's.  What aVim adds is a window layout made for working next to an AI
+coding agent.  Credit for the editor itself belongs to Bram Moolenaar and the
+Vim contributors, see [`runtime/doc/uganda.txt`](runtime/doc/uganda.txt).
 
-If you find a bug or want to discuss the best way to add a new feature, please
-[open an issue](https://github.com/vim/vim/issues/new/choose).
-If you have a question or want to discuss the best way to do something with
-Vim, you can join [`#vim`](https://web.libera.chat/#vim),
-[reddit.com/r/vim](https://reddit.com/r/vim),
-use [StackExchange](https://vi.stackexchange.com/),
-or one of the [Maillists](https://www.vim.org/community.php).
+aVim is maintained by Luiz Parente.
+
+## The aVim layout
+
+```
++------------------------------------------+
+| aVim                                     |   green ribbon
++--------------+---------------------------+
+|              | Agent | file1 | file2     |   Main Panel tabs
+|    Diff      +---------------------------+
+|   Explorer   |        Main Panel         |
+|              +---------------------------+
+|              |    Built-In Terminal      |
+|  * branch    |                           |
++--------------+---------------------------+
+```
+
+* **Diff Explorer** (left): the files `git` reports as changed, in a tree with
+  the directories closed.  A directory shows by its icon and the color of its
+  name.  The checked out branch is at the bottom.  The line with the cursor
+  lights up in the green of the ribbon.
+  `<CR>` or `<Space>` opens a directory or opens a file in a new Main Panel
+  tab.
+* **File Explorer**: the same tree for all the files, in the same place.
+  `<Space>e` shows it, `<Space>d` shows the Diff Explorer again.
+* **Main Panel**: the first tab is the **Agent**, a terminal for your AI
+  harness (for now it starts your shell).  Files open in the other tabs, with
+  line numbers and with the changes since `HEAD` shown inline in red and green,
+  like on GitHub.
+* **Built-In Terminal** (bottom).
+* The panels are always visible and cannot be closed.
+
+In Standard Mode (everything but Insert mode):
+
+| Key | Action |
+| --- | --- |
+| `<Tab>` | next panel |
+| `<S-Tab>` | next Main Panel tab |
+| `X` (Shift+x) | close the file that is shown (in a file, instead of deleting a character) |
+| `<Space>d` `<Space>e` `<Space>t` `<Space>m` | go to the Diff Explorer, the File Explorer, the Terminal, the Main Panel |
+| `<Esc>` in the Terminal | leave typing, back to the keys above |
+| `l` `h` (or `<Right>` `<Left>`) in an explorer | open, close a directory |
+| `<S-Down>` `<S-Right>` | next change in the file |
+| `<S-Up>` `<S-Left>` | previous change in the file |
+
+All other Vim keys are unchanged.  See `:help avim` for the details.
+
+## Building and running
+
+```
+cd src
+./configure --with-features=huge --enable-terminal --disable-gui --without-x
+make
+VIMRUNTIME=../runtime ./avim
+```
+
+The executable is called `avim` (`aview`, `aex` and `avimdiff` for the other
+modes).  `make install` installs `avim`, its man page and the runtime files
+under `.../share/avim`.  See [`src/INSTALL`](./src/INSTALL) for more.
+
+The icons in the explorers are Nerd Font icons, so use a
+[Nerd Font](https://www.nerdfonts.com) in your terminal, or put
+`let g:avim_icons = 'plain'` in your `~/.vimrc` for markers that work in any
+font.
+
+Settings that can be given in the environment: `$AVIMRUNTIME`, `$AVIM` and
+`$AVIMINIT` are used before Vim's `$VIMRUNTIME`, `$VIM` and `$VIMINIT`, which
+keep working.  Your `~/.vimrc` and `~/.vim` are read, as in Vim.
 
 ## What is Vim?
+
+_(From the upstream Vim README, this is still what the editor underneath is.)_
 
 Vim is a greatly improved version of the good old UNIX editor
 [Vi](https://en.wikipedia.org/wiki/Vi_%28text_editor%29).  Many new
@@ -42,26 +105,6 @@ Older versions of Vim run on MS-DOS, MS-Windows 95/98/Me/NT/2000/XP/Vista,
 Amiga DOS, Atari MiNT, BeOS, RISC OS and OS/2.  These are no longer maintained.
 
 For Vim9 script see [README_VIM9](README_VIM9.md).
-
-## Distribution
-
-You can often use your favorite package manager to install Vim.  On Mac and
-Linux a small version of Vim is pre-installed, you still need to install Vim
-if you want more features.
-
-There are separate distributions for Unix, PC, Amiga and some other systems.
-This `README.md` file comes with the runtime archive.  It includes the
-documentation, syntax files and other files that are used at runtime.  To run
-Vim you must get either one of the binary archives or a source archive.
-Which one you need depends on the system you want to run it on and whether you
-want or must compile it yourself.  Check https://www.vim.org/download.php for
-an overview of currently available distributions.
-
-Some popular places to get the latest Vim:
-* Check out the git repository from [GitHub](https://github.com/vim/vim).
-* Get the source code as an [archive](https://github.com/vim/vim/tags).
-* Get a Windows executable from the
-[vim-win32-installer](https://github.com/vim/vim-win32-installer/releases) repository.
 
 ## Compiling
 

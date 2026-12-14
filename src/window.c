@@ -2569,6 +2569,7 @@ close_windows(
     for (wp = firstwin; wp != NULL && !ONE_WINDOW; )
     {
 	if (wp->w_buffer == buf && (!keep_curwin || wp != curwin)
+		&& !win_is_avim_panel(wp)
 		&& !(win_locked(wp) || wp->w_buffer->b_locked > 0))
 	{
 	    if (window_layout_locked(CMD_SIZE))
@@ -2592,6 +2593,7 @@ close_windows(
 	if (tp != curtab)
 	    FOR_ALL_WINDOWS_IN_TAB(tp, wp)
 		if (wp->w_buffer == buf
+		    && !win_is_avim_panel(wp)
 		    && !(win_locked(wp) || wp->w_buffer->b_locked > 0))
 		{
 		    if (window_layout_locked(CMD_SIZE))
@@ -2741,6 +2743,39 @@ win_close_buffer(win_T *win, int action, int abort_if_last)
 }
 
 /*
+ * Return TRUE if "win" is a panel of the aVim layout.  The runtime file
+ * autoload/avim.vim marks a panel with the window variable "w:avim_panel".
+ * A panel can never be closed.
+ */
+    int
+win_is_avim_panel(win_T *win)
+{
+    return win->w_vars != NULL
+		   && dict_find(win->w_vars, (char_u *)"avim_panel", -1) != NULL;
+}
+
+/*
+ * Return TRUE if "buf" belongs to a panel of the aVim layout: it is displayed
+ * in a panel, in any tab page, or it has the buffer variable "b:avim_panel"
+ * (the Agent, which is hidden while a file is shown in the Main Panel).  Such
+ * a buffer cannot be deleted.
+ */
+    int
+buf_in_avim_panel(buf_T *buf)
+{
+    tabpage_T	*tp;
+    win_T	*wp;
+
+    if (buf->b_vars != NULL
+		   && dict_find(buf->b_vars, (char_u *)"avim_panel", -1) != NULL)
+	return TRUE;
+    FOR_ALL_TAB_WINDOWS(tp, wp)
+	if (wp->w_buffer == buf && win_is_avim_panel(wp))
+	    return TRUE;
+    return FALSE;
+}
+
+/*
  * Close window "win".  Only works for the current tab page.
  * If "free_buf" is TRUE related buffer may be unloaded.
  *
@@ -2772,6 +2807,12 @@ win_close(win_T *win, int free_buf)
 #endif
     if (ERROR_IF_ANY_POPUP_WINDOW)
 	return FAIL;
+
+    if (win_is_avim_panel(win))
+    {
+	emsg(_(e_cannot_close_an_avim_panel));
+	return FAIL;
+    }
 
     if (last_window())
     {
@@ -3463,6 +3504,11 @@ win_close_othertab(win_T *win, int free_buf, tabpage_T *tp)
     // check here again just in case.
     if (window_layout_locked(CMD_SIZE))
 	return;
+    if (win_is_avim_panel(win))
+    {
+	emsg(_(e_cannot_close_an_avim_panel));
+	return;
+    }
     // Get here with win->w_buffer == NULL when win_close() detects the tab
     // page changed.
     if (win_locked(win) || (win->w_buffer != NULL
@@ -4527,6 +4573,7 @@ close_others(
     win_T	*nextwp;
     win_T	*old_curwin = curwin;
     int		r;
+    int		old_win_count = win_count();
 
     if (one_window())
     {
@@ -4548,6 +4595,8 @@ close_others(
 	}
 
 	if (wp == curwin)		// don't close current window
+	    continue;
+	if (win_is_avim_panel(wp))	// never close an aVim panel
 	    continue;
 
 	// autoccommands messed this one up
@@ -4585,7 +4634,18 @@ close_others(
     }
 
     if (message && !ONE_WINDOW)
-	emsg(_(e_other_window_contains_changes));
+    {
+	int	other_window = FALSE;
+
+	FOR_ALL_WINDOWS(wp)
+	    if (wp != curwin && !win_is_avim_panel(wp))
+		other_window = TRUE;
+	if (other_window)
+	    emsg(_(e_other_window_contains_changes));
+	// Only aVim panels are left.  Only complain when nothing was closed.
+	else if (win_count() == old_win_count)
+	    emsg(_(e_cannot_close_an_avim_panel));
+    }
 }
 
 /*

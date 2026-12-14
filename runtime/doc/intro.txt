@@ -1,4 +1,4 @@
-*intro.txt*	For Vim version 9.2.  Last change: 2026 Mar 08
+*intro.txt*	For Vim version 9.2.  Last change: 2026 Dec 14
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -125,6 +125,10 @@ http://www.vim.org/maillist.php
 
 Bug reports:				*bugs* *bug-reports* *bugreport.vim*
 
+aVim is maintained by Luiz Parente: report problems that are specific to aVim,
+such as the panels, the explorers and the tabs, to the aVim maintainer.  The
+rest is Vim, the ways to report problems with it are below.
+
 There are three ways to report bugs:
 1. For issues with runtime files, look in the header for an email address or
    any other way to report it to the maintainer.
@@ -203,6 +207,7 @@ Vim would never have become what it is now, without the help of these people!
 
 	|Bram| Moolenaar	Creator and benevolent dictator until his
 				passing (3 August 2023)
+	Luiz Parente		Creator and maintainer of aVim
 	Ron Aaron		Win32 GUI changes
 	Mohsin Ahmed		encryption
 	Zoltan Arpadffy		work on VMS port

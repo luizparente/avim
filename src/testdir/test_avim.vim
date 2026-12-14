@@ -1,0 +1,1192 @@
+" Tests for the aVim layout: runtime/autoload/avim.vim
+
+scriptencoding utf-8
+source util/check.vim
+CheckFeature terminal
+CheckFeature timers
+CheckUnix
+CheckExecutable git
+
+func SetUp()
+  set timeoutlen=100
+  let s:save_cwd = getcwd()
+  let s:save_encoding = &encoding
+endfunc
+
+func TearDown()
+  " Panels cannot be closed, unless they are no longer panels.  Needed for the
+  " test runner to clean up.
+  call avim#Release()
+  set timeoutlen&
+  exe 'cd ' .. fnameescape(s:save_cwd)
+  silent! nunmap <Tab>
+  silent! nunmap <S-Tab>
+  silent! nunmap <Space>d
+  silent! nunmap <Space>e
+  silent! nunmap <Space>t
+  silent! nunmap <Space>m
+  silent! autocmd! avim
+  unlet! g:avim_disable g:avim_icons
+  set fillchars& laststatus& showtabline& tabline&
+endfunc
+
+" Make a git repository with one commit in a new directory, make it the
+" current directory and return the directory name.
+func s:MakeRepo()
+  let dir = tempname()
+  call mkdir(dir .. '/sub', 'p')
+  exe 'cd ' .. fnameescape(dir)
+  call system('git init -q')
+  call writefile(['one', 'two'], 'a.txt')
+  call writefile(['bee'], 'sub/b.txt')
+  call system('git add .')
+  call system('git -c user.name=test -c user.email=test@example.com commit -q -m init')
+  return dir
+endfunc
+
+" Return the window IDs of the panels, found from the window layout.
+func s:Panels()
+  let layout = winlayout()
+  call assert_equal('row', layout[0])
+  call assert_equal('leaf', layout[1][0][0])
+  call assert_equal('col', layout[1][1][0])
+  " The Main Panel has a line with tabs above it.
+  call assert_equal(3, len(layout[1][1][1]))
+  let panels = {'diff': layout[1][0][1]}
+  let panels.tabs = layout[1][1][1][0][1]
+  let panels.main = layout[1][1][1][1][1]
+  let panels.term = layout[1][1][1][2][1]
+  return panels
+endfunc
+
+func s:DiffLines()
+  return getbufline(winbufnr(s:Panels().diff), 1, '$')
+endfunc
+
+" The lines of the left panel as text: the Nerd Font icons are a triangle that
+" points right for a closed directory, down for an open one, and a dot for a
+" file.  Without the counts of directories and without trailing spaces.
+func s:Tree()
+  return map(getbufline(winbufnr(s:Panels().diff), 1, '$'), {_, l ->
+        \ substitute(l, "\uf07b", '▸', 'g')->substitute("\uf07c", '▾', 'g')
+        \ ->substitute("\uf15c", '·', 'g')
+        \ ->substitute('\(▸\|▾\) \(.\{-1,}\) \+\d\+ *$', '\1 \2', '')
+        \ ->substitute(' \+[+-]\d\+ -\d\+ *$', '', '')
+        \ ->substitute(' \+$', '', '')})
+endfunc
+
+" The types of the text properties of a line, not the one of the lit line.
+func s:Types(buf, lnum)
+  return filter(map(prop_list(a:lnum, {'bufnr': a:buf}), {_, p -> p.type}),
+        \ {_, t -> t !~ '^AvimSelected'})
+endfunc
+
+func s:Panel()
+  return getwinvar(0, 'avim_panel', '')
+endfunc
+
+func Test_avim_layout()
+  call avim#Setup()
+  let panels = s:Panels()
+
+  call assert_equal('nofile', getbufvar(winbufnr(panels.diff), '&buftype'))
+  call assert_equal('nofile', getbufvar(winbufnr(panels.tabs), '&buftype'))
+  call assert_equal(1, winheight(panels.tabs))
+  call assert_equal('terminal', getbufvar(winbufnr(panels.main), '&buftype'))
+  call assert_equal('terminal', getbufvar(winbufnr(panels.term), '&buftype'))
+  for name in keys(panels)
+    call assert_equal(name, getwinvar(panels[name], 'avim_panel'))
+  endfor
+
+  " The Diff Explorer is on the left, over the full height.
+  let [diffrow, diffcol] = win_screenpos(panels.diff)
+  let [tabsrow, tabscol] = win_screenpos(panels.tabs)
+  let [mainrow, maincol] = win_screenpos(panels.main)
+  let [termrow, termcol] = win_screenpos(panels.term)
+  " row 1 is the ribbon
+  call assert_equal(2, diffrow)
+  call assert_equal(1, diffcol)
+  call assert_equal(diffrow, tabsrow)
+  " the tabs, then the line below them
+  call assert_equal(tabsrow + 2, mainrow)
+  call assert_equal(maincol, tabscol)
+  call assert_true(maincol > diffcol)
+  call assert_equal(maincol, termcol)
+  call assert_true(termrow > mainrow)
+  call assert_true(winheight(panels.term) < winheight(panels.main))
+
+  " The cursor starts in the Main Panel.
+  call assert_equal(panels.main, win_getid())
+endfunc
+
+func Test_avim_tab_cycles_panels()
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+  let seen = []
+  for i in range(6)
+    call feedkeys("\<Tab>", 'xt')
+    call add(seen, s:Panel())
+  endfor
+  call assert_equal(['main', 'term', 'diff', 'main', 'term', 'diff'], seen)
+endfunc
+
+func Test_avim_space_mappings()
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+
+  call feedkeys(" t", 'xt')
+  call assert_equal(panels.term, win_getid())
+  call feedkeys(" m", 'xt')
+  call assert_equal(panels.main, win_getid())
+  call feedkeys(" d", 'xt')
+  call assert_equal(panels.diff, win_getid())
+  " also when going to the panel we are in
+  call feedkeys(" d", 'xt')
+  call assert_equal(panels.diff, win_getid())
+endfunc
+
+" Output of a terminal is suspended in Terminal-Normal mode.  Only the
+" terminal with the cursor may be in that mode, the other keeps running.
+func Test_avim_terminals_keep_running()
+  call avim#Setup()
+  let panels = s:Panels()
+  let mainbuf = winbufnr(panels.main)
+  let termbuf = winbufnr(panels.term)
+  call win_gotoid(panels.diff)
+
+  call feedkeys(" m", 'xt')
+  call assert_match('normal', term_getstatus(mainbuf))
+  call assert_notmatch('normal', term_getstatus(termbuf))
+
+  call feedkeys(" t", 'xt')
+  call assert_notmatch('normal', term_getstatus(mainbuf))
+  call assert_match('normal', term_getstatus(termbuf))
+
+  call feedkeys(" d", 'xt')
+  call assert_notmatch('normal', term_getstatus(mainbuf))
+  call assert_notmatch('normal', term_getstatus(termbuf))
+endfunc
+
+" Check that the three panels are still there, with the buffers and the jobs
+" they had.
+func s:AssertPanelsIntact(panels, bufs, count)
+  call assert_equal(a:panels, s:Panels())
+  call assert_equal(a:count, tabpagenr('$'))
+  for name in keys(a:panels)
+    call assert_equal(a:bufs[name], winbufnr(a:panels[name]))
+    call assert_equal(name, getwinvar(a:panels[name], 'avim_panel'))
+  endfor
+  for name in ['main', 'term']
+    call assert_match('^running', term_getstatus(a:bufs[name]))
+  endfor
+  call assert_true(bufloaded(a:bufs.diff))
+endfunc
+
+" None of the commands that close a window can close a panel.
+func Test_avim_panels_cannot_be_closed()
+  call avim#Setup()
+  let panels = s:Panels()
+  let bufs = map(copy(panels), {_, id -> winbufnr(id)})
+
+  " These fail with E1590 in every panel.
+  let cmds = ['quit', 'quit!', 'close', 'close!', 'hide', 'only', 'only!',
+        \ 'bdelete', 'bdelete!', 'bwipeout!', 'bunload!', 'wincmd c', 'wincmd q', 'wincmd o', 'wincmd c', '1quit', '2close',
+        \ '3hide']
+  for name in keys(panels)
+    for cmd in cmds
+      call win_gotoid(panels[name])
+      call assert_fails(cmd, 'E1590', cmd .. ' in ' .. name)
+      call s:AssertPanelsIntact(panels, bufs, 1)
+    endfor
+  endfor
+
+  " These cannot write a terminal buffer, which also leaves the panels.
+  for name in keys(panels)
+    call win_gotoid(panels[name])
+    for cmd in ['xit', 'exit', 'wq', 'wq!', 'x!']
+      try
+        exe cmd
+      catch /E1590\|E382\|E32\|E37/
+      endtry
+      call s:AssertPanelsIntact(panels, bufs, 1)
+    endfor
+  endfor
+
+  " Also through key mappings and the buffer number
+  call win_gotoid(panels.diff)
+  for key in ["\<C-W>c", "\<C-W>q", "\<C-W>o", "\<C-W>\<C-C>", "ZZ", "ZQ"]
+    try
+      call feedkeys(key, 'xt')
+    catch /E1590\|E382/
+    endtry
+    call s:AssertPanelsIntact(panels, bufs, 1)
+  endfor
+  for name in keys(bufs)
+    call assert_fails('bdelete ' .. bufs[name], 'E1590')
+    call assert_fails('bwipeout! ' .. bufs[name], 'E1590')
+    call assert_fails('bunload! ' .. bufs[name], 'E1590')
+  endfor
+  call s:AssertPanelsIntact(panels, bufs, 1)
+endfunc
+
+func Test_avim_panels_cannot_be_closed_in_another_tab()
+  call avim#Setup()
+  let panels = s:Panels()
+  let bufs = map(copy(panels), {_, id -> winbufnr(id)})
+
+  tabnew
+  for cmd in ['tabonly', 'tabonly!', '1tabclose', '1tabclose!', 'bwipeout! ' .. bufs.term]
+    try
+      exe cmd
+    catch
+    endtry
+    call assert_equal(2, tabpagenr('$'), cmd)
+  endfor
+  tabfirst
+  call s:AssertPanelsIntact(panels, bufs, 2)
+  tabclose 2
+  call s:AssertPanelsIntact(panels, bufs, 1)
+
+  " closing the tab page with the panels fails, also when it is not the last
+  tabnew
+  tabfirst
+  call assert_fails('tabclose', 'E1590')
+  call s:AssertPanelsIntact(panels, bufs, 2)
+endfunc
+
+" Only the panels are protected: other windows can still be closed, also with
+" ":only", which leaves the panels.
+func Test_avim_other_windows_can_be_closed()
+  call avim#Setup()
+  let panels = s:Panels()
+  let bufs = map(copy(panels), {_, id -> winbufnr(id)})
+  let nwin = winnr('$')
+
+  call win_gotoid(panels.main)
+  help
+  call assert_equal(nwin + 1, winnr('$'))
+  close
+  call assert_equal(nwin, winnr('$'))
+
+  split Xother
+  split Xother2
+  call assert_equal(nwin + 2, winnr('$'))
+  only
+  call assert_equal(nwin + 1, winnr('$'))
+  quit
+  call assert_equal(nwin, winnr('$'))
+  call s:AssertPanelsIntact(panels, bufs, 1)
+
+  " an unrelated buffer can be deleted, this closes the window it is in
+  split Xother3
+  let buf = bufnr()
+  call assert_equal(nwin + 1, winnr('$'))
+  call win_gotoid(panels.diff)
+  exe 'bwipeout ' .. buf
+  call assert_false(bufexists(buf))
+  call assert_equal(nwin, winnr('$'))
+  call s:AssertPanelsIntact(panels, bufs, 1)
+endfunc
+
+" The job ending does not close the panel either.
+func Test_avim_panel_job_ends()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  call term_sendkeys(termbuf, "exit\<CR>")
+  call WaitForAssert({-> assert_equal('finished', term_getstatus(termbuf))})
+  call assert_equal(panels, s:Panels())
+  call assert_equal(termbuf, winbufnr(panels.term))
+endfunc
+
+func Test_avim_diff_explorer()
+  call s:MakeRepo()
+  " modify, delete and add files
+  call writefile(['one', 'TWO', 'three'], 'a.txt')
+  call delete('sub/b.txt')
+  call writefile(['new'], 'new.txt')
+
+  call avim#Setup()
+  let panels = s:Panels()
+  let buf = winbufnr(panels.diff)
+  call WaitForAssert({-> assert_match('new.txt', join(s:DiffLines(), "\n"))})
+  let lines = s:DiffLines()
+
+  " a tree, everything is closed.  The directories come first.
+  call assert_equal([' Changes (3)', '', ' ▸ sub', ' · M a.txt', ' · ? new.txt'], s:Tree())
+  call assert_match('^ Changes (3) *$', lines[0])
+  call assert_match('^ . sub \+1 *$', lines[2])
+  call assert_match('^ . M a.txt \++2 -1 *$', lines[3])
+  " every line is as wide as the panel
+  for line in lines
+    call assert_equal(winwidth(panels.diff), strdisplaywidth(line))
+  endfor
+
+  " the lines are colored with text properties
+  let types = map(prop_list(3, {'bufnr': buf}), {_, p -> p.type})
+  call assert_equal(['AvimDirIcon', 'AvimSection', 'AvimCount'], types)
+  let types = map(prop_list(4, {'bufnr': buf}), {_, p -> p.type})
+  call assert_equal(['AvimFileIcon', 'AvimMod', 'AvimName', 'AvimAdd', 'AvimDel'], types)
+  call assert_false(getbufvar(buf, '&modifiable'))
+
+  " <CR> opens a directory, what is in it is below it
+  call win_gotoid(panels.diff)
+  call cursor(3, 1)
+  call feedkeys("\<CR>", 'xt')
+  let lines = s:DiffLines()
+  call assert_equal([' Changes (3)', '', ' ▾ sub', '  · D b.txt', ' · M a.txt', ' · ? new.txt'], s:Tree())
+  call assert_match('^  . D b.txt \++0 -1 *$', lines[3])
+  " the cursor stays on the directory
+  call assert_equal(3, line('.'))
+  let types = map(prop_list(4, {'bufnr': buf}), {_, p -> p.type})
+  call assert_equal(['AvimFileIcon', 'AvimDel', 'AvimName', 'AvimAdd', 'AvimDel'], types)
+
+  " <CR> again closes it
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(5, len(s:DiffLines()))
+  " so does <Space>, and "l" and "h"
+  call feedkeys(' ', 'xt')
+  call assert_equal(6, len(s:DiffLines()))
+  call feedkeys('h', 'xt')
+  call assert_equal(5, len(s:DiffLines()))
+  call feedkeys('l', 'xt')
+  call assert_equal(6, len(s:DiffLines()))
+  " "l" on an open directory does nothing, "h" on a file goes to the directory
+  call feedkeys('l', 'xt')
+  call assert_equal(6, len(s:DiffLines()))
+  call cursor(4, 1)
+  call feedkeys('h', 'xt')
+  call assert_equal(3, line('.'))
+  call assert_equal(6, len(s:DiffLines()))
+
+  " the explorer follows the repository, the open directory stays open
+  call writefile(['more'], 'sub/c.txt')
+  call WaitForAssert({-> assert_match('c.txt', join(s:DiffLines(), "\n"))})
+  call assert_match('^ . sub \+2 *$', s:DiffLines()[2])
+  call assert_equal('▾', strcharpart(s:Tree()[2], 1, 1))
+  call system('git add -A')
+  call system('git -c user.name=test -c user.email=test@example.com commit -q -m more')
+  call WaitForAssert({-> assert_match('Working tree clean', join(s:DiffLines(), "\n"))})
+  call assert_equal(3, len(s:DiffLines()))
+endfunc
+
+" Directories in directories, each opens a level at a time.  They are indented
+" by a space, a directory shows by its icon and its color.
+func Test_avim_diff_explorer_nested_directories()
+  call s:MakeRepo()
+  call mkdir('sub/deep/er', 'p')
+  call writefile(['x'], 'sub/deep/er/e.txt')
+  call writefile(['y'], 'sub/deep/d.txt')
+
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('sub', join(s:DiffLines(), "\n"))})
+  call assert_equal([' Changes (2)', '', ' ▸ sub'], s:Tree())
+
+  call win_gotoid(panels.diff)
+  call cursor(3, 1)
+  call feedkeys('l', 'xt')
+  " only the next level, the directory in it is closed
+  call assert_equal([' Changes (2)', '', ' ▾ sub', '  ▸ deep'], s:Tree())
+  call cursor(4, 1)
+  call feedkeys('l', 'xt')
+  call cursor(5, 1)
+  call feedkeys('l', 'xt')
+  call assert_equal([
+        \ ' ▾ sub',
+        \ '  ▾ deep',
+        \ '   ▾ er',
+        \ '    · ? e.txt',
+        \ '   · ? d.txt'], s:Tree()[2 : ])
+  " closing the top one hides all, the others stay open
+  call cursor(3, 1)
+  call feedkeys('h', 'xt')
+  call assert_equal(3, len(s:DiffLines()))
+  call feedkeys('l', 'xt')
+  call assert_equal(7, len(s:DiffLines()))
+endfunc
+
+func Test_avim_diff_explorer_no_repository()
+  let dir = tempname()
+  call mkdir(dir, 'p')
+  exe 'cd ' .. fnameescape(dir)
+
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('Not a git repository', join(s:DiffLines(), "\n"))})
+  call assert_equal(3, len(s:DiffLines()))
+endfunc
+
+func Test_avim_diff_explorer_long_names()
+  call s:MakeRepo()
+  let name = repeat('long', 20) .. '.txt'
+  call writefile(['x'], name)
+
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('long', join(s:DiffLines(), "\n"))})
+  " the name is shortened to fit the panel
+  let line = s:DiffLines()[-1]
+  call assert_match('^ . ? long.*… *$', line)
+  call assert_equal(winwidth(s:Panels().diff), strdisplaywidth(line))
+endfunc
+
+func Test_avim_borders()
+  call avim#Setup()
+  let panels = s:Panels()
+  redraw!
+
+  call assert_equal(2, &laststatus)
+  call assert_equal('#33ff33', hlget('StatusLine')[0].guifg)
+  " all the borders have the green of the ribbon
+  let ribbon = hlget('AvimRibbon')[0]
+  for name in ['StatusLine', 'StatusLineNC', 'StatusLineTerm', 'StatusLineTermNC', 'VertSplit']
+    let hl = hlget(name)[0]
+    call assert_equal(ribbon.guibg, hl.guifg, name)
+    call assert_equal(ribbon.ctermbg, hl.ctermfg, name)
+  endfor
+
+  " status line below the Main Panel
+  let [row, col] = win_screenpos(panels.main)
+  let hline = row + winheight(panels.main)
+  call assert_equal('─', screenstring(hline, col))
+  call assert_equal('─', screenstring(hline, col + 10))
+  " vertical separator between the Diff Explorer and the other panels
+  call assert_equal('│', screenstring(row, col - 1))
+  call assert_equal('│', screenstring(hline, col - 1))
+  " the same color for the line of the current panel, for the line of a panel
+  " that is not current and for the vertical line
+  let [drow, dcol] = win_screenpos(panels.diff)
+  let diffline = drow + winheight(panels.diff)
+  call assert_equal(panels.main, win_getid())
+  call assert_equal(screenattr(hline, col + 10), screenattr(diffline, dcol + 2))
+  call assert_equal(screenattr(hline, col + 10), screenattr(row, col - 1))
+endfunc
+
+" Text on a screen line.
+func s:ScreenLine(row)
+  return join(map(range(1, &columns), {_, col -> screenstring(a:row, col)}), '')
+endfunc
+
+func Test_avim_ribbon()
+  call avim#Setup()
+  redraw!
+  call assert_equal(2, &showtabline)
+  call assert_match('^ aVim ', s:ScreenLine(1))
+  call assert_equal('#33ff33', hlget('AvimRibbon')[0].guibg)
+  " the ribbon is all green
+  let attr = screenattr(1, 1)
+  call assert_equal(attr, screenattr(1, 2))
+  call assert_equal(attr, screenattr(1, &columns))
+endfunc
+
+func Test_avim_branch_at_bottom_of_diff_explorer()
+  call s:MakeRepo()
+  let branch = trim(system('git branch --show-current'))
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('Changes', join(s:DiffLines(), "\n"))})
+  redraw!
+
+  " the border below the Diff Explorer, at the bottom of the screen
+  let [row, col] = win_screenpos(panels.diff)
+  let bottom = row + winheight(panels.diff)
+  call assert_equal(&lines - 1, bottom)
+  call assert_match('^── \* ' .. branch .. ' ─', s:ScreenLine(bottom))
+  " not in the list
+  call assert_notmatch(branch, join(s:DiffLines(), "\n"))
+
+  " it follows the checked out branch
+  call system('git checkout -q -b other-branch')
+  call WaitForAssert({-> assert_match('\* other-branch', (execute('redraw!') .. s:ScreenLine(bottom)))})
+endfunc
+
+" The text of the tabs of the Main Panel, and the active tab.
+func s:TabBar()
+  let panels = s:Panels()
+  let buf = winbufnr(panels.tabs)
+  let line = getbufline(buf, 1)[0]
+  let active = ''
+  for p in prop_list(1, {'bufnr': buf})
+    if p.type == 'AvimTabActive'
+      let active = trim(strpart(line, p.col - 1, p.length))
+    endif
+  endfor
+  return [substitute(trim(line), ' \+', ' ', 'g'), active]
+endfunc
+
+func Test_avim_main_panel_tabs()
+  call s:MakeRepo()
+  call writefile(['one', 'TWO'], 'a.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  let agent = winbufnr(panels.main)
+
+  " the Agent is the first tab, always
+  call assert_equal(['Agent'], avim#TabLabels())
+  call assert_equal(['Agent', 'Agent'], s:TabBar())
+  call WaitForAssert({-> assert_match('a.txt', join(s:DiffLines(), "\n"))})
+
+  call avim#OpenFile('sub/b.txt')
+  call avim#OpenFile('a.txt')
+  call assert_equal(['Agent', 'b.txt', 'a.txt'], avim#TabLabels())
+  call assert_equal(['Agent b.txt a.txt', 'a.txt'], s:TabBar())
+  call assert_equal(panels.main, win_getid())
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+
+  " it is drawn
+  redraw!
+  call assert_match('│ Agent  b.txt  a.txt ', s:ScreenLine(win_screenpos(panels.tabs)[0]))
+
+  " a modified file shows
+  call setline(1, 'changed')
+  doautocmd TextChanged
+  call assert_equal(['Agent b.txt a.txt +', 'a.txt +'], s:TabBar())
+  silent write
+  doautocmd BufWritePost
+  call assert_equal(['Agent b.txt a.txt', 'a.txt'], s:TabBar())
+
+  " Shift-Tab goes through the tabs, the Agent tab is the first
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_equal(agent, winbufnr(panels.main))
+  call assert_equal(panels.main, win_getid())
+  call assert_equal('Agent', s:TabBar()[1])
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_equal('b.txt', fnamemodify(bufname(winbufnr(panels.main)), ':t'))
+  call assert_equal('b.txt', s:TabBar()[1])
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_equal('a.txt', fnamemodify(bufname(winbufnr(panels.main)), ':t'))
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_equal(agent, winbufnr(panels.main))
+  " the job still runs while it is not shown
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_match('^running', term_getstatus(agent))
+
+  " a simple Tab still goes to the next panel, not to the tab line
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('term', s:Panel())
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('diff', s:Panel())
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('main', s:Panel())
+
+  " the Agent cannot be deleted while it is not shown
+  call assert_fails('bdelete! ' .. agent, 'E1590')
+  call assert_fails('bwipeout! ' .. agent, 'E1590')
+  call assert_true(bufexists(agent))
+endfunc
+
+func Test_avim_open_file_from_diff_explorer()
+  call s:MakeRepo()
+  call writefile(['one', 'TWO', 'three'], 'a.txt')
+  call delete('sub/b.txt')
+  call writefile(['new'], 'new.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('new.txt', join(s:DiffLines(), "\n"))})
+  " the file in a directory shows after opening the directory
+  call win_gotoid(panels.diff)
+  call cursor(match(s:Tree(), '▸ sub') + 1, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_match('b.txt', join(s:DiffLines(), "\n"))
+  let lines = s:DiffLines()
+  let a_lnum = match(lines, 'a.txt') + 1
+  let new_lnum = match(lines, 'new.txt') + 1
+  let b_lnum = match(lines, 'b.txt') + 1
+
+  " Enter opens the file in a new tab of the Main Panel
+  call win_gotoid(panels.diff)
+  call cursor(a_lnum, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(panels.main, win_getid())
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
+
+  " so does Space
+  call win_gotoid(panels.diff)
+  call cursor(new_lnum, 1)
+  call feedkeys(' ', 'xt')
+  call assert_equal(panels.main, win_getid())
+  call assert_equal('new.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(['Agent', 'a.txt', 'new.txt'], avim#TabLabels())
+
+  " a file that is open already is not opened again
+  let nbufs = len(getbufinfo({'buflisted': 1}))
+  call win_gotoid(panels.diff)
+  call cursor(a_lnum, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(nbufs, len(getbufinfo({'buflisted': 1})))
+  call assert_equal(['Agent', 'a.txt', 'new.txt'], avim#TabLabels())
+
+  " a deleted file cannot be opened, other lines do nothing
+  call win_gotoid(panels.diff)
+  call cursor(b_lnum, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(panels.diff, win_getid())
+  call assert_match('b.txt was deleted', execute('messages'))
+  call cursor(1, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(panels.diff, win_getid())
+endfunc
+
+func Test_avim_file_has_line_numbers_always()
+  " OptionSet is not triggered while Vim is starting up
+  call test_override('starting', 1)
+  call s:MakeRepo()
+  call writefile(['one', 'TWO'], 'a.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('a.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile('a.txt')
+  call assert_true(&number)
+
+  " when turned off, it comes back
+  setlocal nonumber
+  call assert_true(&number)
+  set nonumber
+  call assert_true(&number)
+  call assert_equal('number', &l:number ? 'number' : 'nonumber')
+
+  " also when the file is shown again, and for other windows
+  call feedkeys("\<S-Tab>", 'xt')
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_true(&number)
+  split Xplain
+  call assert_true(&number)
+  close
+  " the panels that are no files have none
+  call assert_false(getwinvar(panels.diff, '&number'))
+  call assert_false(getwinvar(panels.term, '&number'))
+  call win_gotoid(panels.main)
+  call feedkeys("\<S-Tab>", 'xt')
+  call assert_equal('terminal', &buftype)
+  call assert_false(&number)
+  call test_override('starting', 0)
+endfunc
+
+" Lines that were removed are shown in red above the lines that were added, in
+" green, like in a pull request.
+func Test_avim_inline_diff()
+  call s:MakeRepo()
+  call writefile(['one', 'TWO', 'three'], 'a.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('a.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile('a.txt')
+  let buf = bufnr()
+  call WaitForAssert({-> assert_equal([2], get(b:, 'avim_hunks', []))})
+
+  " lines 2 and 3 were added
+  let signs = sign_getplaced(buf, {'group': 'avim'})[0].signs
+  call assert_equal([2, 3], map(copy(signs), {_, s -> s.lnum}))
+  call assert_equal(['AvimAdd', 'AvimAdd'], map(copy(signs), {_, s -> s.name}))
+  call assert_equal('AvimDiffAdd', sign_getdefined('AvimAdd')[0].linehl)
+
+  " the line that was removed is above line 2
+  let props = prop_list(2, {'bufnr': buf})
+  call assert_equal(1, len(props))
+  call assert_equal('AvimDelLine', props[0].type)
+  call assert_equal('above', props[0].text_align)
+  call assert_match('^- two \+$', props[0].text)
+  call assert_equal([], prop_list(1, {'bufnr': buf}))
+
+  " the buffer is not changed by this
+  call assert_false(&modified)
+  call assert_equal(['one', 'TWO', 'three'], getline(1, '$'))
+  call assert_equal(['AvimDiffDel'], map(prop_type_list(), {_, t -> prop_type_get(t).highlight})->filter({_, h -> h == 'AvimDiffDel'}))
+
+  " it follows what is typed
+  call setline(3, 'three')
+  call append(3, 'four')
+  doautocmd TextChanged
+  call assert_equal([2], b:avim_hunks)
+  call assert_equal([2, 3, 4], map(sign_getplaced(buf, {'group': 'avim'})[0].signs, {_, s -> s.lnum}))
+  call setline(2, 'two')
+  call setline(3, 'three')
+  doautocmd TextChanged
+  call assert_equal([3], b:avim_hunks)
+  call deletebufline(buf, 3, 4)
+  doautocmd TextChanged
+  call assert_equal([], b:avim_hunks)
+  call assert_equal([], sign_getplaced(buf, {'group': 'avim'})[0].signs)
+  call assert_equal([], prop_list(2, {'bufnr': buf}))
+endfunc
+
+func Test_avim_inline_diff_new_file_and_deleted_lines()
+  call s:MakeRepo()
+  " a new file is all added
+  call writefile(['x', 'y'], 'new.txt')
+  " the last line of a file was removed, and the first of another
+  call writefile(['one'], 'a.txt')
+  call writefile([], 'sub/b.txt')
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('new.txt', join(s:DiffLines(), "\n"))})
+
+  call avim#OpenFile('new.txt')
+  call WaitForAssert({-> assert_equal([1], get(b:, 'avim_hunks', []))})
+  call assert_equal([1, 2], map(sign_getplaced(bufnr(), {'group': 'avim'})[0].signs, {_, s -> s.lnum}))
+  call assert_equal([], prop_list(1, {'bufnr': bufnr()}))
+
+  " at the end of the file the removed line goes below the last line
+  call avim#OpenFile('a.txt')
+  call WaitForAssert({-> assert_equal([1], get(b:, 'avim_hunks', []))})
+  call assert_equal([], sign_getplaced(bufnr(), {'group': 'avim'})[0].signs)
+  let props = prop_list(1, {'bufnr': bufnr()})
+  call assert_equal(1, len(props))
+  call assert_equal('below', props[0].text_align)
+  call assert_match('^- two \+$', props[0].text)
+
+  " the first line was removed
+  call avim#OpenFile('sub/b.txt')
+  call WaitForAssert({-> assert_equal([1], get(b:, 'avim_hunks', []))})
+  call assert_match('^- bee \+$', prop_list(1, {'bufnr': bufnr()})[0].text)
+endfunc
+
+func Test_avim_inline_diff_not_in_repository()
+  call s:MakeRepo()
+  call writefile(['aaa'], 'a.txt')
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('a.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile(tempname())
+  call assert_equal([], get(b:, 'avim_hunks', []))
+  call assert_equal([], get(getbufinfo(bufnr())[0], 'signs', []))
+  call assert_true(&number)
+endfunc
+
+func Test_avim_jump_to_changes()
+  call s:MakeRepo()
+  call writefile(map(range(1, 12), {_, v -> 'line' .. v}), 'many.txt')
+  call system('git add many.txt && git -c user.name=test -c user.email=test@example.com commit -q -m many')
+  let lines = readfile('many.txt')
+  let lines[1] = 'changed 2'
+  let lines[5] = 'changed 6'
+  call remove(lines, 8)
+  let lines[9] = 'changed 11'
+  call writefile(lines, 'many.txt')
+
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('many.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile('many.txt')
+  call WaitForAssert({-> assert_equal([2, 6, 9, 10], get(b:, 'avim_hunks', []))})
+  call cursor(1, 1)
+
+  " Shift-Down and Shift-Right: the next change
+  let seen = []
+  for key in ["\<S-Down>", "\<S-Right>", "\<S-Down>", "\<S-Right>"]
+    call feedkeys(key, 'xt')
+    call add(seen, line('.'))
+  endfor
+  call assert_equal([2, 6, 9, 10], seen)
+  " there are no more
+  call feedkeys("\<S-Down>", 'xt')
+  call assert_equal(10, line('.'))
+  call assert_match('no more changes below', execute('messages'))
+
+  " Shift-Up and Shift-Left: the previous change
+  let seen = []
+  for key in ["\<S-Up>", "\<S-Left>", "\<S-Up>", "\<S-Left>"]
+    call feedkeys(key, 'xt')
+    call add(seen, line('.'))
+  endfor
+  call assert_equal([9, 6, 2, 2], seen)
+  call assert_match('no more changes above', execute('messages'))
+
+  " from the middle of a change
+  call cursor(7, 1)
+  call feedkeys("\<S-Down>", 'xt')
+  call assert_equal(9, line('.'))
+  call cursor(7, 1)
+  call feedkeys("\<S-Up>", 'xt')
+  call assert_equal(6, line('.'))
+
+  " the keys are only in the files
+  call win_gotoid(s:Panels().diff)
+  call assert_equal('', maparg('<S-Down>', 'n'))
+endfunc
+
+" The File Explorer is in the left panel too, <Space>e goes there.
+func Test_avim_file_explorer()
+  call s:MakeRepo()
+  call mkdir('sub/deep', 'p')
+  call writefile(['d'], 'sub/deep/d.txt')
+  call writefile(['c'], 'sub/c.txt')
+  call writefile(['h'], '.hidden')
+  call avim#Setup()
+  let panels = s:Panels()
+  let diffbuf = winbufnr(panels.diff)
+  call WaitForAssert({-> assert_match('Changes', join(s:DiffLines(), "\n"))})
+
+  call win_gotoid(panels.diff)
+  call feedkeys(' e', 'xt')
+  call assert_equal(panels.diff, win_getid())
+  call assert_notequal(diffbuf, winbufnr(panels.diff))
+  call assert_equal('files', b:avim_view)
+  call assert_equal('File Explorer', fnamemodify(bufname(), ':t'))
+  call assert_false(&modifiable)
+  " the branch is still at the bottom
+  call assert_equal('%{%avim#BranchLine()%}%=', getwinvar(panels.diff, '&statusline'))
+
+  " directories first, closed.  The ".git" directory is not shown.
+  let lines = s:Tree()
+  call assert_equal(' Files (' .. fnamemodify(getcwd(), ':t') .. ')', lines[0])
+  call assert_equal([
+        \ '',
+        \ ' ▸ sub',
+        \ ' · .hidden',
+        \ ' · a.txt'], lines[1 : ])
+  let types = map(prop_list(3, {'bufnr': bufnr()}), {_, p -> p.type})
+  call assert_equal(['AvimDirIcon', 'AvimSection'], filter(types, {_, t -> t != 'AvimSelected'}))
+  let types = map(prop_list(5, {'bufnr': bufnr()}), {_, p -> p.type})
+  call assert_equal(['AvimFileIcon', 'AvimName'], types)
+
+  " open a directory: one level
+  call cursor(3, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal([
+        \ ' ▾ sub',
+        \ '  ▸ deep',
+        \ '  · b.txt',
+        \ '  · c.txt',
+        \ ' · .hidden',
+        \ ' · a.txt'], s:Tree()[2 : ])
+  call assert_equal(3, line('.'))
+
+  " the next level
+  call cursor(4, 1)
+  call feedkeys('l', 'xt')
+  call assert_equal([
+        \ ' ▾ sub',
+        \ '  ▾ deep',
+        \ '   · d.txt',
+        \ '  · b.txt',
+        \ '  · c.txt',
+        \ ' · .hidden',
+        \ ' · a.txt'], s:Tree()[2 : ])
+
+  " a new file shows up
+  call writefile(['n'], 'sub/new.txt')
+  doautocmd FocusGained
+  call assert_match('new.txt', join(getline(1, '$'), "\n"))
+
+  " <CR> and <Space> open a file in a tab of the Main Panel
+  call cursor(5, 1)
+  call assert_match('d.txt', getline('.'))
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(panels.main, win_getid())
+  call assert_equal('d.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(['Agent', 'd.txt'], avim#TabLabels())
+  call win_gotoid(panels.diff)
+  call cursor(match(s:Tree(), ' a.txt$') + 1, 1)
+  call feedkeys(' ', 'xt')
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(['Agent', 'd.txt', 'a.txt'], avim#TabLabels())
+
+  " back to the Diff Explorer, what is open stays open
+  call win_gotoid(panels.diff)
+  call feedkeys(' d', 'xt')
+  call assert_equal(diffbuf, winbufnr(panels.diff))
+  call assert_equal(panels.diff, win_getid())
+  call feedkeys(' e', 'xt')
+  call assert_notequal(diffbuf, winbufnr(panels.diff))
+  call assert_match('deep', join(s:Tree(), "\n"))
+  call assert_equal(match(s:Tree(), ' a.txt$') + 1, line('.'))
+
+  " Tab goes to the next panel, whatever is in the left panel
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal(panels.main, win_getid())
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal(panels.term, win_getid())
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal('files', b:avim_view)
+
+  " the buffer cannot be deleted, also not when it is not shown
+  let filesbuf = bufnr()
+  call feedkeys(' d', 'xt')
+  call assert_fails('bwipe ' .. filesbuf, 'E1590')
+  call assert_fails('bdelete ' .. diffbuf, 'E1590')
+  call assert_true(bufexists(filesbuf))
+endfunc
+
+func Test_avim_file_explorer_without_repository()
+  let dir = tempname()
+  call mkdir(dir .. '/empty', 'p')
+  exe 'cd ' .. fnameescape(dir)
+  call writefile(['x'], 'x.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+  call feedkeys(' e', 'xt')
+  call assert_match('x.txt', join(getline(1, '$'), "\n"))
+  " an empty directory shows nothing below it
+  call cursor(3, 1)
+  call assert_equal(' ▸ empty', s:Tree()[2])
+  call feedkeys('l', 'xt')
+  call assert_equal(' ▾ empty', s:Tree()[2])
+  call assert_equal(4, len(getline(1, '$')))
+  call feedkeys('h', 'xt')
+  call assert_equal(' ▸ empty', s:Tree()[2])
+endfunc
+
+func Test_avim_file_explorer_empty_directory()
+  let dir = tempname()
+  call mkdir(dir, 'p')
+  exe 'cd ' .. fnameescape(dir)
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+  call feedkeys(' e', 'xt')
+  call assert_match('(empty)', join(getline(1, '$'), "\n"))
+endfunc
+
+" <Esc> in the Built-In Terminal goes from Terminal-Job mode to Standard Mode,
+" so that <Space> and <Tab> work for the panels again.
+func Test_avim_escape_leaves_terminal_job_mode()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  call win_gotoid(panels.diff)
+  call feedkeys(' t', 'xt')
+  call assert_equal(panels.term, win_getid())
+  call assert_match('normal', term_getstatus(termbuf))
+
+  " "i" starts typing into the shell, <Space> would go there
+  call feedkeys('i', 'xt')
+  call assert_notmatch('normal', term_getstatus(termbuf))
+  call feedkeys("\<Esc>", 'xt')
+  call assert_match('normal', term_getstatus(termbuf))
+  call assert_equal(panels.term, win_getid())
+
+  " the keys for the panels work
+  call feedkeys(' m', 'xt')
+  call assert_equal(panels.main, win_getid())
+  call win_gotoid(panels.term)
+  call feedkeys('i', 'xt')
+  call assert_notmatch('normal', term_getstatus(termbuf))
+  call feedkeys("\<Esc>", 'xt')
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal(panels.diff, win_getid())
+
+  " not in the Main Panel, an agent has its own use for <Esc>
+  call assert_equal('', maparg('<Esc>', 't'))
+  call win_gotoid(panels.term)
+  call assert_notequal('', maparg('<Esc>', 't'))
+endfunc
+
+" Directories and files have their own icon, the icon of a directory shows
+" whether it is open.  A directory has its own color.
+func Test_avim_icons_and_colors()
+  call s:MakeRepo()
+  call writefile(['new'], 'sub/new.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('sub', join(s:DiffLines(), "\n"))})
+
+  " Nerd Font icons: a closed folder, an open folder, a file
+  call assert_equal(' ' .. "\uf07b" .. ' sub', substitute(s:DiffLines()[2], ' \+\d\+ *$', '', ''))
+  call win_gotoid(panels.diff)
+  call cursor(3, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(' ' .. "\uf07c" .. ' sub', substitute(s:DiffLines()[2], ' \+\d\+ *$', '', ''))
+  call assert_match('^  ' .. "\uf15c" .. ' ? new.txt *$', s:DiffLines()[3])
+  " there are no lines in front of the names
+  call assert_notmatch('[│├└─]', join(s:DiffLines(), ''))
+
+  " what makes a directory different from a file is the color of its name and
+  " of its icon
+  let buf = winbufnr(panels.diff)
+  let dirtypes = s:Types(buf, 3)
+  let filetypes = s:Types(buf, 4)
+  call assert_equal('AvimDirIcon', dirtypes[0])
+  call assert_equal('AvimSection', dirtypes[1])
+  call assert_equal('AvimFileIcon', filetypes[0])
+  call assert_notequal(hlget('AvimDirIcon')[0].guifg, hlget('AvimFileIcon')[0].guifg)
+  " the name of a directory is colored and bold, a file has the normal color
+  call assert_equal('#61afef', hlget('AvimSection')[0].guifg)
+  call assert_equal('Normal', hlget('AvimName')[0].linksto)
+endfunc
+
+" The icons that work in any font.
+func Test_avim_icons_plain()
+  call s:MakeRepo()
+  call writefile(['new'], 'sub/new.txt')
+  let g:avim_icons = 'plain'
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('sub', join(s:DiffLines(), "\n"))})
+  call assert_match('^ ▸ sub \+1 *$', s:DiffLines()[2])
+  call assert_notmatch("[\uf000-\uf8ff]", join(s:DiffLines(), ''))
+  call win_gotoid(s:Panels().diff)
+  call cursor(3, 1)
+  call feedkeys("\<CR>", 'xt')
+  call assert_match('^ ▾ sub \+1 *$', s:DiffLines()[2])
+  call assert_match('^    ? new.txt *$', s:DiffLines()[3])
+endfunc
+
+" The line with the cursor lights up over the whole width, in the green of the
+" ribbon.  When the cursor is in another panel it is dim.
+func Test_avim_cursor_line_is_lit()
+  call s:MakeRepo()
+  call writefile(['one', 'TWO'], 'a.txt')
+  call delete('sub/b.txt')
+  call writefile(['new'], 'new.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  let buf = winbufnr(panels.diff)
+  call WaitForAssert({-> assert_match('new.txt', join(s:DiffLines(), "\n"))})
+  call assert_equal(hlget('AvimRibbon')[0].guibg, hlget('AvimSelected')[0].guibg)
+
+  " Which line is lit: the type of the property that covers the line
+  func! s:Lit(buf)
+    let found = {}
+    for lnum in range(1, line('$', bufwinid(a:buf)))
+      for p in prop_list(lnum, {'bufnr': a:buf})
+        if p.type =~ '^AvimSelected'
+          let found[lnum] = [p.type, p.col, p.length]
+        endif
+      endfor
+    endfor
+    return found
+  endfunc
+
+  " the cursor is in another panel: the line is dim
+  let lit = s:Lit(buf)
+  call assert_equal(1, len(lit))
+  call assert_equal('AvimSelectedNC', lit[keys(lit)[0]][0])
+
+  " in the panel: bright, and it follows the cursor
+  call win_gotoid(panels.diff)
+  call cursor(3, 1)
+  doautocmd CursorMoved
+  let lit = s:Lit(buf)
+  call assert_equal(['3'], keys(lit))
+  call assert_equal(['AvimSelected', 1, strlen(getline(3))], lit['3'])
+  " over the whole width
+  call assert_equal(winwidth(panels.diff), strdisplaywidth(getline(3)))
+  call cursor(4, 1)
+  doautocmd CursorMoved
+  call assert_equal(['4'], keys(s:Lit(buf)))
+  " also on the line that has no text
+  call cursor(2, 1)
+  doautocmd CursorMoved
+  call assert_equal(['2'], keys(s:Lit(buf)))
+  call assert_equal(winwidth(panels.diff), strdisplaywidth(getline(2)))
+
+  " leaving the panel makes it dim, entering makes it bright
+  call win_gotoid(panels.main)
+  call assert_equal('AvimSelectedNC', s:Lit(buf)['2'][0])
+  call win_gotoid(panels.diff)
+  call assert_equal('AvimSelected', s:Lit(buf)['2'][0])
+
+  " it is lit in the File Explorer too, and not in the other windows
+  call feedkeys(' e', 'xt')
+  let filesbuf = winbufnr(panels.diff)
+  call assert_notequal(buf, filesbuf)
+  call assert_equal(1, len(s:Lit(filesbuf)))
+  call assert_equal(0, &cursorline)
+  call assert_equal(0, getwinvar(panels.main, '&cursorline'))
+
+  " still there after opening a directory
+  call cursor(3, 1)
+  call feedkeys("\<CR>", 'xt')
+  let lit = s:Lit(winbufnr(panels.diff))
+  call assert_equal(['3'], keys(lit))
+  delfunc s:Lit
+endfunc
+
+" "X" (Shift and x) closes the file that is shown in the Main Panel.
+func Test_avim_close_tab()
+  call s:MakeRepo()
+  call writefile(['one', 'TWO'], 'a.txt')
+  call writefile(['new'], 'new.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+  call avim#OpenFile('a.txt')
+  call avim#OpenFile('new.txt')
+  call avim#OpenFile('sub/b.txt')
+  call assert_equal(['Agent', 'a.txt', 'new.txt', 'b.txt'], avim#TabLabels())
+  call assert_equal(panels.main, win_getid())
+  let nbufs = len(getbufinfo({'buflisted': 1}))
+
+  " the tab goes, the one on its left is shown
+  call feedkeys('X', 'xt')
+  call assert_equal(['Agent', 'a.txt', 'new.txt'], avim#TabLabels())
+  call assert_equal('new.txt', fnamemodify(bufname(), ':t'))
+  call assert_equal(panels.main, win_getid())
+  call assert_equal(nbufs - 1, len(getbufinfo({'buflisted': 1})))
+  call assert_notequal('', maparg('X', 'n'))
+  let [_, active] = s:TabBar()
+  call assert_equal('new.txt', active)
+
+  call feedkeys('X', 'xt')
+  call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+
+  " a file with changes that are not written stays
+  call setline(1, 'changed')
+  call feedkeys('X', 'xt')
+  call assert_equal(['Agent', 'a.txt +'], avim#TabLabels())
+  call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
+  call assert_match('has changes that are not written', execute('messages'))
+  write
+  call feedkeys('X', 'xt')
+  call assert_equal(['Agent'], avim#TabLabels())
+  call assert_equal('terminal', &buftype)
+  call assert_equal(panels.main, win_getid())
+
+  " the Agent is not a file, nothing is closed
+  call feedkeys('X', 'xt')
+  call assert_equal(['Agent'], avim#TabLabels())
+  call assert_equal(panels, s:Panels())
+  call assert_equal(1, tabpagenr('$'))
+
+  " opening the file again puts the tab at the end
+  call avim#OpenFile('new.txt')
+  call avim#OpenFile('a.txt')
+  call assert_equal(['Agent', 'new.txt', 'a.txt'], avim#TabLabels())
+  " only in the Main Panel
+  call win_gotoid(panels.diff)
+  call assert_equal('', maparg('X', 'n'))
+endfunc
+
+func Test_avim_disable()
+  let g:avim_disable = 1
+  call avim#Start()
+  call assert_equal(1, winnr('$'))
+  call assert_equal('', maparg('<Tab>', 'n'))
+endfunc
+
+" The panels are for working in a terminal.  Not when the output is a pipe,
+" such as in "avim | grep word", or for a script.
+func Test_avim_no_panels_without_terminal()
+  CheckUnix
+  CheckNotGui
+  " The check runs from a VimEnter autocommand that is defined after the one
+  " of the plugin, "-c" commands would run before the panels were made.
+  let lines =<< trim END
+    autocmd VimEnter * call writefile([string(exists('g:loaded_avim')), string(winnr('$')), string(maparg('<Tab>', 'n'))], 'Xnopanels') | qall!
+  END
+  call writefile(lines, 'Xnopanels.vim', 'D')
+  call delete('Xnopanels')
+  " the output goes to a pipe, like in "avim | grep word"
+  call system(GetVimProg() .. ' -u NORC -N -U NONE -i NONE --not-a-term -c "source Xnopanels.vim" 2>&1 </dev/null | cat')
+  call assert_equal(['1', '1', "''"], readfile('Xnopanels'))
+  call delete('Xnopanels')
+endfunc
+
+" When started in a terminal the ribbon and the panels show up.
+func Test_avim_starts_in_terminal()
+  CheckRunVimInTerminal
+  CheckUnix
+  CheckNotGui
+  let buf = RunVimInTerminal('', #{rows: 24, cols: 100, wait_for_ruler: 0,
+        \ cmd: GetVimProg() .. ' -u NORC -N -U NONE -i NONE --cmd "set t_u7="'})
+  call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))})
+  call WaitForAssert({-> assert_match('Agent', join(map(range(1, 24), {_, l -> term_getline(buf, l)}), "\n"))})
+  " The cursor is in a terminal that has a shell, leave it to quit.
+  call term_sendkeys(buf, "\<C-\>\<C-N>:qall!\<CR>")
+  call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))})
+  exe buf .. 'bwipe!'
+endfunc
+
+" vim: shiftwidth=2 sts=2 expandtab

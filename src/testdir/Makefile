@@ -8,7 +8,7 @@
 .NOTPARALLEL:
 
 # Use console or GUI.
-VIMPROG = ../vim
+VIMPROG = ../avim
 XXDPROG = ../xxd/xxd
 # VIMPROG = ../gvim
 

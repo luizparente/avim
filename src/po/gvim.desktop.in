@@ -2,7 +2,7 @@
 # Edit the src/po/gvim.desktop.in file instead.
 [Desktop Entry]
 # Translators: This is the Application Name used in the GVim desktop file
-Name=GVim
+Name=aVim (GUI)
 # Translators: This is the Generic Application Name used in the Vim desktop file
 GenericName=Text Editor
 # Translators: This is the comment used in the Vim desktop file
@@ -63,8 +63,8 @@ Comment[tk]=Metin faýllary editle
 Comment[vi]=Soạn thảo tập tin văn bản
 Comment[wa]=Asspougnî des fitcs tecses
 Comment[zh_TW]=編輯文字檔
-TryExec=gvim
-Exec=gvim -f %F
+TryExec=gavim
+Exec=gavim -f %F
 Terminal=false
 Type=Application
 # Translators: Search terms to find this application. Do NOT change the semicolons! The list MUST also end with a semicolon!

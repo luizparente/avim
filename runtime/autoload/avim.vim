@@ -1,0 +1,1186 @@
+vim9script
+
+# aVim: the Agentic Vim window layout
+#
+# Maintainer:	Luiz Parente
+# Last Change:	2026 Dec 14
+#
+# A green ribbon at the top, and three always-visible panels:
+#
+#   +--------------------------------------+
+#   | aVim                                 |
+#   +-------------+------------------------+
+#   |             | Agent | file1 | file2  |
+#   |  Diff       +------------------------+
+#   |  Explorer   |  Main Panel            |
+#   |             +------------------------+
+#   |             |  Built-In Terminal     |
+#   |  * branch   |                        |
+#   +-------------+------------------------+
+#
+# See ":help avim".
+
+const PANELS = ['diff', 'main', 'term']
+
+# Window-ID of each panel, filled in by Layout().
+var win_ids: dict<number> = {}
+# Buffers shown as tabs in the Main Panel.  The first one is the Agent.
+var tabs: list<number> = []
+var refresh_timer = -1
+var git_busy = false
+# Top directory of the git repository, empty when unknown.
+var git_root = ''
+var git_root_cwd = ''
+# Result of the last "git status", so that a resize can redraw it.
+var last_data: dict<any> = {}
+
+# The left panel shows one of two views, each in a buffer of its own: the Diff
+# Explorer ("diff") and the File Explorer ("files").
+const VIEWS = ['diff', 'files']
+const LEFT_STATUSLINE = '%{%avim#BranchLine()%}%='
+var left_bufs: dict<number> = {}
+# What was drawn last, for each view.
+var last_render: dict<list<any>> = {}
+# The directories that are open, for each view.  Everything is closed at
+# first.  A directory is its path from the top directory.
+var open_dirs: dict<dict<bool>> = {diff: {}, files: {}}
+# Line number (as a string) to the item on that line, for each view.  An item
+# is a Dictionary with "kind" ("dir" or "file") and "path".
+var view_items: dict<dict<dict<any>>> = {diff: {}, files: {}}
+# The item the cursor was on when the view was last left.
+var cursor_key: dict<string> = {diff: '', files: ''}
+
+# Text property types used in the Diff Explorer, and their highlight groups.
+const PROP_TYPES = [
+  'AvimTitle', 'AvimBranch', 'AvimSection', 'AvimCount', 'AvimName',
+  'AvimDir', 'AvimAdd', 'AvimDel', 'AvimMod', 'AvimNew', 'AvimOther',
+  'AvimDirIcon', 'AvimFileIcon', 'AvimTab', 'AvimTabActive', 'AvimTabFill',
+]
+
+# Called once Vim has finished starting up.
+export def Start()
+  if get(g:, 'avim_disable', false) || !has('terminal') || &diff
+    return
+  endif
+  # The panels are for working in a terminal.  Not when the output goes to a
+  # pipe ("avim | grep word"), when the text comes from a pipe ("cmd | avim -")
+  # or in Ex mode, such as "avim -es" for a script.
+  if !has('gui_running')
+    var no_tty = !has('ttyin') || !has('ttyout')
+    if no_tty || mode(1) =~# '^c'
+      return
+    endif
+  endif
+  Setup()
+enddef
+
+export def Setup()
+  SetupHighlight()
+  SetupBorders()
+  Layout()
+  SetupMappings()
+  SetupAutocmds()
+  Refresh()
+  RedrawView('files')
+  Stop()
+  refresh_timer = timer_start(2000, (_) => {
+    Refresh()
+    RedrawView('files')
+    RedrawTabs()
+  }, {repeat: -1})
+enddef
+
+# Stop updating the Diff Explorer.
+export def Stop()
+  if refresh_timer != -1
+    timer_stop(refresh_timer)
+    refresh_timer = -1
+  endif
+enddef
+
+# Make the panels ordinary windows and buffers again.  Only for tests, that
+# need to clean up.
+export def Release()
+  Stop()
+  for info in getwininfo()
+    win_execute(info.winid, 'unlet! w:avim_panel')
+  endfor
+  for info in getbufinfo()
+    silent! remove(getbufvar(info.bufnr, ''), 'avim_panel')
+  endfor
+enddef
+
+# Layout {{{1
+
+def Layout()
+  # Start with everything closed and nothing drawn.
+  last_data = {}
+  last_render = {}
+  left_bufs = {}
+  open_dirs = {diff: {}, files: {}}
+  view_items = {diff: {}, files: {}}
+  cursor_key = {diff: '', files: ''}
+
+  var left_width = max([28, min([44, &columns / 4])])
+  var term_rows = max([6, &lines / 4])
+
+  only!
+
+  # Main Panel: takes the whole window first, the others are split off it.
+  # Its first tab is the Agent.
+  terminal ++curwin
+  win_ids.main = win_getid()
+  tabs = [bufnr()]
+  b:avim_panel = 'main'
+
+  # Built-In Terminal: below the Main Panel only.
+  execute 'belowright terminal ++rows=' .. term_rows
+  win_ids.term = win_getid()
+  setlocal winfixheight
+  # <Esc> leaves Terminal-Job mode, where <Space> and <Tab> go to the shell,
+  # to get to Standard Mode and the panel keys.  Not in the Main Panel, an
+  # agent uses <Esc> itself.
+  tnoremap <buffer> <Esc> <C-\><C-N>
+
+  # The tabs of the Main Panel: one line above it.
+  win_gotoid(win_ids.main)
+  leftabove new
+  resize 1
+  win_ids.tabs = win_getid()
+  setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
+  setlocal nonumber norelativenumber nowrap nolist nospell nocursorline
+  setlocal signcolumn=no foldcolumn=0 winfixheight
+  silent file Main\ Panel\ Tabs
+  setlocal nomodifiable
+
+  # Diff Explorer: full height at the far left.
+  win_gotoid(win_ids.main)
+  topleft vertical new
+  execute 'vertical resize ' .. left_width
+  win_ids.diff = win_getid()
+  setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
+  setlocal nonumber norelativenumber nowrap nolist nospell
+  setlocal signcolumn=no foldcolumn=0 nocursorline winfixwidth
+  silent file Diff\ Explorer
+  SetupExplorerBuffer('diff')
+  left_bufs.diff = bufnr()
+  # The File Explorer is in the same window, in a buffer of its own.
+  enew
+  silent file File\ Explorer
+  SetupExplorerBuffer('files')
+  left_bufs.files = bufnr()
+  execute 'buffer ' .. left_bufs.diff
+
+  for name in PANELS + ['tabs']
+    # This variable also makes Vim refuse to close the window, see
+    # win_is_avim_panel() in window.c.
+    setwinvar(win_ids[name], 'avim_panel', name)
+    # The status line is the (slim) border below each panel.
+    setwinvar(win_ids[name], '&statusline', '%=')
+  endfor
+  # The border below the left panel also shows the branch.
+  setwinvar(win_ids.diff, '&statusline', LEFT_STATUSLINE)
+
+  win_gotoid(win_ids.main)
+  RedrawTabs()
+enddef
+
+# The options and keys of the buffer of a view of the left panel.
+def SetupExplorerBuffer(view: string)
+  setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
+  setlocal nomodifiable
+  b:avim_view = view
+  # Makes Vim refuse to delete the buffer, also when it is not shown.
+  b:avim_panel = view
+  nnoremap <buffer> <silent> <CR> <ScriptCmd>Activate()<CR>
+  nnoremap <buffer> <silent> <Space> <ScriptCmd>Activate()<CR>
+  nnoremap <buffer> <silent> <Right> <ScriptCmd>SetDir(true)<CR>
+  nnoremap <buffer> <silent> l <ScriptCmd>SetDir(true)<CR>
+  nnoremap <buffer> <silent> <Left> <ScriptCmd>SetDir(false)<CR>
+  nnoremap <buffer> <silent> h <ScriptCmd>SetDir(false)<CR>
+enddef
+
+# Navigation {{{1
+
+# Output of a terminal is suspended in Terminal-Normal mode.  Before leaving
+# one, go back to Terminal-Job mode (what "i" does) so that the Main Panel and
+# the Built-In Terminal keep updating while the cursor is somewhere else.
+def ResumeTerminal()
+  if &buftype == 'terminal' && term_getstatus(bufnr()) =~ 'normal'
+    normal! i
+  endif
+enddef
+
+# Arrive in Terminal-Normal mode when the current window has a terminal.
+def ArriveInTerminal()
+  if &buftype == 'terminal'
+    # A terminal may be in Terminal-Job mode, where TAB and SPACE go to the
+    # job.  Always arrive in Terminal-Normal mode, like in any other window;
+    # "i" or "a" then starts typing into the job.
+    feedkeys("\<C-\>\<C-N>", 'n')
+  endif
+enddef
+
+export def Goto(name: string)
+  ResumeTerminal()
+  win_gotoid(win_ids[name])
+  ArriveInTerminal()
+enddef
+
+# Show "view" in the left panel and go there.
+export def GotoView(view: string)
+  ShowView(view)
+  Goto('diff')
+enddef
+
+# Show "view" ("diff" or "files") in the left panel, without moving the
+# cursor.
+def ShowView(view: string)
+  var win = win_ids.diff
+  if winbufnr(win) == left_bufs[view]
+    return
+  endif
+  # remember where the cursor was in the view that goes away
+  for v in VIEWS
+    if winbufnr(win) == left_bufs[v]
+      cursor_key[v] = ItemKey(get(view_items[v], string(line('.', win)), {}))
+    endif
+  endfor
+  win_execute(win, 'buffer ' .. left_bufs[view])
+  # Window options are restored from when the buffer was last in the window.
+  setwinvar(win, '&statusline', LEFT_STATUSLINE)
+  RedrawView(view)
+  var lnum = FindKey(view, cursor_key[view])
+  if lnum > 0
+    win_execute(win, 'cursor(' .. lnum .. ', 1)')
+  endif
+  MarkCursorLine()
+enddef
+
+# Go to the next (or previous, with a negative "step") panel.
+export def Cycle(step: number = 1)
+  var cur = -1
+  var curid = win_getid()
+  for i in range(len(PANELS))
+    if get(win_ids, PANELS[i], -1) == curid
+      cur = i
+      break
+    endif
+  endfor
+  if cur == -1
+    # not in a panel (e.g. a help window): go to the Main Panel
+    Goto('main')
+    return
+  endif
+  var n = len(PANELS)
+  Goto(PANELS[((cur + step) % n + n) % n])
+enddef
+
+def SetupMappings()
+  nnoremap <silent> <Tab> <ScriptCmd>Cycle()<CR>
+  nnoremap <silent> <S-Tab> <ScriptCmd>NextTab()<CR>
+  nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
+  nnoremap <silent> <Space>e <ScriptCmd>GotoView('files')<CR>
+  nnoremap <silent> <Space>t <ScriptCmd>Goto('term')<CR>
+  nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
+enddef
+
+def SetupAutocmds()
+  augroup avim
+    autocmd!
+    autocmd ColorScheme * SetupHighlight()
+    autocmd FocusGained * Refresh() | RedrawView('files')
+    autocmd VimResized,WinResized * OnResized()
+    autocmd WinEnter * if get(w:, 'avim_panel', '') == 'diff' | Refresh() | RedrawView('files') | MarkCursorLine(true) | endif
+    autocmd WinLeave * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(false) | endif
+    autocmd CursorMoved * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(true) | endif
+    autocmd BufWinEnter * OnBufWinEnter()
+    autocmd OptionSet number ForceNumber()
+    autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
+  augroup END
+enddef
+
+# Main Panel tabs {{{1
+
+# The names of the tabs of the Main Panel.
+export def TabLabels(): list<string>
+  var labels: list<string> = []
+  for nr in LiveTabs()
+    var label = nr == tabs[0] ? 'Agent' : fnamemodify(bufname(nr), ':t')
+    if label == ''
+      label = '[No Name]'
+    endif
+    # A terminal is always 'modified'.
+    if nr != tabs[0] && getbufvar(nr, '&modified')
+      label ..= ' +'
+    endif
+    add(labels, label)
+  endfor
+  return labels
+enddef
+
+# Draw the tabs in the window above the Main Panel.
+def RedrawTabs()
+  if !has_key(win_ids, 'tabs') || win_id2win(win_ids.tabs) == 0
+    return
+  endif
+  var info = getwininfo(win_ids.tabs)[0]
+  var cur = winbufnr(win_ids.main)
+  var live = LiveTabs()
+  var labels = TabLabels()
+  var line = ''
+  var props: list<dict<any>> = []
+  for i in range(len(live))
+    var text = ' ' .. labels[i] .. ' '
+    add(props, {col: strlen(line) + 1, length: strlen(text),
+          type: live[i] == cur ? 'AvimTabActive' : 'AvimTab'})
+    line ..= text
+  endfor
+  # the rest of the line
+  var fill = repeat(' ', max([1, info.width - strdisplaywidth(line)]))
+  add(props, {col: strlen(line) + 1, length: strlen(fill), type: 'AvimTabFill'})
+  line ..= fill
+
+  var buf = info.bufnr
+  setbufvar(buf, '&modifiable', true)
+  setbufline(buf, 1, line)
+  prop_clear(1, 1, {bufnr: buf})
+  for p in props
+    prop_add(1, p.col, {bufnr: buf, length: p.length, type: p.type})
+  endfor
+  setbufvar(buf, '&modifiable', false)
+enddef
+
+# The tabs that still have a buffer.  The Agent is always there.
+def LiveTabs(): list<number>
+  return filter(copy(tabs), (i, nr) => i == 0 || (bufexists(nr) && buflisted(nr)))
+enddef
+
+# Show buffer "nr" in the Main Panel, without moving the cursor.
+def ShowBuffer(nr: number)
+  if winbufnr(win_ids.main) == nr
+    return
+  endif
+  var inmain = win_getid() == win_ids.main
+  if inmain
+    ResumeTerminal()
+  endif
+  win_execute(win_ids.main, 'hide buffer ' .. nr)
+  if inmain
+    ArriveInTerminal()
+  endif
+  RedrawTabs()
+enddef
+
+# Go to the next (or previous, with a negative "step") tab of the Main Panel.
+export def NextTab(step: number = 1)
+  var live = LiveTabs()
+  var n = len(live)
+  var idx = max([0, index(live, winbufnr(win_ids.main))])
+  ShowBuffer(live[((idx + step) % n + n) % n])
+enddef
+
+# Close the tab that is shown in the Main Panel: the file is no longer open.
+# The Agent cannot be closed.  A file with changes that are not written is not
+# closed either, so that they cannot get lost by accident.  The panels stay.
+export def CloseTab()
+  var nr = winbufnr(win_ids.main)
+  var live = LiveTabs()
+  var idx = index(live, nr)
+  if idx < 1
+    return
+  endif
+  if getbufvar(nr, '&modified')
+    echohl ErrorMsg
+    echomsg 'aVim: ' .. fnamemodify(bufname(nr), ':t')
+          .. ' has changes that are not written, write it first or use :bdelete!'
+    echohl None
+    return
+  endif
+  # Show the tab on the left of it, then the file can go.
+  ShowBuffer(live[idx - 1])
+  filter(tabs, (_, n) => n != nr)
+  execute 'bdelete ' .. nr
+  RedrawTabs()
+enddef
+
+# Open "path" as a tab in the Main Panel and go there.
+export def OpenFile(path: string)
+  win_execute(win_ids.main, 'hide edit ' .. fnameescape(path))
+  Goto('main')
+enddef
+
+# The item on the cursor line of the explorer (empty when there is none).
+def CursorItem(): dict<any>
+  return get(view_items[b:avim_view], string(line('.')), {})
+enddef
+
+def ItemKey(item: dict<any>): string
+  return empty(item) ? '' : item.kind .. ':' .. item.path
+enddef
+
+# The line of the item with "key" in "view", zero when it is not there.
+def FindKey(view: string, key: string): number
+  if key != ''
+    for [lnum, item] in items(view_items[view])
+      if ItemKey(item) == key
+        return str2nr(lnum)
+      endif
+    endfor
+  endif
+  return 0
+enddef
+
+# <CR> and <Space> in an explorer: open the file, or open or close the
+# directory.
+def Activate()
+  var item = CursorItem()
+  if empty(item)
+    return
+  endif
+  if item.kind == 'dir'
+    ToggleDir(b:avim_view, item.path)
+    return
+  endif
+  if get(item, 'letter', '') == 'D'
+    echohl WarningMsg
+    echomsg 'aVim: ' .. item.path .. ' was deleted'
+    echohl None
+    return
+  endif
+  var root = b:avim_view == 'diff' && git_root != '' ? git_root : getcwd()
+  OpenFile(root .. '/' .. item.path)
+enddef
+
+def ToggleDir(view: string, path: string)
+  if get(open_dirs[view], path, false)
+    remove(open_dirs[view], path)
+  else
+    open_dirs[view][path] = true
+  endif
+  RedrawView(view)
+enddef
+
+# <Right> and "l" open the directory on the cursor line, <Left> and "h" close
+# it.  Where there is nothing to close, <Left> goes to the directory that has
+# the item.
+def SetDir(open: bool)
+  var view = b:avim_view
+  var item = CursorItem()
+  if empty(item)
+    return
+  endif
+  var isopen = get(open_dirs[view], item.path, false)
+  if item.kind == 'dir' && isopen != open
+    ToggleDir(view, item.path)
+  elseif !open
+    var lnum = FindKey(view, 'dir:' .. fnamemodify(item.path, ':h'))
+    if lnum > 0
+      cursor(lnum, 1)
+    endif
+  endif
+enddef
+
+# Called when a buffer is displayed in a window.
+def OnBufWinEnter()
+  ForceNumber()
+  if win_getid() != get(win_ids, 'main', -1)
+    return
+  endif
+  # Window options are reset when another buffer comes into the window.
+  setlocal statusline=%=
+  if &buftype != ''
+    RedrawTabs()
+    return
+  endif
+
+  var nr = bufnr()
+  if index(tabs, nr) == -1
+    add(tabs, nr)
+  endif
+  setlocal signcolumn=no
+  # Shift and an arrow key go to the next or previous change.  <Space> is for
+  # the panels.
+  nnoremap <buffer> <silent> <S-Down> <ScriptCmd>JumpDiff(1)<CR>
+  nnoremap <buffer> <silent> <S-Right> <ScriptCmd>JumpDiff(1)<CR>
+  nnoremap <buffer> <silent> <S-Up> <ScriptCmd>JumpDiff(-1)<CR>
+  nnoremap <buffer> <silent> <S-Left> <ScriptCmd>JumpDiff(-1)<CR>
+  # "X" (Shift and x) closes the file.  This replaces the Vim meaning, deleting
+  # the character before the cursor, "dh" does that.
+  nnoremap <buffer> <silent> X <ScriptCmd>CloseTab()<CR>
+  LoadHead(nr)
+  RedrawTabs()
+enddef
+
+# Every file has line numbers, always.
+def ForceNumber()
+  if &buftype == '' && !&number
+    setlocal number
+  endif
+enddef
+
+# Inline diffs {{{1
+
+# Get the text of the file in HEAD, then show how the buffer differs.
+def LoadHead(nr: number)
+  var name = fnamemodify(bufname(nr), ':p')
+  var prefix = git_root .. '/'
+  if git_root == '' || bufname(nr) == '' || stridx(name, prefix) != 0
+    ClearMarks(nr)
+    return
+  endif
+  var rel = strpart(name, len(prefix))
+  RunGit(['show', 'HEAD:' .. rel], (head: list<string>) => {
+    if bufexists(nr)
+      # Not in HEAD (a new file): everything is added.
+      if getbufvar(nr, '&fileformat') == 'dos'
+        map(head, (_, l) => substitute(l, '\r$', '', ''))
+      endif
+      setbufvar(nr, 'avim_head', head)
+      MarkDiffs(nr)
+    endif
+  }, git_root)
+enddef
+
+def ReloadHeads()
+  for nr in LiveTabs()[1 : ]
+    LoadHead(nr)
+  endfor
+enddef
+
+def ClearMarks(nr: number)
+  sign_unplace('avim', {buffer: nr})
+  prop_remove({type: 'AvimDelLine', bufnr: nr, all: true})
+  setbufvar(nr, 'avim_hunks', [])
+enddef
+
+def ExpandTabs(text: string, ts: number): string
+  var s = text
+  while s =~ "\t"
+    var idx = stridx(s, "\t")
+    var col = strdisplaywidth(strpart(s, 0, idx))
+    s = strpart(s, 0, idx) .. repeat(' ', ts - col % ts) .. strpart(s, idx + 1)
+  endwhile
+  return s
+enddef
+
+# Show the difference between HEAD and the buffer: lines that were removed in
+# red above the lines that were added, in green.
+def MarkDiffs(nr: number)
+  var head = getbufvar(nr, 'avim_head', v:none)
+  if !bufloaded(nr) || type(head) != v:t_list
+    return
+  endif
+  var lines = getbufline(nr, 1, '$')
+  var hunks = diff(head, lines, {output: 'indices'})
+  var info = getwininfo(win_ids.main)[0]
+  var width = info.width - info.textoff - 2
+  var ts = getbufvar(nr, '&tabstop')
+
+  ClearMarks(nr)
+  var signs: list<dict<any>> = []
+  var starts: list<number> = []
+  for h in hunks
+    var first = h.to_idx + 1
+    add(starts, min([first, len(lines)]))
+    for lnum in range(first, h.to_idx + h.to_count)
+      add(signs, {group: 'avim', name: 'AvimAdd', buffer: nr, lnum: lnum})
+    endfor
+    # Lines that were removed.  When they were at the end of the file they go
+    # below the last line.
+    var below = first > len(lines)
+    for i in range(h.from_count)
+      var text = '- ' .. ExpandTabs(head[h.from_idx + i], ts)
+      text ..= repeat(' ', max([0, width - strdisplaywidth(text)]))
+      prop_add(below ? len(lines) : first, 0, {
+        bufnr: nr,
+        type: 'AvimDelLine',
+        text: text,
+        text_align: below ? 'below' : 'above',
+      })
+    endfor
+  endfor
+  sign_placelist(signs)
+  setbufvar(nr, 'avim_hunks', starts)
+  # Adding properties changes b:changedtick, remember it to not do this again.
+  setbufvar(nr, 'avim_tick', getbufvar(nr, 'changedtick'))
+enddef
+
+def OnTextChanged()
+  var nr = bufnr()
+  if index(tabs, nr) > 0 && getbufvar(nr, 'avim_tick', -1) != b:changedtick
+    MarkDiffs(nr)
+  endif
+  # the tab shows whether the buffer was modified
+  RedrawTabs()
+enddef
+
+def OnResized()
+  RedrawView('diff')
+  RedrawView('files')
+  RedrawTabs()
+  # The removed lines are as wide as the window.
+  for nr in LiveTabs()[1 : ]
+    MarkDiffs(nr)
+  endfor
+enddef
+
+# Go to the first line of the next (or previous, with a negative "dir") change.
+def JumpDiff(dir: number)
+  var starts: list<number> = get(b:, 'avim_hunks', [])
+  var target = 0
+  if dir > 0
+    for s in starts
+      if s > line('.')
+        target = s
+        break
+      endif
+    endfor
+  else
+    for s in reverse(copy(starts))
+      if s < line('.')
+        target = s
+        break
+      endif
+    endfor
+  endif
+  if target == 0
+    echohl WarningMsg
+    echomsg empty(starts) ? 'aVim: no changes in this file'
+          : dir > 0 ? 'aVim: no more changes below' : 'aVim: no more changes above'
+    echohl None
+    return
+  endif
+  cursor(target, 1)
+  normal! zz
+enddef
+
+# Colors {{{1
+
+def SetupHighlight()
+  # Text of the Diff Explorer.  "default" so that a color scheme can override.
+  highlight default AvimTitle   ctermfg=10  guifg=#33ff33 cterm=bold gui=bold
+  highlight default AvimBranch  ctermfg=176 guifg=#c678dd
+  highlight default AvimSection ctermfg=75  guifg=#61afef cterm=bold gui=bold
+  highlight default AvimCount   ctermfg=252 ctermbg=238 guifg=#abb2bf guibg=#3e4451
+  highlight default link AvimName Normal
+  highlight default AvimDir     ctermfg=244 guifg=#7f848e
+  highlight default AvimAdd     ctermfg=114 guifg=#98c379
+  highlight default AvimDel     ctermfg=204 guifg=#e06c75
+  highlight default AvimMod     ctermfg=180 guifg=#e5c07b
+  highlight default AvimNew     ctermfg=73  guifg=#56b6c2
+  highlight default AvimOther   ctermfg=176 guifg=#c678dd
+  highlight default AvimDirIcon  ctermfg=75  guifg=#61afef
+  highlight default AvimFileIcon ctermfg=114 guifg=#98c379
+  # The line with the cursor in the explorers: the green of the ribbon.  The
+  # one for when the cursor is in another panel is dim.
+  highlight default AvimSelected   ctermfg=16 ctermbg=10 guifg=#04200a guibg=#33ff33 cterm=bold gui=bold
+  highlight default AvimSelectedNC ctermbg=22 guibg=#14501a
+
+  # Main Panel tabs and the inline diffs.
+  highlight default AvimTab       ctermfg=245 ctermbg=235 guifg=#9a9a9a guibg=#1e1e1e
+  highlight default AvimTabActive ctermfg=10  ctermbg=238 guifg=#33ff33 guibg=#303030 cterm=bold gui=bold
+  highlight default AvimTabFill   ctermfg=245 ctermbg=235 guifg=#9a9a9a guibg=#1e1e1e
+  highlight default AvimDiffAdd   ctermbg=22  guibg=#0f3320
+  highlight default AvimDiffDel   ctermfg=217 ctermbg=52  guifg=#ffb3b8 guibg=#4a1519
+
+  # The green ribbon at the top.
+  highlight default AvimRibbon ctermfg=16 ctermbg=10 guifg=#04200a guibg=#33ff33 cterm=bold gui=bold
+
+  # Slim "terminal green" borders, the same green as the ribbon.  Not
+  # "default": this is the aVim look, also after ":colorscheme".
+  highlight StatusLine       ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
+  highlight StatusLineTerm   ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
+  highlight StatusLineNC     ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
+  highlight StatusLineTermNC ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
+  highlight VertSplit        ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
+  highlight TabLine          ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
+  highlight TabLineSel       ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
+  highlight TabLineFill      ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
+enddef
+
+def SetupBorders()
+  var hbar = &encoding == 'utf-8' ? '─' : '-'
+  var vbar = &encoding == 'utf-8' ? '│' : '|'
+  &fillchars = 'stl:' .. hbar .. ',stlnc:' .. hbar .. ',vert:' .. vbar
+  &laststatus = 2
+
+  # The ribbon: a tab page line that is always there.
+  &showtabline = 2
+  &tabline = '%#AvimRibbon# aVim %#AvimRibbon#%='
+
+  for type in PROP_TYPES
+    if empty(prop_type_get(type))
+      prop_type_add(type, {highlight: type})
+    endif
+  endfor
+  # Priority over the other text properties, to change their colors.
+  for type in ['AvimSelected', 'AvimSelectedNC']
+    if empty(prop_type_get(type))
+      prop_type_add(type, {highlight: type, priority: 100})
+    endif
+  endfor
+  if empty(prop_type_get('AvimDelLine'))
+    prop_type_add('AvimDelLine', {highlight: 'AvimDiffDel'})
+  endif
+  # Added lines: the whole line is green.  No text in the sign column and no
+  # color for the line number, these would be drawn next to the removed lines
+  # that are above the line.
+  sign_define('AvimAdd', {linehl: 'AvimDiffAdd'})
+enddef
+
+# The 'statusline' of the Diff Explorer: the border with the branch.
+export def BranchLine(): string
+  var bar = &encoding == 'utf-8' ? '──' : '--'
+  var branch = get(last_data, 'branch', '')
+  if branch == ''
+    return bar
+  endif
+  return bar .. ' %#AvimBranch#* ' .. substitute(branch, '%', '%%', 'g') .. '%* '
+enddef
+
+# Diff Explorer {{{1
+
+# Update the Diff Explorer from "git status" and "git diff --numstat".
+export def Refresh()
+  if git_busy
+    return
+  endif
+  git_busy = true
+  if !RunGit(['status', '--porcelain=v1', '--branch', '--untracked-files=all',
+        '--no-renames'], OnStatus)
+    git_busy = false
+    Show({error: 'git not found'})
+  endif
+enddef
+
+def OnStatus(status: list<string>)
+  if empty(status)
+    # No "## branch" header: not a git repository (or no git).
+    git_busy = false
+    git_root = ''
+    Show({error: 'Not a git repository'})
+    return
+  endif
+  # Fails in a repository without commits, then there are no counts.
+  if !RunGit(['diff', 'HEAD', '--numstat', '--no-renames'],
+        (numstat: list<string>) => OnNumstat(status, numstat))
+    OnNumstat(status, [])
+  endif
+enddef
+
+def OnNumstat(status: list<string>, numstat: list<string>)
+  var data = ParseGit(status, numstat)
+  if git_root != '' && git_root_cwd == getcwd()
+    git_busy = false
+    Show(data)
+    return
+  endif
+  # Need the top directory to find the files, once for each directory.
+  if !RunGit(['rev-parse', '--show-toplevel'], (out: list<string>) => {
+    git_busy = false
+    git_root = empty(out) ? '' : out[0]
+    git_root_cwd = getcwd()
+    Show(data)
+  })
+    git_busy = false
+    Show(data)
+  endif
+enddef
+
+# Run git and invoke "Done" with the lines of its output.  Return FALSE when git
+# cannot be started.
+def RunGit(args: list<string>, Done: func(list<string>), root: string = ''): bool
+  var out: list<string> = []
+  var cmd = ['git', '--no-optional-locks', '-c', 'core.quotepath=false']
+  if root != ''
+    extend(cmd, ['-C', root])
+  endif
+  try
+    job_start(cmd + args, {
+      in_io: 'null',
+      err_io: 'null',
+      out_cb: (ch, msg) => {
+        add(out, msg)
+      },
+      close_cb: (ch) => {
+        Done(out)
+      },
+    })
+  catch
+    return false
+  endtry
+  return true
+enddef
+
+def Unquote(path: string): string
+  if path[0] == '"'
+    return substitute(path[1 : -2], '\\\(["\\]\)', '\1', 'g')
+  endif
+  return path
+enddef
+
+def ParseGit(status: list<string>, numstat: list<string>): dict<any>
+  var counts: dict<list<string>> = {}
+  for l in numstat
+    var f = split(l, "\t")
+    if len(f) >= 3
+      counts[Unquote(join(f[2 : ], "\t"))] = [f[0], f[1]]
+    endif
+  endfor
+
+  var data = {branch: '', tracked: [], untracked: []}
+  for l in status
+    if l =~ '^## '
+      data.branch = substitute(l[3 : ], '\(\.\.\.\| \[\).*', '', '')
+      data.branch = substitute(data.branch, '^No commits yet on ', '', '')
+      continue
+    endif
+    if len(l) < 4
+      continue
+    endif
+    var x = l[0]
+    var y = l[1]
+    var path = Unquote(l[3 : ])
+    if x == '?' && y == '?'
+      add(data.untracked, {path: path, letter: '?', counts: []})
+    elseif x != '!'
+      var letter = y
+      if x == 'A'
+        letter = 'A'
+      elseif x == 'D' || y == 'D'
+        letter = 'D'
+      elseif y == ' '
+        letter = x
+      endif
+      add(data.tracked, {path: path, letter: letter, counts: get(counts, path, [])})
+    endif
+  endfor
+  return data
+enddef
+
+def SegWidth(segs: list<list<string>>): number
+  var w = 0
+  for s in segs
+    w += strdisplaywidth(s[0])
+  endfor
+  return w
+enddef
+
+# Shorten "text" to at most "maxw" cells, ending in an ellipsis.
+def Fit(text: string, maxw: number): string
+  if maxw <= 0
+    return ''
+  endif
+  var ell = &encoding == 'utf-8' ? '…' : '>'
+  var s = text
+  if strdisplaywidth(s) <= maxw
+    return s
+  endif
+  while s != '' && strdisplaywidth(s) > maxw - 1
+    s = strcharpart(s, 0, strchars(s) - 1)
+  endwhile
+  return s .. ell
+enddef
+
+# Make a line of "left" segments, then "right" segments aligned to the right
+# edge.  A segment is [text, text property type].  Returns [line, props].
+def Row(left_in: list<list<string>>, right: list<list<string>>, width: number): list<any>
+  var left = deepcopy(left_in)
+  var maxw = width - 1 - SegWidth(right) - (empty(right) ? 0 : 1)
+  var total = SegWidth(left)
+  while total > maxw && !empty(left)
+    var last = left[-1]
+    var w = strdisplaywidth(last[0])
+    if w <= total - maxw
+      remove(left, -1)
+      total -= w
+    else
+      last[0] = Fit(last[0], w - (total - maxw))
+      break
+    endif
+  endwhile
+  var segs = left
+  if !empty(right)
+    add(segs, [repeat(' ', max([1, width - 1 - SegWidth(left) - SegWidth(right)])), ''])
+    extend(segs, right)
+  endif
+
+  var line = ''
+  var props: list<dict<any>> = []
+  for [text, type] in segs
+    if type != '' && text != ''
+      add(props, {col: strlen(line) + 1, length: strlen(text), type: type})
+    endif
+    line ..= text
+  endfor
+  return [line, props]
+enddef
+
+# The icons in front of the names.  Nerd Font icons, that is what most
+# terminals for developers use.  With 'plain' there are markers for the
+# directories that work in any font.
+def Icons(): dict<string>
+  if get(g:, 'avim_icons', 'nerd') == 'plain'
+    if &encoding == 'utf-8'
+      return {dir: '▸', open: '▾', file: ' '}
+    endif
+    return {dir: '+', open: '-', file: ' '}
+  endif
+  # nf-fa-folder, nf-fa-folder_open, nf-fa-file_text
+  return {dir: "\uf07b", open: "\uf07c", file: "\uf15c"}
+enddef
+
+# A line for a file in the tree, indented by "depth" levels.
+def FileRow(e: dict<any>, depth: number, width: number): list<any>
+  var item = e.item
+  var type = {M: 'AvimMod', A: 'AvimAdd', D: 'AvimDel', '?': 'AvimNew'}
+  var left: list<list<string>> = [
+    [' ' .. repeat(' ', depth), ''],
+    [Icons().file .. ' ', 'AvimFileIcon'],
+  ]
+  if item.letter != ''
+    extend(left, [[item.letter, get(type, item.letter, 'AvimOther')], [' ', '']])
+  endif
+  add(left, [e.name, 'AvimName'])
+  var right: list<list<string>> = []
+  if !empty(item.counts)
+    if item.counts[0] == '-'
+      right = [['bin', 'AvimDir']]
+    else
+      right = [['+' .. item.counts[0], 'AvimAdd'], [' ', ''],
+            ['-' .. item.counts[1], 'AvimDel']]
+    endif
+  endif
+  return Row(left, right, width)
+enddef
+
+# Add the lines for what is in directory "dir" to "rows".  A directory that
+# is open has what is in it below it, one level at a time, indented by a space.  What a
+# directory is shows in its icon and in its color.  "Children" returns the
+# entries of a directory, each is a Dictionary with "name", "path", "isdir",
+# "count" (-1 when unknown) and for a file also "item".
+def TreeRows(rows: list<list<any>>, Children: func(string): list<dict<any>>,
+      open: dict<bool>, dir: string, depth: number, width: number)
+  var icons = Icons()
+  for e in Children(dir)
+    if !e.isdir
+      add(rows, add(FileRow(e, depth, width), extend(copy(e.item), {kind: 'file'})))
+      continue
+    endif
+    var isopen = get(open, e.path, false)
+    var right: list<list<string>> = []
+    if e.count >= 0
+      right = [[' ' .. e.count .. ' ', 'AvimCount']]
+    endif
+    var left: list<list<string>> = [[' ' .. repeat(' ', depth), ''],
+          [(isopen ? icons.open : icons.dir) .. ' ', 'AvimDirIcon'],
+          [e.name, 'AvimSection']]
+    add(rows, add(Row(left, right, width), {kind: 'dir', path: e.path}))
+    if isopen
+      TreeRows(rows, Children, open, e.path, depth + 1, width)
+    endif
+  endfor
+enddef
+
+# The directories of the changed files in "items", with what is in each: {dir:
+# {dirs: [names], files: [items], count: number of changed files below}}.  The
+# top directory is ''.
+def BuildTree(items: list<dict<any>>): dict<dict<any>>
+  var nodes: dict<dict<any>> = {'': {dirs: [], files: [], count: 0}}
+  for item in items
+    var dir = ''
+    for name in split(item.path, '/')[ : -2]
+      var child = dir == '' ? name : dir .. '/' .. name
+      if !has_key(nodes, child)
+        nodes[child] = {dirs: [], files: [], count: 0}
+        add(nodes[dir].dirs, name)
+      endif
+      nodes[child].count += 1
+      dir = child
+    endfor
+    add(nodes[dir].files, item)
+  endfor
+  return nodes
+enddef
+
+# The directories first, then the files, each sorted by name.
+def DiffChildren(nodes: dict<dict<any>>, dir: string): list<dict<any>>
+  var node = nodes[dir]
+  var out: list<dict<any>> = []
+  for name in sort(copy(node.dirs), 'i')
+    var path = dir == '' ? name : dir .. '/' .. name
+    add(out, {name: name, path: path, isdir: true, count: nodes[path].count})
+  endfor
+  var files = sort(copy(node.files),
+        (a, b) => a.path ==? b.path ? 0 : a.path <? b.path ? -1 : 1)
+  for item in files
+    add(out, {name: fnamemodify(item.path, ':t'), path: item.path, isdir: false,
+          count: -1, item: item})
+  endfor
+  return out
+enddef
+
+# The same for the File Explorer, from what is on the disk.  Hidden files are
+# shown, the ".git" directory is not.
+def FileChildren(dir: string): list<dict<any>>
+  var base = getcwd() .. (dir == '' ? '' : '/' .. dir)
+  var dirs: list<dict<any>> = []
+  var files: list<dict<any>> = []
+  for name in sort(readdir(base), 'i')
+    var path = dir == '' ? name : dir .. '/' .. name
+    if isdirectory(base .. '/' .. name)
+      if name != '.git'
+        add(dirs, {name: name, path: path, isdir: true, count: -1})
+      endif
+    else
+      add(files, {name: name, path: path, isdir: false, count: -1,
+            item: {path: path, letter: '', counts: []}})
+    endif
+  endfor
+  return dirs + files
+enddef
+
+# Make lines, text properties and items from rows.  Returns [lines, text
+# properties, items], "items" is a Dictionary with the item on each line that
+# has one.  The lines are as wide as the window, so that the line with the
+# cursor can be lit over the whole width.
+def Flatten(rows: list<list<any>>, width: number): list<any>
+  var lines: list<string> = []
+  var props: list<dict<any>> = []
+  var items: dict<dict<any>> = {}
+  for r in rows
+    add(lines, r[0] .. repeat(' ', max([0, width - strdisplaywidth(r[0])])))
+    for p in r[1]
+      add(props, extend({lnum: len(lines)}, p))
+    endfor
+    if len(r) > 2
+      items[string(len(lines))] = r[2]
+    endif
+  endfor
+  return [lines, props, items]
+enddef
+
+# The lines of the Diff Explorer: the changed files in a tree.
+def RenderDiff(data: dict<any>, width: number): list<any>
+  var rows: list<list<any>> = []
+  if has_key(data, 'error')
+    add(rows, Row([[' Changes', 'AvimTitle']], [], width))
+    add(rows, ['', []])
+    add(rows, Row([[' ' .. data.error, 'AvimDir']], [], width))
+  else
+    var changes = data.tracked + data.untracked
+    add(rows, Row([[' Changes', 'AvimTitle'], [' (' .. len(changes) .. ')', 'AvimDir']],
+          [], width))
+    add(rows, ['', []])
+    if empty(changes)
+      add(rows, Row([[' Working tree clean', 'AvimDir']], [], width))
+    else
+      var nodes = BuildTree(changes)
+      TreeRows(rows, (d) => DiffChildren(nodes, d), open_dirs.diff, '', 0, width)
+    endif
+  endif
+  return Flatten(rows, width)
+enddef
+
+# The lines of the File Explorer: the files in the current directory.
+def RenderFiles(width: number): list<any>
+  var rows: list<list<any>> = []
+  add(rows, Row([[' Files', 'AvimTitle'], [' (' .. fnamemodify(getcwd(), ':t') .. ')', 'AvimDir']],
+        [], width))
+  add(rows, ['', []])
+  var before = len(rows)
+  TreeRows(rows, FileChildren, open_dirs.files, '', 0, width)
+  if len(rows) == before
+    add(rows, Row([[' (empty)', 'AvimDir']], [], width))
+  endif
+  return Flatten(rows, width)
+enddef
+
+def Show(data: dict<any>)
+  var changed = data != last_data
+  last_data = data
+  RedrawView('diff')
+  # the branch is in the status line
+  redrawstatus!
+  if changed
+    # HEAD may have changed
+    ReloadHeads()
+  endif
+enddef
+
+# Light up the line with the cursor in the left panel, over its whole width, in
+# the green of the ribbon.  When the cursor is in another panel the line is
+# marked in a dim green.  This is done with a text property, 'cursorline' would
+# use the CursorLine color of every window.
+def MarkCursorLine(focused: bool = win_getid() == get(win_ids, 'diff', -1))
+  var win = get(win_ids, 'diff', -1)
+  if win == -1 || win_id2win(win) == 0
+    return
+  endif
+  var buf = winbufnr(win)
+  if index(values(left_bufs), buf) == -1
+    return
+  endif
+  var lnum = line('.', win)
+  var text = get(getbufline(buf, lnum), 0, '')
+  setbufvar(buf, '&modifiable', true)
+  for type in ['AvimSelected', 'AvimSelectedNC']
+    prop_remove({type: type, bufnr: buf, all: true})
+  endfor
+  if text != ''
+    prop_add(lnum, 1, {bufnr: buf, length: strlen(text),
+          type: focused ? 'AvimSelected' : 'AvimSelectedNC'})
+  endif
+  setbufvar(buf, '&modifiable', false)
+enddef
+
+# Draw "view" in its buffer, when it is not what was drawn already.  The
+# cursor stays on the same item.
+def RedrawView(view: string)
+  if !has_key(left_bufs, view) || win_id2win(win_ids.diff) == 0
+    return
+  endif
+  if view == 'diff' && empty(last_data)
+    return
+  endif
+  var info = getwininfo(win_ids.diff)[0]
+  var width = info.width - info.textoff
+  var rendered = view == 'diff' ? RenderDiff(last_data, width) : RenderFiles(width)
+  if rendered == get(last_render, view, [])
+    return
+  endif
+  last_render[view] = rendered
+  var [lines, props, items] = rendered
+
+  var buf = left_bufs[view]
+  var shown = info.bufnr == buf
+  var key = cursor_key[view]
+  var cursor_line = 1
+  if shown
+    cursor_line = line('.', win_ids.diff)
+    key = ItemKey(get(view_items[view], string(cursor_line), {}))
+  endif
+  view_items[view] = items
+
+  setbufvar(buf, '&modifiable', true)
+  setbufline(buf, 1, lines)
+  var count = getbufinfo(buf)[0].linecount
+  if count > len(lines)
+    deletebufline(buf, len(lines) + 1, '$')
+  endif
+  prop_clear(1, len(lines), {bufnr: buf})
+  for p in props
+    prop_add(p.lnum, p.col, {bufnr: buf, length: p.length, type: p.type})
+  endfor
+  setbufvar(buf, '&modifiable', false)
+  if shown
+    var lnum = FindKey(view, key)
+    win_execute(win_ids.diff, 'cursor(' .. (lnum > 0 ? lnum : min([cursor_line, len(lines)])) .. ', 1)')
+    MarkCursorLine()
+  else
+    cursor_key[view] = key
+  endif
+enddef
+
+# vim: sw=2 sts=2 et

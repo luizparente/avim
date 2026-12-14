@@ -717,9 +717,9 @@ func Test_term_gettitle()
   call TermWait(term)
   " When Vim is running as a server then the title ends in VIM{number}, thus
   " optionally match a number after "VIM".
-  let title = s:TermPollAndAssertMatchTitle(term, '', '^\[No Name\] - VIM\d*$')
+  let title = s:TermPollAndAssertMatchTitle(term, '', '^\[No Name\] - aVim\d*$')
   call term_sendkeys(term, ":e Xfoo\r")
-  let title = s:TermPollAndAssertMatchTitle(term, title, '^Xfoo (.*[/\\]testdir) - VIM\d*$')
+  let title = s:TermPollAndAssertMatchTitle(term, title, '^Xfoo (.*[/\\]testdir) - aVim\d*$')
   call term_sendkeys(term, ":set titlestring=foo\r")
   let title = s:TermPollAndAssertMatchTitle(term, title, 'foo')
 

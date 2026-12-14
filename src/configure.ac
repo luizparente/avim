@@ -394,19 +394,19 @@ if test "$cross_compiling" = no; then
 fi
 
 AC_MSG_CHECKING(--with-vim-name argument)
-AC_ARG_WITH(vim-name, [  --with-vim-name=NAME    what to call the Vim executable],
+AC_ARG_WITH(vim-name, [  --with-vim-name=NAME    what to call the aVim executable],
 	VIMNAME="$withval"; AC_MSG_RESULT($VIMNAME),
-	VIMNAME="vim"; AC_MSG_RESULT(Defaulting to $VIMNAME))
+	VIMNAME="avim"; AC_MSG_RESULT(Defaulting to $VIMNAME))
 AC_SUBST(VIMNAME)
 AC_MSG_CHECKING(--with-ex-name argument)
 AC_ARG_WITH(ex-name, [  --with-ex-name=NAME     what to call the Ex executable],
 	EXNAME="$withval"; AC_MSG_RESULT($EXNAME),
-	EXNAME="ex"; AC_MSG_RESULT(Defaulting to ex))
+	EXNAME="aex"; AC_MSG_RESULT(Defaulting to aex))
 AC_SUBST(EXNAME)
 AC_MSG_CHECKING(--with-view-name argument)
 AC_ARG_WITH(view-name, [  --with-view-name=NAME   what to call the View executable],
 	VIEWNAME="$withval"; AC_MSG_RESULT($VIEWNAME),
-	VIEWNAME="view"; AC_MSG_RESULT(Defaulting to view))
+	VIEWNAME="aview"; AC_MSG_RESULT(Defaulting to aview))
 AC_SUBST(VIEWNAME)
 
 AC_MSG_CHECKING(--with-global-runtime argument)

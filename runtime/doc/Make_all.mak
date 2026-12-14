@@ -3,6 +3,7 @@
 DOCS = \
 	arabic.txt \
 	autocmd.txt \
+	avim.txt \
 	builtin.txt \
 	change.txt \
 	channel.txt \

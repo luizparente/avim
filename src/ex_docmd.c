@@ -6391,6 +6391,13 @@ ex_quit(exarg_T *eap)
     if (curbuf_locked())
 	return;
 
+    // Check before QuitPre and before the job in a terminal is stopped.
+    if (win_is_avim_panel(wp))
+    {
+	emsg(_(e_cannot_close_an_avim_panel));
+	return;
+    }
+
     // Trigger QuitPre and maybe ExitPre
     if (before_quit_autocmds(wp, FALSE, eap->forceit))
 	return;
@@ -6561,6 +6568,12 @@ ex_win_close(
     }
     if (window_layout_locked(CMD_close))
 	return;
+    // Check before the job in a terminal is stopped.
+    if (win_is_avim_panel(win))
+    {
+	emsg(_(e_cannot_close_an_avim_panel));
+	return;
+    }
 
     need_hide = (bufIsChanged(buf) && buf->b_nwindows <= 1);
     if (need_hide && !buf_hide(buf) && !forceit)

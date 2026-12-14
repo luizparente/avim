@@ -1,5 +1,18 @@
 # Unix: object and executable files.
 *.o
+# aVim: executables and links that a build can make, and what configure leaves.
+src/avim
+src/aview
+src/aex
+src/avimdiff
+src/gavim
+src/gaview
+src/gavimdiff
+src/ravim
+src/raview
+src/eavim
+src/eaview
+src/config.status
 src/vim
 src/xxd/xxd
 src/objects/.dirstamp

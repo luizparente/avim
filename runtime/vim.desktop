@@ -2,25 +2,25 @@
 # Edit the src/po/vim.desktop.in file instead.
 [Desktop Entry]
 # Translators: This is the Application Name used in the Vim desktop file
-Name[af]=Vim
-Name[ca]=Vim
-Name[de]=Vim
-Name[eo]=Vim
-Name[es]=Vim
-Name[fi]=Vim
-Name[fr]=Vim
-Name[ga]=Vim
+Name[af]=aVim
+Name[ca]=aVim
+Name[de]=aVim
+Name[eo]=aVim
+Name[es]=aVim
+Name[fi]=aVim
+Name[fr]=aVim
+Name[ga]=aVim
 Name[hy]=Վիմ
-Name[it]=Vim
-Name[ja]=Vim
-Name[ru]=Vim
-Name[sr]=Vim
-Name[sv]=Vim
+Name[it]=aVim
+Name[ja]=aVim
+Name[ru]=aVim
+Name[sr]=aVim
+Name[sv]=aVim
 Name[ta]=விம்
-Name[tr]=Vim
-Name[uk]=Vim
-Name[zh_CN]=Vim
-Name=Vim
+Name[tr]=aVim
+Name[uk]=aVim
+Name[zh_CN]=aVim
+Name=aVim
 # Translators: This is the Generic Application Name used in the Vim desktop file
 GenericName[af]=Teksverwerker
 GenericName[ca]=Editor de text
@@ -117,8 +117,8 @@ Comment[tk]=Metin faýllary editle
 Comment[vi]=Soạn thảo tập tin văn bản
 Comment[wa]=Asspougnî des fitchîs tecses
 Comment[zh_TW]=編輯文字檔
-TryExec=vim
-Exec=vim %F
+TryExec=avim
+Exec=avim %F
 Terminal=true
 Type=Application
 # Translators: Search terms to find this application. Do NOT change the semicolons! The list MUST also end with a semicolon!

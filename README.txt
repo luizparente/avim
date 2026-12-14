@@ -1,7 +1,22 @@
-README.txt for version 9.2 of Vim: Vi IMproved.
+README.txt for aVim ("Agentic Vim"), a fork of version 9.2 of Vim.
 
 
-WHAT IS VIM?
+WHAT IS aVIM?
+
+aVim is an AI-first editor.  It is a fork of Vim, the editing engine, key
+bindings, scripting languages and runtime files are Vim's.  What aVim adds is
+a window layout for working next to an AI coding agent: a Diff Explorer on the
+left, a Main Panel with tabs (the first one is the Agent) and a Built-In
+Terminal at the bottom.  The panels cannot be closed.  See ":help avim".
+
+The executable is called "avim" ("aview", "aex" and "avimdiff" for the other
+modes).  The environment variables $AVIMRUNTIME, $AVIM and $AVIMINIT are used
+before $VIMRUNTIME, $VIM and $VIMINIT, which still work.  To build, see
+"src/INSTALL".  Credit for Vim goes to Bram Moolenaar and the Vim
+contributors, see "runtime/doc/uganda.txt".
+
+
+WHAT IS VIM?  (from the upstream README)
 
 Vim is a greatly improved version of the good old UNIX editor Vi.  Many new
 features have been added: multi-level undo, syntax highlighting, command line
@@ -131,7 +146,12 @@ If nothing else works, report bugs directly to the vim-dev mailing list:
 	<vim-dev@vim.org>
 
 
-MAIN AUTHOR
+MAINTAINER OF aVIM
+
+aVim is maintained by Luiz Parente.
+
+
+MAIN AUTHOR OF VIM
 
 Most of Vim was created by Bram Moolenaar <Bram@vim.org>, ":help Bram-Moolenaar"
 

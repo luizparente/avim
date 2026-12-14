@@ -1,0 +1,313 @@
+*avim.txt*	For aVim version 9.2.  Last change: 2026 Dec 14
+
+
+		  aVim REFERENCE MANUAL
+
+
+aVim, the Agentic Vim window layout.			*avim* *aVim*
+
+aVim is a fork of Vim.  Everything in Vim still works, this file describes
+what aVim adds.  The rest of the help files are the ones of Vim, they apply
+to aVim as well.  aVim is maintained by Luiz Parente.
+
+1. Panels			|avim-panels|
+2. Moving between panels	|avim-keys|
+3. Main Panel tabs		|avim-tabs|
+4. Diff Explorer		|avim-diff-explorer|
+   File Explorer		|avim-file-explorer|
+5. Changes in a file		|avim-changes|
+6. Colors			|avim-colors|
+7. Disabling			|avim-disable|
+8. Names and environment	|avim-names|
+
+Closing a panel is not possible, see |avim-no-close|.
+
+{only available when compiled with the |+terminal| feature}
+
+==============================================================================
+1. Panels						*avim-panels*
+
+When aVim starts it shows a green ribbon with the name "aVim" at the top, and
+arranges the screen in three panels, which are always visible: >
+
+	+------------------------------------------+
+	| aVim                                     |
+	+--------------+---------------------------+
+	|              | Agent | file1 | file2     |
+	|    Diff      +---------------------------+
+	|   Explorer   |                           |
+	|              |        Main Panel         |
+	|              |                           |
+	|              +---------------------------+
+	|              |      Built-In Terminal    |
+	|  * branch    |                           |
+	+--------------+---------------------------+
+<
+Diff Explorer		Left.  Lists the files that changed, see
+			|avim-diff-explorer|.  The line at the bottom shows
+			the branch that is checked out.
+File Explorer		In the same place as the Diff Explorer, you choose
+			which one is shown.  Lists all the files, see
+			|avim-file-explorer|.
+Main Panel		Has tabs, see |avim-tabs|.  The first tab, the Agent,
+			is a |terminal| window.  This is where an AI harness
+			runs.  For now it starts the 'shell', like the
+			Built-In Terminal does.  The other tabs are files.
+Built-In Terminal	A |terminal| window below the Main Panel.
+
+The cursor starts in the Main Panel, in Terminal-Job mode.  Everything you
+type goes to the job, as in any |terminal| window.  To use the keys below,
+first go to Terminal-Normal mode with CTRL-\ CTRL-N or CTRL-W N, see
+|Terminal-mode|.  This mode and Normal mode are called "Standard Mode" here,
+in contrast to Insert mode and Terminal-Job mode.
+
+The panels cannot be closed, see |avim-no-close|.
+
+The panels are made by the `avim#Start()` function, which is called from a
+|VimEnter| autocommand in the "avim" plugin.  They are for working in a
+terminal, so they are not made when the input or the output is not a
+terminal (`avim | grep word`, `cmd | avim -`), in Ex mode (`avim -es`), when
+starting with `-d` or `--noplugin`, or when |g:avim_disable| is set.
+
+==============================================================================
+2. Moving between panels				*avim-keys*
+
+These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
+
+	<Tab>		Go to the next panel: Diff Explorer, Main Panel,
+			Built-In Terminal, then the Diff Explorer again.
+	<Space>d	Go to the Diff Explorer.
+	<Space>e	Go to the File Explorer.
+	<Space>t	Go to the Built-In Terminal.
+	<Space>m	Go to the Main Panel.
+	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
+
+Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
+see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
+moves the cursor right.  All other Vim keys are unchanged.
+
+When arriving in a terminal panel you are in Terminal-Normal mode.  Use "i" or
+"a" to start typing in the job.  In the Built-In Terminal <Esc> goes back to
+Terminal-Normal mode, so that <Space> and <Tab> work for the panels again.  In
+the Main Panel <Esc> goes to the job, an agent has its own use for it, use
+CTRL-\ CTRL-N there.  A terminal does not show new output while in
+Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
+mode, so that the Main Panel and the Built-In Terminal keep updating while the
+cursor is in another panel.
+
+						*avim-no-close* *E1590*
+A panel cannot be closed.  Every command that would close a panel fails with
+"E1590: Cannot close an aVim panel": `:quit`, `:close`, `:hide`, `:only` when
+only panels would be left, CTRL-W c, CTRL-W q, `:tabclose` and `:tabonly` for
+a tab page with panels, and so on.  The same holds for deleting the buffer of
+a panel with `:bdelete`, `:bwipeout` or `:bunload`, this includes the Agent
+when it is not shown.  When a job ends its terminal window stays, it does not
+close.
+
+A panel is a window with the window variable "w:avim_panel".  Other windows,
+such as a |help| window, can be closed as usual.  `:only` closes those and
+keeps the panels.
+
+To exit aVim use `:qall`, `:wqall` or `:xall`.
+
+==============================================================================
+3. Main Panel tabs					*avim-tabs*
+
+The line above the Main Panel has the tabs.  The first tab is always the
+Agent, on the far left.  There is a tab for every file that is opened in the
+Main Panel, either from the Diff Explorer or with a command such as `:edit`.
+A "+" after the name of a file means it has changes that are not written.
+
+<S-Tab> shows the next tab, after the last one it is the Agent again.  It also
+works when the cursor is in another panel, the cursor stays there.  The job in
+the Agent keeps running while another tab is shown.
+
+							*avim-close-tab*
+"X" (Shift and x) closes the file that is shown: its tab goes and the tab on
+the left of it is shown.  This works in Standard Mode, in a file in the Main
+Panel, and replaces the Vim meaning of "X" there (delete the character before
+the cursor, `dh` does that).  The Agent cannot be closed.  A file that has
+changes that are not written is not closed either, you get a message: write it
+first, or use `:bdelete!` to throw the changes away.  The panels are not
+closed.  Open the file again from an explorer.
+
+Every file that is opened has line numbers, always.  Also when you reset the
+'number' option.
+
+==============================================================================
+4. Diff Explorer					*avim-diff-explorer*
+
+The Diff Explorer shows the result of `git status` for the directory aVim was
+started in, with the number of added and deleted lines (`git diff HEAD
+--numstat`).  The files are in a tree, with the directories that have changed
+files in them.  Everything is closed at first: >
+
+	 Changes (3)
+
+	  sub                          1
+	  M a.txt                  +2 -1
+	  ? new.txt
+	── * master ─────────────────────
+<
+What is in a directory is indented by a space.  There are no lines in front
+of the names, a directory is a directory by its icon and by the color of its
+name (blue, bold), a file has an icon of its own: see |avim-icons|.
+
+The directories come first, then the files, each sorted by name.  The number
+after a directory is the number of changed files in it, at any level.  The
+first letter of a file is the status: M modified, A added, D deleted, ? not
+tracked.  Changes that are staged and changes that are not are both shown.
+The window is not 'modifiable'.  It shows "Not a git repository" outside of a
+repository.  The branch that is checked out is in the line below the window.
+
+							*avim-tree-keys*
+	<CR> or <Space>	On a directory: open it if it is closed and close it
+			if it is open.
+			On a file: open the file in a new tab of the Main
+			Panel and go there.  When the file is already open,
+			its tab is shown.  A file that was deleted cannot be
+			opened.
+	l or <Right>	Open the directory.
+	h or <Left>	Close the directory.  On a file, or a directory that
+			is closed, go to the directory it is in.
+	j, k, etc.	Move the cursor, as in any window.
+
+Opening a directory shows what is in it, one level: the directories in it are
+closed.  What was open stays open when the list is updated and when you go to
+the File Explorer and back.  <Space> waits for 'timeoutlen', because there are
+other keys that start with <Space>, <CR> does not.
+
+The list is updated every two seconds, when aVim gets focus and when entering
+the window.  The git commands are run in the background and do not take locks,
+so they do not get in the way of other git commands.
+
+							*avim-file-explorer*
+The File Explorer is the same, but it is a tree of all the files and
+directories in the current directory: >
+
+	 Files (project)
+
+	  src
+	   proto
+	   main.c
+	   window.c
+	  .gitignore
+	  README.md
+<
+Hidden files are shown, the ".git" directory is not.  It also works outside of
+a git repository.  The keys are the ones of the Diff Explorer, see
+|avim-tree-keys|.  <Space>e goes to it, <Space>d goes back to the Diff
+Explorer.  Both are in the same panel, they take turns.  Each remembers what
+is open and where the cursor was.
+
+							*avim-icons*
+The icons in front of the names are Nerd Font icons: a closed folder, an open
+folder and a file.  Your terminal font must have them, see
+https://www.nerdfonts.com.  If it does not, use markers that work in any font
+(a triangle for a directory, pointing right when it is closed and down when it
+is open, and nothing for a file): >
+	let g:avim_icons = 'plain'
+<							*g:avim_icons*
+The default is "nerd".  Set it before aVim starts, in your |vimrc|.
+
+							*avim-cursor-line*
+The line with the cursor is lit over its whole width, in the green of the
+ribbon.  When the cursor is in another panel the line is marked with a dim
+green, so that you see where you were.  This does not use 'cursorline', the
+other windows are not changed.
+
+==============================================================================
+5. Changes in a file					*avim-changes*
+
+A file in the Main Panel shows how it differs from the version in the last
+commit (HEAD), like a pull request: the lines that were removed are above the
+lines that were added, in red, with "- " in front.  The lines that were added
+have a green background.  A file that is not in HEAD is all green.
+
+The changes are updated while you type, they are not in the file.  A file
+that is not in the git repository has no changes shown.
+
+In Standard Mode, in a file in the Main Panel:
+
+	<S-Down>	Go to the first line of the next change.
+	<S-Right>	Same.
+	<S-Up>		Go to the first line of the previous change.
+	<S-Left>	Same.
+
+When there is no next or previous change a message is given.
+
+Shift is for the changes, <Space> is for the panels.  In a file of the Main
+Panel these keys replace the Vim meaning of the shifted arrow keys (|<S-Down>|
+and so on, which move by a page or a word).  Elsewhere they are unchanged.
+Your terminal must send them, which most do.
+
+==============================================================================
+6. Colors						*avim-colors*
+
+The ribbon is the 'tabline', it uses AvimRibbon.  The Diff Explorer, the tabs
+and the changes use these highlight groups.  They are defined with "default",
+a color scheme can change them:
+
+	AvimRibbon	the ribbon
+	AvimTitle	"Changes"
+	AvimBranch	the branch name
+	AvimSection	the name of a directory
+	AvimCount	the number of changed files in a directory
+	AvimName	the file name
+	AvimDir		other dim text
+	AvimDirIcon	the icon of a directory
+	AvimFileIcon	the icon of a file
+	AvimSelected	the line with the cursor in the Diff Explorer and the
+			File Explorer
+	AvimSelectedNC	the same, when the cursor is in another panel
+	AvimAdd		added lines, and files with status A
+	AvimDel		deleted lines, and files with status D
+	AvimMod		files with status M
+	AvimNew		files with status ?
+	AvimOther	any other status
+	AvimTab		a tab that is not shown
+	AvimTabActive	the tab that is shown
+	AvimTabFill	the rest of the line with the tabs
+	AvimDiffAdd	lines that were added in a file
+	AvimDiffDel	lines that were removed from a file
+
+The panels are separated by a thin green line.  The horizontal lines are the
+status lines, which use the 'fillchars' items "stl" and "stlnc", the vertical
+line is the "vert" item.  They are all the same green as the ribbon.  To make
+this possible aVim sets 'fillchars',
+'laststatus', 'showtabline' and 'tabline', and the highlight groups
+|hl-StatusLine|, |hl-StatusLineNC|, |hl-StatusLineTerm|,
+|hl-StatusLineTermNC|, |hl-VertSplit|, |hl-TabLine|, |hl-TabLineSel| and
+|hl-TabLineFill|.  These are set again after a `:colorscheme` command.
+
+==============================================================================
+7. Disabling						*avim-disable*
+
+To not get the panels: >
+	let g:avim_disable = 1
+<	or start aVim with `--noplugin`.
+
+							*g:avim_disable*
+Set this variable in your |vimrc|, or with `--cmd 'let g:avim_disable = 1'`.
+
+==============================================================================
+8. Names and environment				*avim-names*
+
+The executables are called "avim", "aview" (read-only), "aex" (Ex mode),
+"avimdiff" (|diff| mode), and with an "r" in front ("ravim", restricted), with
+"g" ("gavim", for a GUI build) or with "e" ("eavim", easy mode), like the
+ones of Vim.  `avimtutor` starts the tutor.  The runtime files are installed
+in "{prefix}/share/avim/avim92", the man page is "avim.1".  Choose other names
+with `./configure --with-vim-name=NAME`.
+
+These environment variables are used before the ones of Vim, which still
+work: >
+	$AVIMRUNTIME	before $VIMRUNTIME
+	$AVIM		before $VIM
+	$AVIMINIT	before $VIMINIT
+<
+Your vimrc file (~/.vimrc or ~/.vim/vimrc) and the ~/.vim directory are the
+same as for Vim, so that your settings and plugins keep working.  The window
+title ends in "aVim" instead of "VIM".
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

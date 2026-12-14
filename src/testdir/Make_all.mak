@@ -84,6 +84,7 @@ NEW_TESTS = \
 	test_autochdir \
 	test_autocmd \
 	test_autoload \
+	test_avim \
 	test_backspace_opt \
 	test_backup \
 	test_balloon \
@@ -391,6 +392,7 @@ NEW_TESTS_RES = \
 	test_autochdir.res \
 	test_autocmd.res \
 	test_autoload.res \
+	test_avim.res \
 	test_backspace_opt.res \
 	test_balloon.res \
 	test_balloon_gui.res \

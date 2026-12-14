@@ -1,4 +1,4 @@
-*usr_44.txt*	For Vim version 9.2.  Last change: 2026 Feb 14
+*usr_44.txt*	For Vim version 9.2.  Last change: 2026 Dec 14
 
 
 		     VIM USER MANUAL	by Bram Moolenaar
@@ -622,7 +622,7 @@ You must also make the file type be recognized.  See |43.2|.
 
 If your file works well, you might want to make it available to other Vim
 users.  First read the next section to make sure your file works well for
-others.  Then e-mail it to the Vim maintainer: <maintainer@vim.org>.  Also
+others.  Then send it to the aVim maintainer, Luiz Parente.  Also
 explain how the filetype can be detected.  With a bit of luck your file will
 be included in the next Vim version!
 

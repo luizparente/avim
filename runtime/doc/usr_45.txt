@@ -1,4 +1,4 @@
-*usr_45.txt*	For Vim version 9.2.  Last change: 2026 Feb 14
+*usr_45.txt*	For Vim version 9.2.  Last change: 2026 Dec 14
 
 
 		     VIM USER MANUAL	by Bram Moolenaar
@@ -82,7 +82,7 @@ programmer.  You must know both English and the language you are translating
 to, of course.
    When you are satisfied with the translation, consider making it available
 to others.  Upload it at vim-online (http://vim.sf.net) or e-mail it to
-the Vim maintainer <maintainer@vim.org>.  Or both.
+the aVim maintainer, Luiz Parente.  Or both.
 
 ==============================================================================
 *45.2*	Language for Menus

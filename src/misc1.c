@@ -1800,7 +1800,8 @@ vim_version_dir(char_u *vimdir)
 
 /*
  * Vim's version of getenv().
- * Special handling of $HOME, $VIM and $VIMRUNTIME.
+ * Special handling of $HOME, $VIM and $VIMRUNTIME (aVim: also $AVIM and
+ * $AVIMRUNTIME, these are used first).
  * Also does ACP to 'enc' conversion for Win32.
  * "mustfree" is set to TRUE when the returned string is allocated.  It must be
  * initialized to FALSE by the caller.
@@ -1839,6 +1840,17 @@ vim_getenv(char_u *name, int *mustfree)
 	return p;
     }
 #else
+    // aVim: $AVIM and $AVIMRUNTIME are used before $VIM and $VIMRUNTIME.
+    if (STRCMP(name, "VIM") == 0 || STRCMP(name, "VIMRUNTIME") == 0)
+    {
+	char_u	aname[16];
+
+	vim_snprintf((char *)aname, sizeof(aname), "A%s", name);
+	p = mch_getenv(aname);
+	if (p != NULL && *p != NUL)
+	    return p;
+    }
+
     p = mch_getenv(name);
     if (p != NULL && *p == NUL)	    // empty is the same as not set
 	p = NULL;

@@ -31,6 +31,8 @@ Diff Explorer listar vad som har ändrats.  Main Panel kör din agent (Claude,
 Copilot eller valfritt kommando) i första fliken och öppnar filer, med
 ändringarna visade direkt i texten, i de andra flikarna.  Built-In Terminal
 finns under.  Panelerna syns alltid och kan inte stängas.
+Det nedre högra hörnet visar läget: Standard Mode i grönt, Input Mode i rött
+och Select Mode i blått.
 
 
 GENVÄGAR
@@ -42,15 +44,15 @@ andra Vim-tangenter är oförändrade.
     Space d f t m           gå till Diff Explorer, File Explorer, Terminal,
                             Main Panel
     Space c, Ctrl+Shift+C   öppna Commit Dialog
-    Ctrl+], Shift+Esc       i en terminalpanel: lämna jobbet, så att
-                            tangenterna ovan fungerar igen
+    Ctrl+], Ctrl+Esc,       i en terminalpanel: lämna jobbet, så att
+    Shift+Esc               tangenterna ovan fungerar igen
     Esc                     i Built-In Terminal: sluta skriva
     X                       stäng fliken för filen som visas
     Shift+Piltangenter      hoppa till nästa eller föregående ändring i en fil
     Enter / Space, l / h    i en explorer: öppna / stäng en katalog, öppna en
                             fil
 
-Vissa terminaler skickar Ctrl+Shift+C som Ctrl+C och Shift+Esc som Esc; de
+Vissa terminaler skickar Ctrl+Shift+C som Ctrl+C och Ctrl/Shift+Esc som Esc; de
 andra tangenterna fungerar alltid.  För egna tangenter se "g:avim_commit_key"
 och "g:avim_leave_key" i ":help avim".
 

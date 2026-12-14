@@ -33,6 +33,8 @@ Diff Explorer は変更されたファイルを一覧表示します。Main Pane
 エージェント (Claude、Copilot、または任意のコマンド) を実行し、他のタブでは変
 更箇所をテキスト内に表示しながらファイルを開きます。下には Built-In Terminal
 があります。パネルは常に表示されており、閉じることはできません。
+右下隅には現在のモードが表示されます: Standard Mode は緑、Input Mode は赤、
+Select Mode は青です。
 
 
 ショートカット
@@ -44,15 +46,15 @@ Diff Explorer は変更されたファイルを一覧表示します。Main Pane
     Space d f t m           Diff Explorer、File Explorer、Terminal、Main Panel
                             へ移動
     Space c, Ctrl+Shift+C   Commit Dialog を開く
-    Ctrl+], Shift+Esc       ターミナルパネルで: ジョブから抜け、上のキーが再び
-                            使えるようにする
+    Ctrl+], Ctrl+Esc,       ターミナルパネルで: ジョブから抜け、上のキーが再び
+    Shift+Esc               使えるようにする
     Esc                     Built-In Terminal で: 入力をやめる
     X                       表示中のファイルのタブを閉じる
     Shift+矢印キー          ファイル内の次または前の変更へ移動
     Enter / Space, l / h    エクスプローラで: ディレクトリを開く / 閉じる、
                             ファイルを開く
 
-一部のターミナルは Ctrl+Shift+C を Ctrl+C として、Shift+Esc を Esc として送信
+一部のターミナルは Ctrl+Shift+C を Ctrl+C として、Ctrl/Shift+Esc を Esc として送信
 します。それ以外のキーは常に動作します。独自のキーを使うには ":help avim" の
 "g:avim_commit_key" と "g:avim_leave_key" を参照してください。
 

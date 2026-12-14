@@ -177,6 +177,12 @@ export def Reset()
   popup_clear(true)
   dialog = 0
   shadow = 0
+  err_dialog = 0
+  err_shadow = 0
+  err_was_terminal = false
+  augroup avim_pusherr
+    autocmd!
+  augroup END
   draft = []
   files = []
   augroup avim_commit
@@ -283,6 +289,7 @@ enddef
 def SetupHighlight()
   highlight default AvimDlgNormal ctermfg=252 ctermbg=235 guifg=#abb2bf guibg=#1e2127
   highlight default AvimDlgBorder ctermfg=10 ctermbg=235 guifg=#33ff33 guibg=#1e2127
+  highlight default AvimDlgErrBorder ctermfg=204 ctermbg=235 guifg=#e06c75 guibg=#1e2127
   highlight default AvimDlgShadow ctermfg=NONE ctermbg=232 guifg=NONE guibg=#050505
   highlight default AvimDlgTitle ctermfg=10 guifg=#33ff33 cterm=bold gui=bold
   highlight default AvimDlgLabel ctermfg=250 guifg=#abb2bf cterm=bold gui=bold
@@ -701,13 +708,26 @@ def Push(name: string)
   else
     var remotes = Git(['remote']).out
     if empty(remotes)
-      Notify(['Committed.  Not pushed: there is no remote.'], true)
+      ShowPushError(['Committed, but not pushed: there is no remote.'])
       return
     endif
     args = ['push', '-u', index(remotes, 'origin') >= 0 ? 'origin' : remotes[0], 'HEAD']
   endif
   echomsg 'aVim: committed, pushing...'
   var out: list<string> = []
+  # The job may end before all its output was read, and the other way around:
+  # wait for both.
+  var state = {code: -1, closed: false}
+  var Finish = () => {
+    if state.code < 0 || !state.closed
+      return
+    endif
+    if state.code == 0
+      Notify(['Pushed ' .. (name == '' ? 'HEAD' : name) .. '.'], false)
+    else
+      ShowPushError(empty(out) ? ['git push failed with exit code ' .. state.code .. '.'] : out)
+    endif
+  }
   try
     job_start(['git', '-C', top] + args, {
       in_io: 'null',
@@ -717,17 +737,302 @@ def Push(name: string)
       out_cb: (ch, line) => {
         add(out, line)
       },
+      close_cb: (ch) => {
+        state.closed = true
+        Finish()
+      },
       exit_cb: (j, code) => {
-        if code == 0
-          Notify(['Pushed ' .. (name == '' ? 'HEAD' : name) .. '.'], false)
-        else
-          Notify(['Committed.  The push failed:'] + out[-4 : ], true)
-        endif
+        state.code = code
+        Finish()
       },
     })
   catch
-    Notify(['Committed.  The push failed: ' .. v:exception], true)
+    ShowPushError(['Could not run git push:', v:exception])
   endtry
+enddef
+
+# Push error {{{1
+
+# When "git push" fails a second modal dialog, on top of everything, shows what
+# git said in a panel that scrolls, with an OK button:
+#
+#   Push failed
+#
+#   The remote has changes that your branch does not have ...   (when behind)
+#
+#   Git output  (lines 1-8 of 20)
+#   ! [rejected]  main -> main (fetch first)
+#   error: failed to push some refs to ...
+#
+#                  OK
+#
+# The commit was made, only the push failed.
+
+const BEHIND_HINT = 'Your branch is behind the remote: the remote has changes that you do not have yet.  Your commit was made but not pushed.  Pull the remote changes first (git pull), then push again.'
+
+# The popup windows, zero when closed.
+var err_dialog = 0
+var err_shadow = 0
+# What git wrote, as lines that fit in the panel.
+var err_text: list<string> = []
+var err_hint: list<string> = []
+# What has the focus: 0 the output, 1 the button.
+var err_focus = 0
+# The first line of the output that is shown, and the rows and width of it.
+var err_top = 0
+var err_rows = 0
+var err_w = 0
+var err_was_terminal = false
+
+# Whether the output of "git push" says that the remote has commits that the
+# branch does not have.  The words of the status lines are not translated.
+def PushIsBehind(out: list<string>): bool
+  var text = join(out, "\n")
+  return (text =~# 'rejected' && text =~# '\(fetch first\|non-fast-forward\)')
+        || text =~# 'tip of your current branch is behind'
+        || text =~# 'remote contains work that you do'
+enddef
+
+# Split "text" in lines of at most "w" cells.
+def WrapChars(text: string, w: number): list<string>
+  var res: list<string> = []
+  var cur = ''
+  for ch in split(text, '\zs')
+    if strdisplaywidth(cur .. ch) > w
+      add(res, cur)
+      cur = ch
+    else
+      cur ..= ch
+    endif
+  endfor
+  add(res, cur)
+  return res
+enddef
+
+# Split "text" in lines of at most "w" cells, at spaces.
+def WrapWords(text: string, w: number): list<string>
+  var res: list<string> = []
+  var cur = ''
+  for word in split(text, ' ')
+    if cur != '' && strdisplaywidth(cur .. ' ' .. word) > w
+      add(res, cur)
+      cur = word
+    else
+      cur = cur == '' ? word : cur .. ' ' .. word
+    endif
+  endfor
+  add(res, cur)
+  return res
+enddef
+
+# Show the push error, "out" is what git wrote.
+export def ShowPushError(out: list<string>)
+  echomsg 'aVim: the push failed'
+  if err_dialog != 0 && !empty(popup_getpos(err_dialog))
+    ErrClose()
+  endif
+  SetupHighlight()
+  err_was_terminal = mode() == 't'
+  err_focus = 0
+  err_top = 0
+  var lines = copy(out)
+  if len(lines) > 1000
+    lines = lines[-1000 : ]
+  endif
+  err_hint = PushIsBehind(out) ? [BEHIND_HINT] : []
+  err_text = []
+  for l in lines
+    # No control characters: git uses a CR for its progress.
+    var clean = substitute(substitute(l, '\t', '    ', 'g'), '[[:cntrl:]]', '', 'g')
+    extend(err_text, WrapChars(clean, 80))
+  endfor
+  if empty(err_text)
+    err_text = ['(git wrote nothing)']
+  endif
+  ErrMeasure()
+  err_dialog = popup_create([''], {
+    zindex: 320,
+    line: 1,
+    col: 1,
+    pos: 'topleft',
+    minwidth: err_w,
+    maxwidth: err_w,
+    wrap: false,
+    padding: [0, 1, 0, 1],
+    border: [1, 1, 1, 1],
+    borderchars: &encoding == 'utf-8'
+          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
+          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderhighlight: ['AvimDlgErrBorder'],
+    highlight: 'AvimDlgNormal',
+    modal: true,
+    mapping: false,
+    drag: false,
+    filter: ErrFilter,
+  })
+  err_shadow = popup_create([''], {
+    zindex: 319,
+    pos: 'topleft',
+    line: 1,
+    col: 1,
+    highlight: 'AvimDlgShadow',
+    wrap: false,
+  })
+  ErrPlace()
+  ErrRender()
+  augroup avim_pusherr
+    autocmd!
+    autocmd VimResized * ErrResize()
+  augroup END
+enddef
+
+# The size: the output is cut to fit what the screen has room for.
+def ErrMeasure()
+  err_w = max([min([&columns - 12, 86]), 28])
+  if len(err_hint) > 0
+    err_hint = WrapWords(BEHIND_HINT, err_w)
+  endif
+  # Title, empty line, label, empty line and button, and the hint with an
+  # empty line, the border and a margin.
+  var fixed = 5 + (empty(err_hint) ? 0 : len(err_hint) + 1) + 2 + 2
+  # Wrap what git wrote at the width that is available.
+  var wide: list<string> = []
+  for l in err_text
+    extend(wide, WrapChars(l, err_w))
+  endfor
+  err_text = wide
+  err_rows = max([2, min([12, max([len(err_text), 3]), &lines - fixed])])
+  err_top = max([0, min([err_top, len(err_text) - err_rows])])
+enddef
+
+def ErrHeight(): number
+  return 5 + (empty(err_hint) ? 0 : len(err_hint) + 1) + err_rows
+enddef
+
+def ErrPlace()
+  var outer_w = err_w + 4
+  var outer_h = ErrHeight() + 2
+  var line = max([1, (&lines - outer_h) / 2 + 1])
+  var col = max([1, (&columns - outer_w) / 2 + 1])
+  popup_setoptions(err_dialog, {
+    line: line,
+    col: col,
+    pos: 'topleft',
+    minheight: ErrHeight(),
+    maxheight: ErrHeight(),
+    minwidth: err_w,
+    maxwidth: err_w,
+  })
+  popup_setoptions(err_shadow, {
+    line: line + 1,
+    col: col + 2,
+    minwidth: outer_w,
+    maxwidth: outer_w,
+    minheight: outer_h,
+    maxheight: outer_h,
+  })
+enddef
+
+def ErrResize()
+  if !ErrIsOpen()
+    return
+  endif
+  ErrMeasure()
+  ErrPlace()
+  ErrRender()
+enddef
+
+export def ErrRender()
+  if !ErrIsOpen()
+    return
+  endif
+  var rows: list<dict<any>> = []
+  add(rows, Build([['Push failed', 'AvimDlgErr']]))
+  add(rows, Build([['', '']]))
+  if !empty(err_hint)
+    for l in err_hint
+      add(rows, Build([[l, 'AvimDlgTitle']]))
+    endfor
+    add(rows, Build([['', '']]))
+  endif
+  var n = len(err_text)
+  add(rows, Label('Git output', err_focus == 0,
+        n > err_rows ? '  (lines ' .. (err_top + 1) .. '-' .. (err_top + err_rows)
+        .. ' of ' .. n .. ')' : ''))
+  for i in range(err_rows)
+    var idx = err_top + i
+    add(rows, Build([[PadTo(idx < n ? err_text[idx] : '', err_w), '']], 'AvimDlgInput'))
+  endfor
+  add(rows, Build([['', '']]))
+  var w = Width([[' OK ', '']])
+  add(rows, Build([[repeat(' ', max([0, (err_w - w) / 2])), ''],
+        [' OK ', err_focus == 1 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']]))
+  popup_settext(err_dialog, rows)
+enddef
+
+def ErrFilter(id: number, key: string): bool
+  if key == "\<Esc>" || key == "\<C-C>"
+    ErrClose()
+    return true
+  endif
+  if key == "\<Tab>" || key == "\<S-Tab>"
+    err_focus = 1 - err_focus
+  elseif err_focus == 1
+    if key == ' ' || key == "\<CR>" || key == "\<NL>"
+      ErrClose()
+      return true
+    endif
+  else
+    var last = max([0, len(err_text) - err_rows])
+    if key == 'j' || key == "\<Down>" || key == "\<C-N>"
+      err_top += 1
+    elseif key == 'k' || key == "\<Up>" || key == "\<C-P>"
+      err_top -= 1
+    elseif key == "\<ScrollWheelDown>"
+      err_top += 3
+    elseif key == "\<ScrollWheelUp>"
+      err_top -= 3
+    elseif key == "\<PageDown>" || key == "\<C-F>" || key == ' '
+      err_top += err_rows
+    elseif key == "\<PageUp>" || key == "\<C-B>"
+      err_top -= err_rows
+    elseif key == 'g' || key == "\<Home>"
+      err_top = 0
+    elseif key == 'G' || key == "\<End>"
+      err_top = last
+    endif
+    err_top = max([0, min([err_top, last])])
+  endif
+  ErrRender()
+  return true
+enddef
+
+export def ErrClose()
+  if err_dialog == 0
+    return
+  endif
+  popup_close(err_dialog)
+  popup_close(err_shadow)
+  err_dialog = 0
+  err_shadow = 0
+  augroup avim_pusherr
+    autocmd!
+  augroup END
+  if err_was_terminal && mode() != 't' && &buftype == 'terminal'
+    # The cursor was typing in a job, as it was before the dialog came.
+    feedkeys('i', 'n')
+  endif
+  err_was_terminal = false
+enddef
+
+# Whether the push error is shown.
+export def ErrIsOpen(): bool
+  return err_dialog != 0 && !empty(popup_getpos(err_dialog))
+enddef
+
+# The window ID of the push error, zero when it is closed.
+export def ErrPopup(): number
+  return err_dialog
 enddef
 
 def Notify(lines: list<string>, error: bool)

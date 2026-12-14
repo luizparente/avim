@@ -63,6 +63,19 @@ Terminal-Normal mode with CTRL-\ CTRL-N or CTRL-W N, see
 |Terminal-mode|.  This mode and Normal mode are called "Standard Mode" here,
 in contrast to Insert mode and Terminal-Job mode.
 
+							*avim-mode-label*
+The bottom right corner tells the mode you are in, in the color of the mode:
+
+	Standard Mode	green, like the ribbon.  Moving around, the panels,
+			commands: Normal mode and Terminal-Normal mode.
+	Input Mode	red.  Typing text: Insert and Replace mode, and
+			Terminal-Job mode, where the keys go to the agent or
+			the shell.
+	Select Mode	blue.  Visual mode and Select mode.
+
+The label is in the 'statusline' of the Built-In Terminal.  The colors are in
+the highlight groups AvimModeStandard, AvimModeInput and AvimModeSelect.
+
 The panels cannot be closed, see |avim-no-close|.
 
 The panels are made by the `avim#Start()` function, which is called from a
@@ -96,9 +109,10 @@ the Main Panel <Esc> goes to the job, an agent has its own use for it.
 							*avim-shift-escape*
 CTRL-] leaves the job in the Main Panel and in the Built-In Terminal, so that
 the keys above work again.  This works in every terminal, and agent harnesses
-do not use the key.  <S-Esc> (Shift and Escape) does the same, but needs a
-terminal that tells Vim about the Shift key (kitty, WezTerm, foot, iTerm2,
-Ghostty, xterm with modifyOtherKeys).  Many others send a plain <Esc> for it,
+do not use the key.  <S-Esc> (Shift and Escape) and <C-Esc> (Control and
+Escape) do the same, but need a terminal that tells Vim about the modifier
+(kitty, WezTerm, foot, iTerm2, Ghostty, xterm with modifyOtherKeys).  Some
+desktops use CTRL-Esc themselves, then it does not reach aVim.  Many others send a plain <Esc> for it,
 which the Main Panel passes to the job.  CTRL-\ CTRL-N works as well.  To use
 any other key see |g:avim_leave_key|.  A terminal does not show new output while in
 Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
@@ -300,6 +314,8 @@ a color scheme can change them:
 
 	AvimRibbon	the ribbon
 	AvimTitle	the title of an explorer
+	AvimModeStandard, AvimModeInput, AvimModeSelect
+			the label with the mode, see |avim-mode-label|
 	AvimBranch	the branch name
 	AvimSection	the name of a directory
 	AvimCount	the number of changed files in a directory
@@ -428,15 +444,30 @@ hook of git says no, the reason is shown above the button and the dialog stays.
 With "Commit and push" the push runs in the background, `git push` when the
 branch has an upstream.  When it has none the branch is pushed to "origin" (or
 the first remote) with `git push -u`.  git does not ask for a password in the
-background, a remote that needs one fails and the message says so.  The result
-is shown in a message for a few seconds.
+background, a remote that needs one fails and the message says so.  When the
+push works a message is shown for a few seconds.
+
+							*avim-push-error*
+When the push fails a second modal dialog is shown on top of everything, with
+a drop shadow.  The commit was made, only the push did not work.  It has:
+- the title "Push failed",
+- when git says the remote has commits that the branch does not have (the
+  push is rejected with "fetch first" or "non-fast-forward"), the advice to
+  pull the remote changes first and push again,
+- a panel with everything git wrote.  It scrolls with j, k, the arrow keys,
+  <PageDown>, <PageUp>, g and G, and the mouse wheel.  The focus is on it at
+  first.  Long lines are wrapped.
+- the "OK" button.  <Tab> (and <S-Tab>) moves the focus between the panel and
+  the button, <CR> or <Space> on the button closes the dialog.  <Esc> closes
+  it from either part.
+There is also this dialog when the repository has no remote to push to.
 
 The colors are the groups AvimDlgNormal (the dialog), AvimDlgBorder,
 AvimDlgShadow, AvimDlgTitle, AvimDlgLabel, AvimDlgLabelFocus, AvimDlgInput (the
 text area), AvimDlgCursor, AvimDlgSel (the part that has the focus, the same
 green as the ribbon), AvimDlgSelNC (the line with the cursor in the files,
 when the focus is elsewhere), AvimDlgBtn, AvimDlgBtnFocus, AvimDlgDim and
-AvimDlgErr.  The colors of the status letters and of the counts are the ones
+AvimDlgErr and AvimDlgErrBorder (the border of the push error).  The colors of the status letters and of the counts are the ones
 of the Diff Explorer, see |avim-colors|.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

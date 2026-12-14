@@ -33,6 +33,8 @@ Diff Explorer приказује шта се променило.  Main Panel у 
 агента (Claude, Copilot или било коју команду), а у осталим табовима отвара
 фајлове, уз промене приказане директно у тексту.  Built-In Terminal је испод.
 Панели су увек видљиви и не могу се затворити.
+У доњем десном углу приказан је режим: Standard Mode зеленом, Input Mode
+црвеном и Select Mode плавом бојом.
 
 
 ПРЕЧИЦЕ
@@ -44,15 +46,15 @@ Diff Explorer приказује шта се променило.  Main Panel у 
     Space d f t m           прелаз на Diff Explorer, File Explorer, Terminal,
                             Main Panel
     Space c, Ctrl+Shift+C   отвара Commit Dialog
-    Ctrl+], Shift+Esc       у панелу терминала: напушта посао (job), па
-                            претходни тастери поново раде
+    Ctrl+], Ctrl+Esc,       у панелу терминала: напушта посао (job), па
+    Shift+Esc               претходни тастери поново раде
     Esc                     у Built-In Terminal: прекида куцање
     X                       затвара таб приказаног фајла
     Shift+стрелице          скок на следећу или претходну промену у фајлу
     Enter / Space, l / h    у експлореру: отвара / затвара директоријум,
                             отвара фајл
 
-Неки терминали шаљу Ctrl+Shift+C као Ctrl+C, а Shift+Esc као Esc; остали
+Неки терминали шаљу Ctrl+Shift+C као Ctrl+C, а Ctrl/Shift+Esc као Esc; остали
 тастери увек раде.  За сопствене тастере погледајте „g:avim_commit_key“ и
 „g:avim_leave_key“ у „:help avim“.
 

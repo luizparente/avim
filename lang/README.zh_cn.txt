@@ -30,6 +30,8 @@ aVim 是 Vim 的一个分支，面向以 AI 优先的方式编程的人。
 Diff Explorer 列出发生了变化的文件。Main Panel 在第一个标签页中运行你的智能体
 （Claude、Copilot 或任意命令），在其他标签页中打开文件，并在文本中直接显示改动。
 下方是 Built-In Terminal。面板始终可见，且不能关闭。
+右下角显示当前模式：Standard Mode 为绿色，Input Mode 为红色，Select Mode 为
+蓝色。
 
 
 快捷键
@@ -41,13 +43,14 @@ Diff Explorer 列出发生了变化的文件。Main Panel 在第一个标签页�
     Space d f t m           跳转到 Diff Explorer、File Explorer、Terminal、
                             Main Panel
     Space c, Ctrl+Shift+C   打开 Commit Dialog
-    Ctrl+], Shift+Esc       在终端面板中：离开作业，使上面的按键重新可用
+    Ctrl+], Ctrl+Esc,       在终端面板中：离开作业，使上面的按键重新可用
+    Shift+Esc
     Esc                     在 Built-In Terminal 中：停止输入
     X                       关闭当前显示文件的标签页
     Shift+方向键            跳转到文件中的下一处或上一处改动
     Enter / Space, l / h    在资源管理器中：打开 / 关闭目录，打开文件
 
-某些终端会把 Ctrl+Shift+C 发送为 Ctrl+C，把 Shift+Esc 发送为 Esc；其他按键始终
+某些终端会把 Ctrl+Shift+C 发送为 Ctrl+C，把 Ctrl/Shift+Esc 发送为 Esc；其他按键始终
 可用。若要使用自己的按键，请参阅 ":help avim" 中的 "g:avim_commit_key" 和
 "g:avim_leave_key"。
 

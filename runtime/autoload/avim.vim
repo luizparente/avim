@@ -187,6 +187,8 @@ def Layout()
   endfor
   # The border below the left panel also shows the branch.
   setwinvar(win_ids.diff, '&statusline', LEFT_STATUSLINE)
+  # The border at the bottom, in the corner, shows the mode.
+  setwinvar(win_ids.term, '&statusline', '%=%{%avim#ModeLabel()%}')
 
   win_gotoid(win_ids.main)
   RedrawTabs()
@@ -366,6 +368,9 @@ export def StartAgent(cmd: string)
     tabs[0] = nr
   endif
   b:avim_panel = 'main'
+  # OnBufWinEnter() did nothing, the border must be the slim one again, not
+  # the default status line with the name and the ruler.
+  setlocal statusline=%=
   # <S-Esc> leaves Terminal-Job mode, so that the keys of the panels work
   # again.  The agent keeps <Esc> for itself.
   LeaveJobMapping()
@@ -381,12 +386,13 @@ export def StartAgent(cmd: string)
   RedrawTabs()
 enddef
 
-# Shift+Escape leaves Terminal-Job mode in the current terminal buffer.  Only
-# terminals that tell Vim about the Shift can do this, the others send a plain
-# <Esc>.  CTRL-] does the same everywhere, no agent harness uses it.  The
-# sequences of such terminals are keys that are not used for anything else.
+# Shift+Escape and Ctrl+Escape leave Terminal-Job mode in the current terminal
+# buffer.  Only terminals that tell Vim about the modifier can do this, the
+# others send a plain <Esc>.  CTRL-] does the same everywhere, no agent harness
+# uses it.  The sequences of such terminals are keys that are not used for
+# anything else.
 def LeaveJobMapping()
-  for key in ['<S-Esc>', '<F23>', '<F24>', '<C-]>'] + UserKeys('avim_leave_key')
+  for key in ['<S-Esc>', '<F23>', '<F24>', '<C-Esc>', '<F25>', '<F26>', '<C-]>'] + UserKeys('avim_leave_key')
     execute 'tnoremap <buffer> <silent> ' .. key .. ' <C-\><C-N>'
   endfor
 enddef
@@ -479,7 +485,12 @@ def SetupMappings()
   # Shift+Escape, see LeaveJobMapping().
   execute "set <F23>=\<Esc>[27;2u"
   execute "set <F24>=\<Esc>[27;2;27~"
-  for key in ['<C-S-C>', '<F20>', '<F21>', '<F22>'] + UserKeys('avim_commit_key')
+  # Ctrl+Escape, the same.
+  execute "set <F25>=\<Esc>[27;5u"
+  execute "set <F26>=\<Esc>[27;5;27~"
+  # Not <C-S-C>: Vim makes that the same key as CTRL-C, which must not open
+  # the dialog.
+  for key in ['<F20>', '<F21>', '<F22>'] + UserKeys('avim_commit_key')
     execute 'nnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
     execute 'tnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
   endfor
@@ -493,6 +504,7 @@ def SetupMappings()
 enddef
 
 def SetupAutocmds()
+  current_mode = mode()
   augroup avim
     autocmd!
     autocmd ColorScheme * SetupHighlight()
@@ -503,6 +515,7 @@ def SetupAutocmds()
     autocmd CursorMoved * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(true) | endif
     autocmd BufWinEnter * OnBufWinEnter()
     autocmd OptionSet number ForceNumber()
+    autocmd ModeChanged * OnModeChanged()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
   augroup END
 enddef
@@ -895,6 +908,11 @@ def SetupHighlight()
   highlight default AvimDiffAdd   ctermbg=22  guibg=#0f3320
   highlight default AvimDiffDel   ctermfg=217 ctermbg=52  guifg=#ffb3b8 guibg=#4a1519
 
+  # The label with the mode, in the bottom right corner.
+  highlight default AvimModeStandard ctermfg=10  guifg=#33ff33 cterm=bold gui=bold
+  highlight default AvimModeInput    ctermfg=196 guifg=#ff2b2b cterm=bold gui=bold
+  highlight default AvimModeSelect   ctermfg=33  guifg=#2b7bff cterm=bold gui=bold
+
   # The green ribbon at the top.
   highlight default AvimRibbon ctermfg=16 ctermbg=10 guifg=#04200a guibg=#33ff33 cterm=bold gui=bold
 
@@ -944,6 +962,40 @@ enddef
 export def AfterGit()
   Refresh()
   RedrawView('files')
+enddef
+
+# The name of the mode for the label in the bottom right corner, and its
+# highlight group:
+#   Standard Mode  moving around, the panels, commands (Normal mode,
+#                  Terminal-Normal mode, the command line)
+#   Input Mode     typing text: Insert and Replace mode, and Terminal-Job
+#                  mode, where the keys go to the agent or the shell
+#   Select Mode    Visual mode and Select mode
+export def ModeName(m: string = mode()): list<string>
+  if m =~# '^[iRt]'
+    return ['Input Mode', 'AvimModeInput']
+  elseif m =~# "^[vVsS\<C-V>\<C-S>]"
+    return ['Select Mode', 'AvimModeSelect']
+  endif
+  return ['Standard Mode', 'AvimModeStandard']
+enddef
+
+# The mode that was entered last.  mode() cannot be used in the 'statusline':
+# it is evaluated for the window that is drawn, and in the window of a
+# terminal mode() says Terminal-Job mode, whatever the mode really is.
+var current_mode = 'n'
+
+def OnModeChanged()
+  current_mode = get(v:event, 'new_mode', mode())
+  redrawstatus!
+enddef
+
+# The 'statusline' text for the label, with the border around it.  "m" is for
+# testing, it is the mode in mode() format.
+export def ModeLabel(m: string = ''): string
+  var bar = &encoding == 'utf-8' ? '──' : '--'
+  var [name, group] = ModeName(m == '' ? current_mode : m)
+  return '%#' .. group .. '# ' .. name .. ' %#StatusLine#' .. bar
 enddef
 
 # The 'statusline' of the Diff Explorer: the border with the branch.

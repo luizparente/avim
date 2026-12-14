@@ -1458,6 +1458,135 @@ func Test_avim_commit_dialog_push()
   call popup_clear()
 endfunc
 
+" The lines of the push error dialog.
+func s:Err()
+  return map(getbufline(winbufnr(avim#commit#ErrPopup()), 1, '$'), {_, l -> trim(l, " \t", 2)})
+endfunc
+
+" When the push fails a second dialog shows what git said, in a panel that
+" scrolls, with an OK button that Tab goes to.
+func Test_avim_push_error_dialog()
+  call s:SkipSmallScreen()
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#ShowPushError(map(range(1, 30), {_, n -> 'line ' .. n}))
+  call assert_true(avim#commit#ErrIsOpen())
+  let lines = s:Err()
+  call assert_equal('Push failed', lines[0])
+  call assert_equal('', lines[1])
+  call assert_match('^Git output  (lines 1-\d\+ of 30)$', lines[2])
+  call assert_equal('line 1', lines[3])
+  " no hint: git did not say that the branch is behind
+  call assert_notmatch('behind', join(lines, ' '))
+  " on top of everything, with a shadow
+  call assert_true(popup_getpos(avim#commit#ErrPopup()).visible)
+  call assert_equal(320, popup_getoptions(avim#commit#ErrPopup()).zindex)
+
+  " the focus is on the output, it scrolls
+  call feedkeys('jj', 'xt')
+  call assert_equal('line 3', s:Err()[3])
+  call feedkeys('k', 'xt')
+  call assert_equal('line 2', s:Err()[3])
+  call feedkeys('G', 'xt')
+  let lines = s:Err()
+  call assert_match('of 30)$', lines[2])
+  call assert_equal('line 30', lines[-3])
+  call feedkeys('gg', 'xt')
+  call assert_equal('line 1', s:Err()[3])
+  call feedkeys("\<PageDown>", 'xt')
+  call assert_notequal('line 1', s:Err()[3])
+  " Enter does not close it there
+  call feedkeys("\<CR>", 'xt')
+  call assert_true(avim#commit#ErrIsOpen())
+
+  " Tab goes to the button, Enter on it closes the dialog
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('OK', trim(s:Err()[-1]))
+  let types = map(prop_list(len(s:Err()), {'bufnr': winbufnr(avim#commit#ErrPopup())}), {_, p -> p.type})
+  call assert_equal(['AvimDlgBtnFocus'], types)
+  " keys that scroll do nothing there
+  call feedkeys('G', 'xt')
+  call assert_true(avim#commit#ErrIsOpen())
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#commit#ErrIsOpen())
+
+  " Escape closes it from anywhere
+  call avim#commit#ShowPushError(['one'])
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#ErrIsOpen())
+  call avim#commit#ShowPushError(['one'])
+  call feedkeys("\<Tab>\<Esc>", 'xt')
+  call assert_false(avim#commit#ErrIsOpen())
+
+  " long lines are wrapped, nothing is cut off
+  call avim#commit#ShowPushError([repeat('abcdefghij', 20)])
+  call assert_equal(repeat('abcdefghij', 20), join(filter(s:Err()[3:], {_, l -> l =~ '^[a-j]\+$'}), ''))
+  call feedkeys("\<Esc>", 'xt')
+  " nothing at all
+  call avim#commit#ShowPushError([])
+  call assert_equal('(git wrote nothing)', s:Err()[3])
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" The push is rejected because the remote has commits that the branch does
+" not have: tell to pull first.
+func Test_avim_push_error_behind()
+  call s:SkipSmallScreen()
+  let dir = s:MakeChanges()
+  let remote = tempname()
+  call mkdir(remote, 'p')
+  call system('git -C ' .. shellescape(remote) .. ' init -q --bare')
+  call system('git remote add origin ' .. shellescape(remote))
+  call system('git push -q -u origin HEAD')
+  call assert_equal(0, v:shell_error)
+  " somebody else pushes
+  let other = tempname()
+  call system('git clone -q ' .. shellescape(remote) .. ' ' .. shellescape(other))
+  call writefile(['theirs'], other .. '/c.txt')
+  call system('git -C ' .. shellescape(other) .. ' add c.txt')
+  call system('git -C ' .. shellescape(other) .. ' -c user.name=o -c user.email=o@example.com commit -q -m theirs')
+  call system('git -C ' .. shellescape(other) .. ' push -q')
+  call assert_equal(0, v:shell_error)
+
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call feedkeys("\<Tab>Mine\<Tab> \<Tab>\<CR>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call WaitForAssert({-> assert_true(avim#commit#ErrIsOpen())})
+  let lines = s:Err()
+  call assert_equal('Push failed', lines[0])
+  let text = join(lines, ' ')
+  call assert_match('behind the remote', text)
+  call assert_match('Pull the remote changes first', text)
+  " what git said, too
+  call assert_match('rejected', text)
+  call assert_equal('OK', trim(lines[-1]))
+  " the commit was made
+  call assert_equal('Mine', trim(system('git log -1 --format=%s')))
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  call assert_false(avim#commit#ErrIsOpen())
+endfunc
+
+" Another reason for the failure: git output without a hint.
+func Test_avim_push_error_other()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call system('git remote add origin ' .. shellescape(tempname() .. '/nowhere'))
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call feedkeys("\<Tab>Mine\<Tab> \<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_true(avim#commit#ErrIsOpen())})
+  let text = join(s:Err(), ' ')
+  call assert_match('Push failed', text)
+  call assert_match('fatal', text)
+  call assert_notmatch('behind', text)
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#ErrIsOpen())
+  call assert_equal('Mine', trim(system('git log -1 --format=%s')))
+endfunc
+
 " Shift+Escape leaves the job of the Main Panel and the Built-In Terminal, so
 " that the keys for the panels work.  Escape is for the agent.
 func Test_avim_shift_escape_leaves_job_mode()
@@ -1476,6 +1605,13 @@ func Test_avim_shift_escape_leaves_job_mode()
     call feedkeys("\<F24>", 'xt')
     call assert_match('normal', term_getstatus(buf))
     call assert_equal(panels[name], win_getid())
+    " Ctrl+Escape is the same
+    call feedkeys('i', 'xt')
+    call feedkeys("\<F25>", 'xt')
+    call assert_match('normal', term_getstatus(buf))
+    call feedkeys('i', 'xt')
+    call feedkeys("\<F26>", 'xt')
+    call assert_match('normal', term_getstatus(buf))
     " CTRL-] works in every terminal
     call feedkeys('i', 'xt')
     call assert_notmatch('normal', term_getstatus(buf))
@@ -1501,7 +1637,7 @@ func Test_avim_commit_dialog_mappings()
   call avim#Setup()
   let panels = s:Panels()
   call win_gotoid(panels.diff)
-  for key in ['<C-S-C>', '<F20>', '<F21>', '<F22>']
+  for key in ['<F20>', '<F21>', '<F22>']
     call assert_match('avim#commit#Open()', maparg(key, 'n'), key)
     call assert_match('avim#commit#Open()', maparg(key, 't'), key)
   endfor
@@ -1512,7 +1648,15 @@ func Test_avim_commit_dialog_mappings()
   call assert_equal("\<Esc>[27;6;67~", &t_FC)
   call assert_equal("\<Esc>[27;2u", &t_FD)
   call assert_equal("\<Esc>[27;2;27~", &t_FE)
+  call assert_equal("\<Esc>[27;5u", &t_FF)
+  call assert_equal("\<Esc>[27;5;27~", &t_FG)
   call assert_equal('', maparg('<C-C>', 'n'))
+  call assert_equal('', maparg('<C-C>', 't'))
+  call assert_equal('', maparg('<C-S-C>', 'n'))
+  call assert_equal('', maparg('<C-S-C>', 't'))
+  " CTRL-C itself does not open the dialog, in Standard Mode
+  call feedkeys("\<C-C>", 'xt')
+  call assert_false(avim#commit#IsOpen())
 endfunc
 
 " The Main Panel shows a choice of agent harness, until one is started.  Never
@@ -1599,6 +1743,8 @@ func Test_avim_agent_picker_start_claude()
   call assert_equal('terminal', getbufvar(buf, '&buftype'))
   call assert_false(bufexists(picker))
   call assert_equal(['Agent'], avim#TabLabels())
+  " the border below it is the slim one, not a status line with the name
+  call assert_equal('%=', getwinvar(panels.main, '&statusline'))
   call WaitForAssert({-> assert_match('FAKE-CLAUDE', term_getline(buf, 1))})
   call assert_match('claude', join(job_info(term_getjob(buf)).cmd, ' '))
   " a panel again: it cannot be closed, Shift+Escape gets out of the job
@@ -1738,4 +1884,47 @@ func Test_avim_choose_keys()
   call assert_true(avim#commit#IsOpen())
   call feedkeys("\<Esc>", 'xt')
   call assert_false(avim#commit#IsOpen())
+endfunc
+
+" The bottom right corner tells the mode: Standard, Input or Select Mode.
+func Test_avim_mode_label()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  " Normal mode, Terminal-Normal mode and the command line are Standard Mode
+  for m in ['n', 'no', 'nov', 'nt', 'c', 'cv', 'rm', 'r', '!']
+    call assert_equal(['Standard Mode', 'AvimModeStandard'], avim#ModeName(m), m)
+  endfor
+  " typing text: Insert, Replace and Terminal-Job mode
+  for m in ['i', 'ic', 'ix', 'R', 'Rc', 'Rx', 'Rv', 't']
+    call assert_equal(['Input Mode', 'AvimModeInput'], avim#ModeName(m), m)
+  endfor
+  " Visual and Select mode
+  for m in ['v', 'V', "\<C-V>", 's', 'S', "\<C-S>"]
+    call assert_equal(['Select Mode', 'AvimModeSelect'], avim#ModeName(m), m)
+  endfor
+  call assert_match('^%#AvimModeInput# Input Mode %#StatusLine#\(──\|--\)$', avim#ModeLabel('i'))
+  " the real mode is used without an argument
+  call win_gotoid(panels.diff)
+  call assert_equal('Standard Mode', avim#ModeName()[0])
+  " in Insert mode and in Visual mode
+  let g:modes = []
+  setlocal modifiable
+  call feedkeys("i\<C-R>=execute('call add(g:modes, avim#ModeName()[0] .. avim#ModeLabel())')\<CR>\<Esc>", 'xt')
+  xnoremap <buffer> <F8> <Cmd>call add(g:modes, avim#ModeName()[0] .. avim#ModeLabel())<CR><Esc>
+  call feedkeys("V\<F8>", 'xt')
+  setlocal nomodifiable
+  call assert_match('^Input Mode.*Input Mode', g:modes[0])
+  call assert_match('^Select Mode.*Select Mode', g:modes[1])
+  " back in Standard Mode, also for the status line
+  call assert_match('Standard Mode', avim#ModeLabel())
+  unlet g:modes
+  " the label is in the status line of the Built-In Terminal, in the corner
+  call assert_equal('%=%{%avim#ModeLabel()%}', getwinvar(panels.term, '&statusline'))
+  " colors: green like the ribbon, red and blue
+  call assert_match('guifg=#33ff33', execute('hi AvimModeStandard'))
+  call assert_match('guifg=#ff2b2b', execute('hi AvimModeInput'))
+  call assert_match('guifg=#2b7bff', execute('hi AvimModeSelect'))
+  " the status line is redrawn when the mode changes
+  call assert_true(exists('#avim#ModeChanged'))
 endfunc

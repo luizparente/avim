@@ -34,6 +34,8 @@ Il Diff Explorer elenca ciò che è cambiato.  Il Main Panel esegue il tuo agent
 (Claude, Copilot o qualsiasi comando) nella prima scheda e apre i file, con le
 modifiche mostrate nel testo, nelle altre schede.  Il Built-In Terminal è
 sotto.  I pannelli sono sempre visibili e non si possono chiudere.
+L'angolo in basso a destra mostra la modalità: Standard Mode in verde, Input
+Mode in rosso e Select Mode in blu.
 
 
 SCORCIATOIE
@@ -46,8 +48,8 @@ Inserimento).  Tutti gli altri tasti di Vim restano invariati.
     Space d f t m           vai al Diff Explorer, File Explorer, Terminal,
                             Main Panel
     Space c, Ctrl+Shift+C   apri il Commit Dialog
-    Ctrl+], Shift+Esc       in un pannello terminale: esci dal job, così i
-                            tasti sopra tornano a funzionare
+    Ctrl+], Ctrl+Esc,       in un pannello terminale: esci dal job, così i
+    Shift+Esc               tasti sopra tornano a funzionare
     Esc                     nel Built-In Terminal: smetti di digitare
     X                       chiudi la scheda del file mostrato
     Shift+Frecce            vai alla modifica successiva o precedente in un
@@ -55,7 +57,7 @@ Inserimento).  Tutti gli altri tasti di Vim restano invariati.
     Enter / Space, l / h    in un explorer: apri / chiudi una directory, apri
                             un file
 
-Alcuni terminali inviano Ctrl+Shift+C come Ctrl+C e Shift+Esc come Esc; gli
+Alcuni terminali inviano Ctrl+Shift+C come Ctrl+C e Ctrl/Shift+Esc come Esc; gli
 altri tasti funzionano sempre.  Per usare tasti tuoi vedi "g:avim_commit_key" e
 "g:avim_leave_key" in ":help avim".
 

@@ -6371,9 +6371,11 @@ avim-file-explorer	avim.txt	/*avim-file-explorer*
 avim-harness	avim.txt	/*avim-harness*
 avim-icons	avim.txt	/*avim-icons*
 avim-keys	avim.txt	/*avim-keys*
+avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
+avim-push-error	avim.txt	/*avim-push-error*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*

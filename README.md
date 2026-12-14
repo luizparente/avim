@@ -35,7 +35,9 @@ and works out of the box.
 The **Diff Explorer** lists what changed, the **Main Panel** runs your agent
 (Claude, Copilot or any command) in its first tab and opens files, with their
 changes shown inline, in the other tabs. The **Built-In Terminal** is below.
-The panels are always visible and cannot be closed.
+The panels are always visible and cannot be closed.  The bottom right corner
+shows the mode: **Standard Mode** in green, **Input Mode** in red and
+**Select Mode** in blue.
 
 ## Shortcuts
 
@@ -47,14 +49,14 @@ other Vim keys are unchanged.
 | `Tab` / `Shift+Tab`           | next panel / next Main Panel tab                                 |
 | `Space` `d` `f` `t` `m`       | go to the Diff Explorer, File Explorer, Terminal, Main Panel     |
 | `Space` `c` or `Ctrl+Shift+C` | open the Commit Dialog                                           |
-| `Ctrl+]` or `Shift+Esc`       | in a terminal panel: leave the job, so the keys above work again |
+| `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
 | `X`                           | close the file tab that is shown                                 |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `Enter` / `Space`, `l` / `h`  | in an explorer: open / close a directory, open a file            |
 
-Some terminals send `Ctrl+Shift+C` as `Ctrl+C` and `Shift+Esc` as `Esc`; the
-other keys of the rows above always work. To use keys of your own, see below.
+Some terminals send `Ctrl+Shift+C` as `Ctrl+C`, and `Ctrl+Esc` or `Shift+Esc`
+as `Esc`; the other keys of the rows above always work.  To use keys of your own, see below.
 
 ## Settings
 

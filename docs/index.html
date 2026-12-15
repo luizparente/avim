@@ -217,7 +217,7 @@ html.no-display .headline{font-size:clamp(40px,5vw,84px)}
 .hud span:last-child{opacity:.6;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* the pinned story shows the real app: one screenshot per chapter */
 .stage-shots{position:absolute;z-index:1;top:0;right:calc(var(--gutter) + var(--rail-room));width:calc(56% - var(--gutter) - var(--rail-room));height:100%;display:grid;place-items:center;pointer-events:none}
-.shot{grid-area:1/1;margin:0;width:min(100%,calc(66svh*1.574));border:1px solid var(--line-2);border-radius:12px;overflow:hidden;background:#16181d;box-shadow:var(--shadow-lg);opacity:0;translate:0 14px;transition:opacity .6s var(--ease),translate .8s var(--snap)}
+.shot{grid-area:1/1;margin:0;width:min(100%,calc((66svh - 32px)*1.574));border:1px solid var(--line-2);border-radius:12px;overflow:hidden;background:#16181d;box-shadow:var(--shadow-lg);opacity:0;translate:0 14px;transition:opacity .6s var(--ease),translate .8s var(--snap)}
 .shot img{display:block;width:100%;height:auto}
 .pin[data-fig=picker] .shot[data-shot=picker],.pin[data-fig=agent] .shot[data-shot=agent],.pin[data-fig=review] .shot[data-shot=review]{opacity:1;translate:none}
 .modes{margin:22px 0 0;border:1px solid var(--line);border-radius:10px;background:#16181d;overflow:hidden}
@@ -250,7 +250,7 @@ html:not(.js) .chap:first-child{opacity:1;visibility:visible}
 @media (max-width:959px){
   .hud{left:var(--gutter);right:var(--gutter);top:70px}
   .stage-shots{top:96px;left:var(--gutter);right:var(--gutter);width:auto;height:36svh}
-  .shot{width:min(100%,calc(36svh*1.574))}
+  .shot{width:min(100%,calc((36svh - 32px)*1.574))}
   .chap{align-content:end;padding:0 var(--gutter) 56px}
   .chap-copy{max-width:none}
   .title{font-size:clamp(38px,11.5vw,64px)}
@@ -492,9 +492,9 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
     <div class="pin-dots" aria-hidden="true"></div>
     <div class="hud" aria-hidden="true"><span id="hudL">01 Ask</span><span id="hudR">Words → agent</span></div>
     <div class="stage-shots" aria-hidden="true">
-      <figure class="shot" data-shot="picker"><img src="img/shot-picker.png" width="1256" height="798" alt="" loading="lazy"></figure>
-      <figure class="shot" data-shot="agent"><img src="img/shot-agent.png" width="1256" height="798" alt="" loading="lazy"></figure>
-      <figure class="shot" data-shot="review"><img src="img/shot-review.png" width="1256" height="798" alt="" loading="lazy"></figure>
+      <figure class="shot" data-shot="picker"><div class="harness-bar"><span><i></i><i></i><i></i>aVim</span><span>acme-sync</span></div><img src="img/shot-picker.png" width="1256" height="798" alt="" loading="lazy"></figure>
+      <figure class="shot" data-shot="agent"><div class="harness-bar"><span><i></i><i></i><i></i>aVim</span><span>acme-sync</span></div><img src="img/shot-agent.png" width="1256" height="798" alt="" loading="lazy"></figure>
+      <figure class="shot" data-shot="review"><div class="harness-bar"><span><i></i><i></i><i></i>aVim</span><span>acme-sync</span></div><img src="img/shot-review.png" width="1256" height="798" alt="" loading="lazy"></figure>
     </div>
 
     <div class="chaps" id="chaps">

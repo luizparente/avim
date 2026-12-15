@@ -203,14 +203,14 @@ func Test_avim_panels_cannot_be_closed()
   let panels = s:Panels()
   let bufs = map(copy(panels), {_, id -> winbufnr(id)})
 
-  " These fail with E1590 in every panel.
+  " These fail with EA1 in every panel.
   let cmds = ['quit', 'quit!', 'close', 'close!', 'hide', 'only', 'only!',
         \ 'bdelete', 'bdelete!', 'bwipeout!', 'bunload!', 'wincmd c', 'wincmd q', 'wincmd o', 'wincmd c', '1quit', '2close',
         \ '3hide']
   for name in keys(panels)
     for cmd in cmds
       call win_gotoid(panels[name])
-      call assert_fails(cmd, 'E1590', cmd .. ' in ' .. name)
+      call assert_fails(cmd, 'EA1', cmd .. ' in ' .. name)
       call s:AssertPanelsIntact(panels, bufs, 1)
     endfor
   endfor
@@ -221,7 +221,7 @@ func Test_avim_panels_cannot_be_closed()
     for cmd in ['xit', 'exit', 'wq', 'wq!', 'x!']
       try
         exe cmd
-      catch /E1590\|E382\|E32\|E37/
+      catch /EA1\|E382\|E32\|E37/
       endtry
       call s:AssertPanelsIntact(panels, bufs, 1)
     endfor
@@ -232,14 +232,14 @@ func Test_avim_panels_cannot_be_closed()
   for key in ["\<C-W>c", "\<C-W>q", "\<C-W>o", "\<C-W>\<C-C>", "ZZ", "ZQ"]
     try
       call feedkeys(key, 'xt')
-    catch /E1590\|E382/
+    catch /EA1\|E382/
     endtry
     call s:AssertPanelsIntact(panels, bufs, 1)
   endfor
   for name in keys(bufs)
-    call assert_fails('bdelete ' .. bufs[name], 'E1590')
-    call assert_fails('bwipeout! ' .. bufs[name], 'E1590')
-    call assert_fails('bunload! ' .. bufs[name], 'E1590')
+    call assert_fails('bdelete ' .. bufs[name], 'EA1')
+    call assert_fails('bwipeout! ' .. bufs[name], 'EA1')
+    call assert_fails('bunload! ' .. bufs[name], 'EA1')
   endfor
   call s:AssertPanelsIntact(panels, bufs, 1)
 endfunc
@@ -265,7 +265,7 @@ func Test_avim_panels_cannot_be_closed_in_another_tab()
   " closing the tab page with the panels fails, also when it is not the last
   tabnew
   tabfirst
-  call assert_fails('tabclose', 'E1590')
+  call assert_fails('tabclose', 'EA1')
   call s:AssertPanelsIntact(panels, bufs, 2)
 endfunc
 
@@ -584,8 +584,8 @@ func Test_avim_main_panel_tabs()
   call assert_equal('main', s:Panel())
 
   " the Agent cannot be deleted while it is not shown
-  call assert_fails('bdelete! ' .. agent, 'E1590')
-  call assert_fails('bwipeout! ' .. agent, 'E1590')
+  call assert_fails('bdelete! ' .. agent, 'EA1')
+  call assert_fails('bwipeout! ' .. agent, 'EA1')
   call assert_true(bufexists(agent))
 endfunc
 
@@ -917,8 +917,8 @@ func Test_avim_file_explorer()
   " the buffer cannot be deleted, also not when it is not shown
   let filesbuf = bufnr()
   call feedkeys(' d', 'xt')
-  call assert_fails('bwipe ' .. filesbuf, 'E1590')
-  call assert_fails('bdelete ' .. diffbuf, 'E1590')
+  call assert_fails('bwipe ' .. filesbuf, 'EA1')
+  call assert_fails('bdelete ' .. diffbuf, 'EA1')
   call assert_true(bufexists(filesbuf))
 endfunc
 
@@ -1211,8 +1211,9 @@ func Test_avim_commit_dialog()
   call assert_match('^\[x\] ? new.txt$', lines[4])
   call assert_match('^\[x\] D sub/b.txt \++0 -1$', lines[5])
   call assert_equal('Commit message', lines[7])
-  call assert_equal('[ ] Commit and push', lines[7 + 1 + 5])
   call assert_equal('Commit', trim(lines[-1]))
+  " committing is all it does, there is no push
+  call assert_notmatch('[Pp]ush', join(lines, ' '))
 
   " in the middle of the screen, with the shadow one line and two columns
   " off, below it
@@ -1247,19 +1248,12 @@ func Test_avim_commit_dialog()
   call feedkeys('a', 'xt')
   call assert_equal('Files  (3 of 3 selected)', s:Dlg()[2])
 
-  " Tab: the message, the "Commit and push" check box, the button, and
-  " around again
+  " Tab: the message, the button, and around again
   call feedkeys("\<Tab>", 'xt')
   call assert_match('AvimDlgLabelFocus', join(s:DlgTypes(8), ' '))
   " the line of the cursor in the files is dim now
   call assert_notmatch('AvimDlgSel\>', join(s:DlgTypes(5), ' '))
   call assert_match('AvimDlgSelNC', join(s:DlgTypes(5), ' '))
-  call feedkeys("\<Tab>", 'xt')
-  call assert_match('AvimDlgSel\>', join(s:DlgTypes(14), ' '))
-  call assert_equal('Commit', trim(s:Dlg()[-1]))
-  call feedkeys(' ', 'xt')
-  call assert_equal('[x] Commit and push', s:Dlg()[13])
-  call assert_equal('Commit and push', trim(s:Dlg()[-1]))
   call feedkeys("\<Tab>", 'xt')
   call assert_match('AvimDlgBtnFocus', join(s:DlgTypes(len(s:Dlg())), ' '))
   call feedkeys("\<Tab>", 'xt')
@@ -1267,8 +1261,7 @@ func Test_avim_commit_dialog()
   " and back
   call feedkeys("\<S-Tab>", 'xt')
   call assert_match('AvimDlgBtnFocus', join(s:DlgTypes(len(s:Dlg())), ' '))
-  call feedkeys(' ', 'xt')
-  call assert_equal('[x] Commit and push', s:Dlg()[13])
+  call assert_equal('Commit', trim(s:Dlg()[-1]))
 
   " Escape closes it
   call feedkeys("\<Esc>", 'xt')
@@ -1340,17 +1333,17 @@ func Test_avim_commit_dialog_commit()
   call avim#Setup()
   " keys sent with "x" in Terminal-Job mode end with an <Esc>
   call win_gotoid(s:Panels().diff)
-  " staged before, to be left out of the commit
+  " staged before, then not selected: it must stay as it is
   call system('git add new.txt')
   call avim#commit#Open()
   " empty message
-  call feedkeys("\<Tab>\<Tab>\<Tab>\<CR>", 'xt')
+  call feedkeys("\<Tab>\<Tab>\<CR>", 'xt')
   call assert_true(avim#commit#IsOpen())
   call assert_equal('Write a commit message.', trim(s:Dlg()[-2]))
   call assert_match('AvimDlgErr', join(s:DlgTypes(len(s:Dlg()) - 1), ' '))
   call assert_match('AvimDlgLabelFocus', join(s:DlgTypes(8), ' '))
   " nothing selected: back to the files, "a", and to the button
-  call feedkeys("\<S-Tab>a\<Tab>\<Tab>\<Tab>\<CR>", 'xt')
+  call feedkeys("\<S-Tab>a\<Tab>\<Tab>\<CR>", 'xt')
   call assert_true(avim#commit#IsOpen())
   call assert_equal('Select at least one file.', trim(s:Dlg()[-2]))
   call assert_equal('Files  (0 of 3 selected)', s:Dlg()[2])
@@ -1358,16 +1351,250 @@ func Test_avim_commit_dialog_commit()
   call feedkeys("a", 'xt')
   call feedkeys("j ", 'xt')
   call assert_equal('Files  (2 of 3 selected)', s:Dlg()[2])
-  call feedkeys("\<Tab>Change a\<CR>\<CR>The body.\<Tab>\<Tab>\<CR>", 'xt')
-  call assert_false(avim#commit#IsOpen())
+  call feedkeys("\<Tab>Change a\<CR>\<CR>The body.\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())})
   call assert_equal(['Change a', '', 'The body.'],
         \ systemlist('git log -1 --format=%B')[: 2])
   call assert_equal(['D	sub/b.txt', 'M	a.txt'],
         \ sort(systemlist('git show --name-status --format= HEAD')))
-  " not committed, and not staged anymore
-  call assert_equal(['?? new.txt'], systemlist('git status --short'))
+  " not selected, so not committed and not touched: still staged
+  call assert_equal(['A  new.txt'], systemlist('git status --short'))
   call assert_equal(2, len(systemlist('git log --oneline')))
   call assert_equal([], popup_list())
+endfunc
+
+" What is not selected is not touched: a file that has staged changes keeps
+" them, one that has both staged and unstaged changes keeps both.  What is
+" selected is committed as it is in the working tree.
+func Test_avim_commit_dialog_leaves_the_rest_alone()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call writefile(['1'], 'staged.txt')
+  call writefile(['1'], 'partial.txt')
+  call writefile(['1'], 'chosen.txt')
+  call system('git add -A && git commit -q -m base')
+  call writefile(['2'], 'staged.txt')
+  call system('git add staged.txt')
+  call writefile(['2'], 'partial.txt')
+  call system('git add partial.txt')
+  call writefile(['3'], 'partial.txt')
+  call writefile(['2'], 'chosen.txt')
+  call system('git add chosen.txt')
+  call writefile(['3'], 'chosen.txt')
+  " added to the index and deleted again, and a name that needs quoting
+  call writefile(['x'], 'gone.txt')
+  call system('git add gone.txt')
+  call delete('gone.txt')
+  call writefile(['q'], 'we ird"n.txt')
+  let before = systemlist('git status --short')
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  " everything is selected: unselect all, then select "chosen.txt" and the
+  " odd name only
+  call feedkeys('a', 'xt')
+  let nfiles = len(filter(copy(s:Dlg()), {_, l -> l =~ '^\[ \] '}))
+  call assert_equal(5, nfiles, join(s:Dlg(), "\n"))
+  for i in range(nfiles)
+    let line = s:Dlg()[3 + i]
+    if line =~ ' chosen.txt\>' || line =~ ' we ird"n.txt'
+      call feedkeys(' ', 'xt')
+    endif
+    call feedkeys('j', 'xt')
+  endfor
+  call assert_equal('Files  (2 of 5 selected)', s:Dlg()[2])
+  call feedkeys("\<Tab>Only these\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())})
+  " (git quotes the odd name in its output)
+  call assert_equal(['"we ird\"n.txt"', 'chosen.txt'],
+        \ sort(systemlist('git show --name-only --format= HEAD')))
+  call assert_equal(['3'], systemlist('git show HEAD:chosen.txt'))
+  " the rest is as it was: staged stays staged, partial has both
+  let after = systemlist('git status --short')
+  call assert_equal('M  staged.txt', copy(after)->filter({_, l -> l =~ 'staged'})[0])
+  call assert_equal('MM partial.txt', copy(after)->filter({_, l -> l =~ 'partial'})[0])
+  call assert_equal(['2'], systemlist('git show :staged.txt'))
+  call assert_equal(['2'], systemlist('git show :partial.txt'))
+  call assert_equal(['3'], readfile('partial.txt'))
+endfunc
+
+" Put a hook in the repository.
+func s:MakeHook(name, body)
+  let hook = '.git/hooks/' .. a:name
+  call writefile(['#!/bin/sh'] + a:body, hook)
+  call setfperm(hook, 'rwxr-xr-x')
+endfunc
+
+" Open the dialog with "a.txt" selected only, and press the button.
+func s:CommitWithMessage(text)
+  call avim#commit#Open()
+  call feedkeys("a", 'xt')
+  call feedkeys("j ", 'xt')
+  call feedkeys("\<Tab>" .. a:text .. "\<Tab>\<CR>", 'xt')
+endfunc
+
+" A slow hook does not block the editor: a timer runs, the dialog shows that
+" it is busy, and the commit is made when the hook is done.
+func Test_avim_commit_dialog_slow_hook()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call s:MakeHook('pre-commit', ['sleep 2'])
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  let g:ticks = 0
+  let timer = timer_start(50, {-> execute('let g:ticks += 1')}, {'repeat': -1})
+  call s:CommitWithMessage('Slow')
+  call assert_true(avim#commit#IsOpen())
+  call WaitForAssert({-> assert_match('Committing \.\.\. \d\+s', trim(s:Dlg()[-2]))})
+  " the spinner moves
+  let first = s:Dlg()[-2]
+  call WaitForAssert({-> assert_notequal(first, s:Dlg()[-2])})
+  " other keys are ignored while it runs
+  call feedkeys('abc', 'xt')
+  call assert_match('Committing', trim(s:Dlg()[-2]))
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())}, 8000)
+  call assert_true(g:ticks > 20, 'ticks: ' .. g:ticks)
+  call assert_equal(['Slow'], systemlist('git log -1 --format=%s'))
+  call timer_stop(timer)
+  unlet g:ticks
+endfunc
+
+" A hook that asks a question gets a terminal: its output is shown in the
+" dialog, and the keys that are typed go to it.
+func Test_avim_commit_dialog_hook_asks()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call s:MakeHook('pre-commit', [
+        \ '# git gives a hook no standard input, a hook that asks uses the terminal',
+        \ 'exec < /dev/tty || { echo "NO TERMINAL"; exit 1; }',
+        \ 'printf "Really? [y/N] "',
+        \ 'read answer',
+        \ 'echo "answer: $answer"',
+        \ 'test "$answer" = yes'])
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call s:CommitWithMessage('Asked')
+  call WaitForAssert({-> assert_match('^Really? \[y/N\]', s:Dlg()[2])})
+  call assert_match('Keys go to git', s:Dlg()[-1])
+  call feedkeys("yes\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())})
+  call assert_equal(['Asked'], systemlist('git log -1 --format=%s'))
+endfunc
+
+" A hook that fails: what it wrote is shown until a key is typed, then the
+" dialog is back with the message, and nothing was committed.
+func Test_avim_commit_dialog_hook_fails()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call s:MakeHook('pre-commit', ['echo "line one"', 'echo "BAD STYLE in a.txt"', 'exit 1'])
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call s:CommitWithMessage('Nope')
+  call WaitForAssert({-> assert_equal('The commit failed.', s:Dlg()[0])})
+  call assert_equal('line one', s:Dlg()[2])
+  call assert_equal('BAD STYLE in a.txt', s:Dlg()[3])
+  call assert_equal('Press any key.', s:Dlg()[-1])
+  call feedkeys('x', 'xt')
+  call assert_equal('Files  (1 of 3 selected)', s:Dlg()[2])
+  call assert_equal('BAD STYLE in a.txt', trim(s:Dlg()[-2]))
+  call assert_match('AvimDlgErr', join(s:DlgTypes(len(s:Dlg()) - 1), ' '))
+  " the message is still there, it can be fixed and tried again
+  call assert_equal('Nope', s:Dlg()[8])
+  call assert_equal(1, len(systemlist('git log --oneline')))
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+endfunc
+
+" Esc while a hook runs stops it, like CTRL-C in a terminal, that reaches git
+" and the hook: nothing is committed, and git does not leave its lock file.
+func Test_avim_commit_dialog_cancel()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call s:MakeHook('pre-commit', ['sleep 30'])
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call s:CommitWithMessage('Cancel me')
+  call WaitForAssert({-> assert_match('Committing', trim(s:Dlg()[-2]))})
+  call feedkeys("\<Esc>", 'xt')
+  call WaitForAssert({-> assert_equal('Cancelled, nothing was committed.', trim(s:Dlg()[-2]))}, 8000)
+  call assert_true(avim#commit#IsOpen())
+  call assert_equal(1, len(systemlist('git log --oneline')))
+  call assert_false(filereadable('.git/index.lock'))
+  " the dialog works again, Escape closes it
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#commit#IsOpen())
+  call assert_equal([], popup_list())
+endfunc
+
+" A merge or a cherry-pick is committed as a whole: git does not take some
+" files only.
+func Test_avim_commit_dialog_merge()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call system('git checkout -q -b side && echo side > side.txt && git add side.txt && git commit -q -m side && git checkout -q -')
+  call writefile(['mine'], 'mine.txt')
+  call system('git add mine.txt && git commit -q -m mine && git merge -q --no-ff --no-commit side')
+  call assert_true(filereadable('.git/MERGE_HEAD'))
+  call writefile(['more'], 'more.txt')
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call assert_match('^Files  (\d of \d selected)', s:Dlg()[2])
+  " only some of the files: not possible
+  call feedkeys(' ', 'xt')
+  call feedkeys("\<Tab>Merged\<Tab>\<CR>", 'xt')
+  call assert_true(avim#commit#IsOpen())
+  call assert_match('A merge or cherry-pick is not done', trim(s:Dlg()[-2]))
+  call assert_equal(['mine'], systemlist('git log -1 --format=%s'))
+  " all of them
+  call feedkeys(" \<Tab>\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())})
+  call assert_equal(['Merged'], systemlist('git log -1 --format=%s'))
+  call assert_equal(2, len(systemlist('git log -1 --format=%p')[0]->split()))
+  call assert_false(filereadable('.git/MERGE_HEAD'))
+endfunc
+
+" So many files that the names do not fit on a command line: they go to git in
+" a file.
+func Test_avim_commit_dialog_many_files()
+  CheckUnix
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call mkdir('d', 'p')
+  let names = map(range(1, 300), {_, n -> 'd/' .. repeat('long', 8) .. printf('-%03d.txt', n)})
+  for name in names
+    call writefile(['x'], name)
+  endfor
+  " one that is staged and not selected
+  call writefile(['staged'], 'staged.txt')
+  call system('git add staged.txt')
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call assert_equal('Files  (301 of 301 selected)', s:Dlg()[2])
+  " the last one is "staged.txt": not selected
+  call feedkeys('G ', 'xt')
+  call assert_equal('Files  (300 of 301 selected)', s:Dlg()[2])
+  call feedkeys("\<Tab>Many\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())}, 8000)
+  call assert_equal(['Many'], systemlist('git log -1 --format=%s'))
+  call assert_equal(300, len(systemlist('git show --name-only --format= HEAD')))
+  call assert_equal(['A  staged.txt'], systemlist('git status --short'))
 endfunc
 
 " Escape changes nothing: no files are staged or unstaged, and the message
@@ -1391,7 +1618,6 @@ func Test_avim_commit_dialog_escape()
   " the files are all selected again, the text is back
   call avim#commit#Open()
   call assert_equal('Files  (3 of 3 selected)', s:Dlg()[2])
-  call assert_equal('[ ] Commit and push', s:Dlg()[13])
   call assert_equal('My draft', s:Dlg()[8])
   " the same keys in the other order: Escape in the text, and a second one
   call feedkeys("\<Esc>", 'xt')
@@ -1417,174 +1643,6 @@ func Test_avim_commit_dialog_nothing_to_commit()
   cd /
   call avim#commit#Open()
   call assert_false(avim#commit#IsOpen())
-endfunc
-
-" "Commit and push" pushes to the remote, also when the branch has no
-" upstream yet.  Only to a repository on this computer.
-func Test_avim_commit_dialog_push()
-  call s:SkipSmallScreen()
-  let dir = s:MakeChanges()
-  let remote = tempname()
-  call mkdir(remote, 'p')
-  call system('git -C ' .. shellescape(remote) .. ' init -q --bare')
-  call system('git remote add origin ' .. shellescape(remote))
-  call avim#Setup()
-  " keys sent with "x" in Terminal-Job mode end with an <Esc>
-  call win_gotoid(s:Panels().diff)
-
-  " without the check box nothing is pushed
-  call avim#commit#Open()
-  call feedkeys("\<Tab>One\<Tab>\<Tab>\<CR>", 'xt')
-  call assert_false(avim#commit#IsOpen())
-  call assert_equal(2, len(systemlist('git log --oneline')))
-  sleep 300m
-  call assert_equal([], systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s 2>/dev/null'))
-
-  " with it: the remote gets the commit, the branch an upstream
-  call writefile(['changed'], 'a.txt')
-  call avim#commit#Open()
-  call feedkeys("\<Tab>Two\<Tab> \<Tab>\<CR>", 'xt')
-  call assert_false(avim#commit#IsOpen())
-  call WaitForAssert({-> assert_equal(['Two', 'One', 'init'],
-        \ systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s'))})
-  call assert_match('^origin/', trim(system('git rev-parse --abbrev-ref @{u}')))
-
-  " and the next time with that upstream
-  call writefile(['again'], 'a.txt')
-  call avim#commit#Open()
-  call feedkeys("\<Tab>Three\<Tab> \<Tab>\<CR>", 'xt')
-  call WaitForAssert({-> assert_equal(['Three', 'Two', 'One', 'init'],
-        \ systemlist('git -C ' .. shellescape(remote) .. ' log --format=%s'))})
-  call popup_clear()
-endfunc
-
-" The lines of the push error dialog.
-func s:Err()
-  return map(getbufline(winbufnr(avim#commit#ErrPopup()), 1, '$'), {_, l -> trim(l, " \t", 2)})
-endfunc
-
-" When the push fails a second dialog shows what git said, in a panel that
-" scrolls, with an OK button that Tab goes to.
-func Test_avim_push_error_dialog()
-  call s:SkipSmallScreen()
-  call avim#Setup()
-  call win_gotoid(s:Panels().diff)
-  call avim#commit#ShowPushError(map(range(1, 30), {_, n -> 'line ' .. n}))
-  call assert_true(avim#commit#ErrIsOpen())
-  let lines = s:Err()
-  call assert_equal('Push failed', lines[0])
-  call assert_equal('', lines[1])
-  call assert_match('^Git output  (lines 1-\d\+ of 30)$', lines[2])
-  call assert_equal('line 1', lines[3])
-  " no hint: git did not say that the branch is behind
-  call assert_notmatch('behind', join(lines, ' '))
-  " on top of everything, with a shadow
-  call assert_true(popup_getpos(avim#commit#ErrPopup()).visible)
-  call assert_equal(320, popup_getoptions(avim#commit#ErrPopup()).zindex)
-
-  " the focus is on the output, it scrolls
-  call feedkeys('jj', 'xt')
-  call assert_equal('line 3', s:Err()[3])
-  call feedkeys('k', 'xt')
-  call assert_equal('line 2', s:Err()[3])
-  call feedkeys('G', 'xt')
-  let lines = s:Err()
-  call assert_match('of 30)$', lines[2])
-  call assert_equal('line 30', lines[-3])
-  call feedkeys('gg', 'xt')
-  call assert_equal('line 1', s:Err()[3])
-  call feedkeys("\<PageDown>", 'xt')
-  call assert_notequal('line 1', s:Err()[3])
-  " Enter does not close it there
-  call feedkeys("\<CR>", 'xt')
-  call assert_true(avim#commit#ErrIsOpen())
-
-  " Tab goes to the button, Enter on it closes the dialog
-  call feedkeys("\<Tab>", 'xt')
-  call assert_equal('OK', trim(s:Err()[-1]))
-  let types = map(prop_list(len(s:Err()), {'bufnr': winbufnr(avim#commit#ErrPopup())}), {_, p -> p.type})
-  call assert_equal(['AvimDlgBtnFocus'], types)
-  " keys that scroll do nothing there
-  call feedkeys('G', 'xt')
-  call assert_true(avim#commit#ErrIsOpen())
-  call feedkeys("\<CR>", 'xt')
-  call assert_false(avim#commit#ErrIsOpen())
-
-  " Escape closes it from anywhere
-  call avim#commit#ShowPushError(['one'])
-  call feedkeys("\<Esc>", 'xt')
-  call assert_false(avim#commit#ErrIsOpen())
-  call avim#commit#ShowPushError(['one'])
-  call feedkeys("\<Tab>\<Esc>", 'xt')
-  call assert_false(avim#commit#ErrIsOpen())
-
-  " long lines are wrapped, nothing is cut off
-  call avim#commit#ShowPushError([repeat('abcdefghij', 20)])
-  call assert_equal(repeat('abcdefghij', 20), join(filter(s:Err()[3:], {_, l -> l =~ '^[a-j]\+$'}), ''))
-  call feedkeys("\<Esc>", 'xt')
-  " nothing at all
-  call avim#commit#ShowPushError([])
-  call assert_equal('(git wrote nothing)', s:Err()[3])
-  call feedkeys("\<Esc>", 'xt')
-endfunc
-
-" The push is rejected because the remote has commits that the branch does
-" not have: tell to pull first.
-func Test_avim_push_error_behind()
-  call s:SkipSmallScreen()
-  let dir = s:MakeChanges()
-  let remote = tempname()
-  call mkdir(remote, 'p')
-  call system('git -C ' .. shellescape(remote) .. ' init -q --bare')
-  call system('git remote add origin ' .. shellescape(remote))
-  call system('git push -q -u origin HEAD')
-  call assert_equal(0, v:shell_error)
-  " somebody else pushes
-  let other = tempname()
-  call system('git clone -q ' .. shellescape(remote) .. ' ' .. shellescape(other))
-  call writefile(['theirs'], other .. '/c.txt')
-  call system('git -C ' .. shellescape(other) .. ' add c.txt')
-  call system('git -C ' .. shellescape(other) .. ' -c user.name=o -c user.email=o@example.com commit -q -m theirs')
-  call system('git -C ' .. shellescape(other) .. ' push -q')
-  call assert_equal(0, v:shell_error)
-
-  call avim#Setup()
-  call win_gotoid(s:Panels().diff)
-  call avim#commit#Open()
-  call feedkeys("\<Tab>Mine\<Tab> \<Tab>\<CR>", 'xt')
-  call assert_false(avim#commit#IsOpen())
-  call WaitForAssert({-> assert_true(avim#commit#ErrIsOpen())})
-  let lines = s:Err()
-  call assert_equal('Push failed', lines[0])
-  let text = join(lines, ' ')
-  call assert_match('behind the remote', text)
-  call assert_match('Pull the remote changes first', text)
-  " what git said, too
-  call assert_match('rejected', text)
-  call assert_equal('OK', trim(lines[-1]))
-  " the commit was made
-  call assert_equal('Mine', trim(system('git log -1 --format=%s')))
-  call feedkeys("\<Tab>\<CR>", 'xt')
-  call assert_false(avim#commit#ErrIsOpen())
-endfunc
-
-" Another reason for the failure: git output without a hint.
-func Test_avim_push_error_other()
-  call s:SkipSmallScreen()
-  call s:MakeChanges()
-  call system('git remote add origin ' .. shellescape(tempname() .. '/nowhere'))
-  call avim#Setup()
-  call win_gotoid(s:Panels().diff)
-  call avim#commit#Open()
-  call feedkeys("\<Tab>Mine\<Tab> \<Tab>\<CR>", 'xt')
-  call WaitForAssert({-> assert_true(avim#commit#ErrIsOpen())})
-  let text = join(s:Err(), ' ')
-  call assert_match('Push failed', text)
-  call assert_match('fatal', text)
-  call assert_notmatch('behind', text)
-  call feedkeys("\<Esc>", 'xt')
-  call assert_false(avim#commit#ErrIsOpen())
-  call assert_equal('Mine', trim(system('git log -1 --format=%s')))
 endfunc
 
 " Shift+Escape leaves the job of the Main Panel and the Built-In Terminal, so
@@ -1750,7 +1808,7 @@ func Test_avim_agent_picker_start_claude()
   " a panel again: it cannot be closed, Shift+Escape gets out of the job
   call assert_equal('main', getbufvar(buf, 'avim_panel'))
   call assert_notequal('', maparg('<S-Esc>', 't'))
-  call assert_fails('bwipe ' .. buf, 'E1590')
+  call assert_fails('bwipe ' .. buf, 'EA1')
   call assert_equal(panels, s:Panels())
   " the other panels are not changed
   call assert_equal('terminal', getbufvar(winbufnr(panels.term), '&buftype'))
@@ -1927,4 +1985,124 @@ func Test_avim_mode_label()
   call assert_match('guifg=#2b7bff', execute('hi AvimModeSelect'))
   " the status line is redrawn when the mode changes
   call assert_true(exists('#avim#ModeChanged'))
+endfunc
+
+" The files of the command line are tabs of the Main Panel, the first one is
+" shown with the cursor where "+cmd" put it.  The layout used to replace them.
+func Test_avim_files_on_command_line()
+  CheckRunVimInTerminal
+  CheckUnix
+  CheckNotGui
+  call writefile(['first one', 'second line', 'third'], 'Xargs1.txt', 'D')
+  call writefile(['other file'], 'Xargs2.txt', 'D')
+  call delete('Xargs.out')
+  let buf = RunVimInTerminal('', #{rows: 24, cols: 100, wait_for_ruler: 0,
+        \ cmd: GetVimProg() .. ' -u NORC -N -U NONE -i NONE --cmd "set t_u7="'
+        \ .. ' --cmd "filetype on" --cmd "let g:avim_harness = &shell" +2 Xargs1.txt Xargs2.txt'})
+  let Screen = {-> join(map(range(1, 24), {_, l -> term_getline(buf, l)}), "\n")}
+  call WaitForAssert({-> assert_match('Agent .*Xargs1.txt .*Xargs2.txt', Screen())})
+  call WaitForAssert({-> assert_match('second line', Screen())})
+  call term_sendkeys(buf, ":call writefile([line('.') .. ' ' .. expand('%:t') .. ' ' .. &filetype], 'Xargs.out')\<CR>")
+  call WaitForAssert({-> assert_equal(['2 Xargs1.txt text'],
+        \ filereadable('Xargs.out') ? readfile('Xargs.out') : [])})
+  call term_sendkeys(buf, ":qall!\<CR>")
+  call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))})
+  exe buf .. 'bwipe!'
+  call delete('Xargs.out')
+endfunc
+
+" The File Explorer reads the disk, it is only drawn when it is shown.
+func Test_avim_file_explorer_not_drawn_when_hidden()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call win_gotoid(panels.diff)
+  call feedkeys(' f', 'xt')
+  call assert_match('a.txt', join(s:DiffLines(), "\n"))
+  call feedkeys(' d', 'xt')
+  let files = bufnr('File Explorer')
+  call writefile(['new'], 'Xhidden.txt')
+  call avim#AfterGit()
+  call assert_notmatch('Xhidden.txt', join(getbufline(files, 1, '$'), "\n"))
+  " it is up to date when it is shown again
+  call feedkeys(' f', 'xt')
+  call assert_match('Xhidden.txt', join(getbufline(files, 1, '$'), "\n"))
+  call delete('Xhidden.txt')
+endfunc
+
+" git quotes names with a tab, a line break, a quote or a backslash.
+func Test_avim_parse_git_quoted_names()
+  let status = [
+        \ '## main',
+        \ ' M "tab\there.txt"',
+        \ ' M "quo\"te.txt"',
+        \ ' M "back\\slash.txt"',
+        \ ' M "line\nbreak.txt"',
+        \ ' M plain.txt']
+  let data = avim#ParseGit(status, [])
+  call assert_equal(["tab\there.txt", 'quo"te.txt', 'back\slash.txt',
+        \ "line\nbreak.txt", 'plain.txt'], map(copy(data.tracked), {_, f -> f.path}))
+endfunc
+
+" When the job of the Agent ends the choice of a harness comes back, with what
+" the job said, so that the panel is not a dead terminal for good.
+func Test_avim_agent_ends()
+  let g:avim_harness = 'echo AGENT-SAID-BYE; exit 3'
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call WaitForAssert({-> assert_match('Choose the agent harness',
+        \ join(getbufline(winbufnr(panels.main), 1, '$'), "\n"))})
+  let text = join(getbufline(winbufnr(panels.main), 1, '$'), "\n")
+  call assert_match('The agent ended (exit status 3): AGENT-SAID-BYE', text)
+  call assert_equal('nofile', getbufvar(winbufnr(panels.main), '&buftype'))
+  call assert_equal(['Agent'], avim#TabLabels())
+  " the panels are all still there
+  call assert_equal(panels, s:Panels())
+endfunc
+
+" A shell that ends right after it was started is not started again, that
+" would never stop.
+func Test_avim_builtin_terminal_not_restarted_at_once()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  call term_sendkeys(termbuf, "exit\<CR>")
+  call WaitForAssert({-> assert_equal('finished', term_getstatus(termbuf))})
+  sleep 300m
+  call assert_equal(termbuf, winbufnr(panels.term))
+endfunc
+
+" The shell of the Built-In Terminal is started again when it ends.
+func Test_avim_builtin_terminal_restarts()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  sleep 3200m
+  call term_sendkeys(termbuf, "exit\<CR>")
+  call WaitForAssert({-> assert_notequal(termbuf, winbufnr(panels.term))})
+  let newbuf = winbufnr(panels.term)
+  call assert_match('^running', term_getstatus(newbuf))
+  call assert_false(bufexists(termbuf))
+  call assert_equal(panels, s:Panels())
+  call assert_equal(1, getwinvar(panels.term, '&winfixheight'))
+  call assert_match('ModeLabel', getwinvar(panels.term, '&statusline'))
+endfunc
+
+" Text that is pasted in the message of the commit dialog can come as one key
+" with a line break in it, which must not end up in the message.
+func Test_avim_commit_dialog_message_control_characters()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call feedkeys("\<Tab>", 'xt')
+  let id = avim#commit#Popup()
+  call call(popup_getoptions(id).filter, [id, "ab\r\ncd\x01"])
+  call avim#commit#Render()
+  call assert_equal('abcd', s:Dlg()[8])
+  call feedkeys("\<Esc>", 'xt')
 endfunc

@@ -4806,7 +4806,6 @@ E1587	builtin.txt	/*E1587*
 E1588	eval.txt	/*E1588*
 E1589	remote.txt	/*E1589*
 E159	sign.txt	/*E159*
-E1590	avim.txt	/*E1590*
 E16	cmdline.txt	/*E16*
 E160	sign.txt	/*E160*
 E161	repeat.txt	/*E161*
@@ -5713,6 +5712,7 @@ E996	eval.txt	/*E996*
 E997	popup.txt	/*E997*
 E998	builtin.txt	/*E998*
 E999	repeat.txt	/*E999*
+EA1	avim.txt	/*EA1*
 EX	intro.txt	/*EX*
 EXINIT	starting.txt	/*EXINIT*
 Elvis	intro.txt	/*Elvis*
@@ -6364,18 +6364,19 @@ avim-changes	avim.txt	/*avim-changes*
 avim-close-tab	avim.txt	/*avim-close-tab*
 avim-colors	avim.txt	/*avim-colors*
 avim-commit	avim.txt	/*avim-commit*
+avim-commit-run	avim.txt	/*avim-commit-run*
 avim-cursor-line	avim.txt	/*avim-cursor-line*
 avim-diff-explorer	avim.txt	/*avim-diff-explorer*
 avim-disable	avim.txt	/*avim-disable*
 avim-file-explorer	avim.txt	/*avim-file-explorer*
 avim-harness	avim.txt	/*avim-harness*
 avim-icons	avim.txt	/*avim-icons*
+avim-job-ends	avim.txt	/*avim-job-ends*
 avim-keys	avim.txt	/*avim-keys*
 avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
-avim-push-error	avim.txt	/*avim-push-error*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*

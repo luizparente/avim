@@ -65,7 +65,11 @@ Main Panel		Has tabs, see |avim-tabs|.  The first tab, the Agent,
 			|avim-harness|.  The other tabs are files.
 Built-In Terminal	A |terminal| window below the Main Panel.
 
-The cursor starts in the Main Panel, on the choice of harness.  Once a harness
+The cursor starts in the Main Panel, on the choice of harness.  Files that are
+given on the command line (`avim file1 file2`) are opened as tabs of the Main
+Panel, in that order, the cursor starts in the first one, where a `+cmd` or
+`-c` command left it.  A directory on the command line is not opened, use the
+File Explorer.  Once a harness
 runs the cursor is in Terminal-Job mode, everything you type goes to the job,
 as in any |terminal| window.  To use the keys below, first go to
 Terminal-Normal mode with CTRL-\ CTRL-N or CTRL-W N, see
@@ -128,14 +132,13 @@ Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
 mode, so that the Main Panel and the Built-In Terminal keep updating while the
 cursor is in another panel.
 
-						*avim-no-close* *E1590*
+						*avim-no-close* *EA1*
 A panel cannot be closed.  Every command that would close a panel fails with
-"E1590: Cannot close an aVim panel": `:quit`, `:close`, `:hide`, `:only` when
+"EA1: Cannot close an aVim panel": `:quit`, `:close`, `:hide`, `:only` when
 only panels would be left, CTRL-W c, CTRL-W q, `:tabclose` and `:tabonly` for
 a tab page with panels, and so on.  The same holds for deleting the buffer of
 a panel with `:bdelete`, `:bwipeout` or `:bunload`, this includes the Agent
-when it is not shown.  When a job ends its terminal window stays, it does not
-close.
+when it is not shown.  When a job ends its panel stays, see |avim-job-ends|.
 
 A panel is a window with the window variable "w:avim_panel".  Other windows,
 such as a |help| window, can be closed as usual.  `:only` closes those and
@@ -170,6 +173,15 @@ to the choice.
 
 The program runs in the Agent tab, in place of the choice, until it ends.  The
 choice is not remembered yet, it comes again the next time aVim is started.
+
+							*avim-job-ends*
+A panel is never left with a dead terminal.  When the program in the Agent tab
+ends, the choice of a harness comes back, with the exit status and the last
+line that the program wrote, for example "The agent ended (exit status 127):
+claude: command not found".  The other tabs stay as they are.  When the shell
+of the Built-In Terminal ends, a new shell is started in its place.  A shell
+that ends within three seconds of its start is not started again, that would
+never stop, the terminal is left as it is and a message tells so.
 
 							*g:avim_harness*
 To skip the choice, put the command in this variable in your |vimrc|: >
@@ -413,8 +425,6 @@ which are not used for anything else. >
 	 Fix the thing
 	 |
 
-	 [ ] Commit and push
-
 	                       Commit
 <
 The parts, in the order of <Tab>.  <S-Tab> goes back, and after the last part
@@ -434,49 +444,49 @@ every time.
 	   line, <BS> <Del> <Left> <Right> <Up> <Down> <Home> <End>, CTRL-U
 	   (delete before the cursor), CTRL-K (delete after it) and CTRL-W
 	   (delete a word).  The first line is the subject.
-	3. "Commit and push".  <Space>, <CR> or x select it.  When selected the
-	   changes are pushed to the remote after the commit.  When not, only
-	   the commit is made.
-	4. The button.  It says "Commit", or "Commit and push" when that is
-	   selected.  <CR> or <Space> press it.
+	3. The button.  <CR> or <Space> press it.
 
 <Esc> and CTRL-C close the dialog from every part, nothing is changed: the
 files are not staged or unstaged.  What was typed in the text area is there
 when the dialog is opened again.
 
-What is selected is only used when the button is pressed.  Then the selected
-files are staged (`git add`), the other ones are unstaged (`git reset`, also
-when they were staged before) and the commit is made with the message.  When
-this fails, for example because there is no message, nothing is selected, or a
-hook of git says no, the reason is shown above the button and the dialog stays.
+The dialog only commits, it does not push.  Use the Built-In Terminal for
+that.
 
-With "Commit and push" the push runs in the background, `git push` when the
-branch has an upstream.  When it has none the branch is pushed to "origin" (or
-the first remote) with `git push -u`.  git does not ask for a password in the
-background, a remote that needs one fails and the message says so.  When the
-push works a message is shown for a few seconds.
+Selected means staged and committed: when the button is pressed the selected
+files are staged (`git add -A`, so a new file is added and a deleted file is
+removed) and committed with the message, as they are in the working tree.  A
+file that is not selected is not touched, the dialog never unstages it: if it
+had staged changes they are still staged after the commit, and a file with
+both staged and unstaged changes keeps both.  "Pre-selected" is the same as
+"pre-staged": all the files are selected when the dialog opens, so by default
+everything is committed.  When it fails, for example because there is no
+message, nothing is selected, or a hook of git says no, the reason is shown
+above the button and the dialog stays.
 
-							*avim-push-error*
-When the push fails a second modal dialog is shown on top of everything, with
-a drop shadow.  The commit was made, only the push did not work.  It has:
-- the title "Push failed",
-- when git says the remote has commits that the branch does not have (the
-  push is rejected with "fetch first" or "non-fast-forward"), the advice to
-  pull the remote changes first and push again,
-- a panel with everything git wrote.  It scrolls with j, k, the arrow keys,
-  <PageDown>, <PageUp>, g and G, and the mouse wheel.  The focus is on it at
-  first.  Long lines are wrapped.
-- the "OK" button.  <Tab> (and <S-Tab>) moves the focus between the panel and
-  the button, <CR> or <Space> on the button closes the dialog.  <Esc> closes
-  it from either part.
-There is also this dialog when the repository has no remote to push to.
+							*avim-commit-run*
+The commit does not block aVim.  While git works the dialog shows a spinner
+and the seconds that went by, and the other panels keep updating.  Keys are
+ignored, except <Esc> and CTRL-C that cancel the commit: the first one is
+CTRL-C for the program that runs, the second one kills it without waiting.
+When cancelled nothing is committed, the files that were selected stay staged.
+
+`git commit` runs in a hidden terminal, so the commit is made by git itself:
+its hooks and 'commit.gpgsign' work, and a program that needs to ask
+something has a terminal to do it on (a hook should read from /dev/tty, git
+gives it no standard input; gpg uses the terminal for its passphrase through
+GPG_TTY, which is set).  When git or a hook writes something, the dialog shows
+the screen of that terminal, and the keys you type go to it: answer the
+question and press <CR>.  When the commit fails, what was written stays on the
+screen until a key is typed, then the dialog is back with the last line as the
+status, and the message is still there.
 
 The colors are the groups AvimDlgNormal (the dialog), AvimDlgBorder,
 AvimDlgShadow, AvimDlgTitle, AvimDlgLabel, AvimDlgLabelFocus, AvimDlgInput (the
 text area), AvimDlgCursor, AvimDlgSel (the part that has the focus, the same
 green as the ribbon), AvimDlgSelNC (the line with the cursor in the files,
 when the focus is elsewhere), AvimDlgBtn, AvimDlgBtnFocus, AvimDlgDim and
-AvimDlgErr and AvimDlgErrBorder (the border of the push error).  The colors of the status letters and of the counts are the ones
-of the Diff Explorer, see |avim-colors|.
+AvimDlgErr (an error above the button).  The colors of the status letters
+and of the counts are the ones of the Diff Explorer, see |avim-colors|.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

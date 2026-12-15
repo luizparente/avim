@@ -28,6 +28,11 @@ var win_ids: dict<number> = {}
 var tabs: list<number> = []
 var refresh_timer = -1
 var git_busy = false
+# When the git that is running now was started.  Git is stopped when it takes
+# longer than GIT_TIMEOUT, so that the Diff Explorer cannot freeze for good
+# (a lock, a slow disk, a command that asks something).
+var git_started = reltime()
+const GIT_TIMEOUT = 20000
 # Top directory of the git repository, empty when unknown.
 var git_root = ''
 var git_root_cwd = ''
@@ -71,7 +76,38 @@ export def Start()
       return
     endif
   endif
+  # The files that were given on the command line, "avim file1 file2".  Making
+  # the layout replaces the window that shows them.
+  var args = mapnew(argv(), (_, f) => fnamemodify(f, ':p'))
+  var first = bufname() == '' ? '' : fnamemodify(bufname(), ':p')
+  var pos = getcurpos()
   Setup()
+  OpenArgs(args, first, pos)
+enddef
+
+# Open the files of the command line as tabs of the Main Panel, in the order
+# they were given.  The first one is shown, with the cursor where it was left
+# by "+cmd", "-c" or a search.  Directories are not opened: the File Explorer
+# is for those.
+def OpenArgs(args: list<string>, first: string, pos: list<number>)
+  var shown = 0
+  for f in args
+    if isdirectory(f)
+      continue
+    endif
+    win_execute(win_ids.main, 'silent! hide edit ' .. fnameescape(f))
+    if shown == 0
+      shown = bufnr(f)
+    endif
+  endfor
+  if shown <= 0
+    return
+  endif
+  ShowBuffer(shown)
+  if first != '' && fnamemodify(bufname(shown), ':p') == first
+    win_execute(win_ids.main, 'cursor(' .. pos[1] .. ', ' .. pos[2] .. ')')
+  endif
+  Goto('main')
 enddef
 
 export def Setup()
@@ -83,11 +119,25 @@ export def Setup()
   Refresh()
   RedrawView('files')
   Stop()
-  refresh_timer = timer_start(2000, (_) => {
+  refresh_timer = timer_start(2000, (_) => Tick(), {repeat: -1})
+enddef
+
+# What the timer does.  An error here would be reported again and again, and
+# after three of them in a row Vim stops the timer, and the explorers would no
+# longer be updated.  So each part is on its own and errors are not reported.
+def Tick()
+  try
     Refresh()
+  catch
+  endtry
+  try
     RedrawView('files')
+  catch
+  endtry
+  try
     RedrawTabs()
-  }, {repeat: -1})
+  catch
+  endtry
 enddef
 
 # Stop updating the Diff Explorer.
@@ -140,8 +190,12 @@ def Layout()
   endif
 
   # Built-In Terminal: below the Main Panel only.
-  execute 'belowright terminal ++rows=' .. term_rows
+  # ++noclose: without it Vim tries to close the window when the shell ends,
+  # which a panel does not allow.
+  execute 'belowright terminal ++noclose ++rows=' .. term_rows
   win_ids.term = win_getid()
+  term_started = reltime()
+  WatchJob(bufnr(), 'term')
   setlocal winfixheight
   # <Esc> leaves Terminal-Job mode, where <Space> and <Tab> go to the shell,
   # to get to Standard Mode and the panel keys.  Not in the Main Panel, an
@@ -241,7 +295,12 @@ var starting_agent = false
 def ShowPicker()
   enew
   picker_buf = bufnr()
-  tabs = [picker_buf]
+  if empty(tabs)
+    tabs = [picker_buf]
+  else
+    # the agent ended: only its place in the tabs is taken
+    tabs[0] = picker_buf
+  endif
   picker_sel = 0
   picker_error = ''
   setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
@@ -368,6 +427,7 @@ export def StartAgent(cmd: string)
     tabs[0] = nr
   endif
   b:avim_panel = 'main'
+  WatchJob(nr, 'main')
   # OnBufWinEnter() did nothing, the border must be the slim one again, not
   # the default status line with the name and the ruler.
   setlocal statusline=%=
@@ -381,6 +441,125 @@ export def StartAgent(cmd: string)
     picker_buf = 0
   endif
   if from != win
+    win_gotoid(from)
+  endif
+  RedrawTabs()
+enddef
+
+# When the job of the Agent or of the Built-In Terminal ends the panel would
+# show a dead terminal for good, as a panel cannot be closed.  The Agent goes
+# back to the choice of a harness, with what the job said last, the shell of the
+# Built-In Terminal is started again.  A shell that ends right after it was
+# started is not started again and again, that would never end.
+const TERM_MIN_LIFETIME = 3000
+var term_started = reltime()
+
+def WatchJob(nr: number, panel: string)
+  var job = term_getjob(nr)
+  if job == v:null
+    return
+  endif
+  job_setoptions(job, {exit_cb: (j, status) => {
+    # Not now: the terminal buffer is not finished yet.
+    timer_start(0, (_) => JobEnded(nr, panel, status, 0, false))
+  }})
+  if job_status(job) != 'run'
+    # It ended before the callback was set.
+    timer_start(0, (_) => JobEnded(nr, panel, job_info(job).exitval, 0, false))
+  endif
+enddef
+
+def JobEnded(nr: number, panel: string, status: number, waited: number, settled: bool)
+  try
+    if !bufexists(nr) || winbufnr(get(win_ids, panel, -1)) != nr && get(tabs, 0, -1) != nr
+      return
+    endif
+    # The text of the terminal is in the buffer when it is finished.
+    if term_getstatus(nr) !~ 'finished' && waited < 40
+      timer_start(50, (_) => JobEnded(nr, panel, status, waited + 1, false))
+      return
+    endif
+    # The terminal may not have taken in the last of the output yet, that is
+    # shown to say why the Agent ended.
+    if panel == 'main' && !settled
+      timer_start(150, (_) => JobEnded(nr, panel, status, waited, true))
+      return
+    endif
+    if panel == 'term'
+      RestartTerminal(nr, status)
+    else
+      AgentEnded(nr, status)
+    endif
+  catch
+  endtry
+enddef
+
+# The last line that a terminal shows, to say why a job ended.
+def LastOutputLine(nr: number): string
+  # The screen of the terminal: the buffer has no text yet when the job ended.
+  var rows = get(term_getsize(nr), 0, 0)
+  for r in range(rows, 1, -1)
+    var s = trim(term_getline(nr, r))
+    if s != ''
+      return s
+    endif
+  endfor
+  for l in reverse(getbufline(nr, 1, '$'))
+    var s = trim(l)
+    if s != ''
+      return s
+    endif
+  endfor
+  return ''
+enddef
+
+def RestartTerminal(nr: number, status: number)
+  if winbufnr(win_ids.term) != nr
+    return
+  endif
+  if reltimefloat(reltime(term_started)) * 1000 < TERM_MIN_LIFETIME
+    echohl WarningMsg
+    echomsg 'aVim: the shell of the Built-In Terminal ended right after it started (exit status ' .. status .. ')'
+    echohl None
+    return
+  endif
+  var from = win_getid()
+  win_gotoid(win_ids.term)
+  var new = term_start([&shell], {curwin: true})
+  if new != 0
+    term_started = reltime()
+    setlocal winfixheight
+    setwinvar(win_ids.term, '&statusline', '%=%{%avim#ModeLabel()%}')
+    tnoremap <buffer> <Esc> <C-\><C-N>
+    LeaveJobMapping()
+    WatchJob(new, 'term')
+    execute 'silent! bwipeout! ' .. nr
+  endif
+  if from != win_ids.term
+    win_gotoid(from)
+  endif
+enddef
+
+# The Agent ended: ask for a harness again, in the same place in the tabs.
+def AgentEnded(nr: number, status: number)
+  if get(tabs, 0, -1) != nr
+    return
+  endif
+  var said = LastOutputLine(nr)
+  var from = win_getid()
+  var shown = winbufnr(win_ids.main)
+  win_gotoid(win_ids.main)
+  ShowPicker()
+  picker_error = 'The agent ended' .. (status != 0 ? ' (exit status ' .. status .. ')' : '')
+        .. (said == '' ? '.' : ': ' .. said)
+  RenderPicker()
+  silent! remove(getbufvar(nr, ''), 'avim_panel')
+  execute 'silent! bwipeout! ' .. nr
+  # What was shown in the Main Panel stays.
+  if shown != nr && bufexists(shown)
+    ShowBuffer(shown)
+  endif
+  if from != win_ids.main
     win_gotoid(from)
   endif
   RedrawTabs()
@@ -1012,10 +1191,12 @@ enddef
 
 # Update the Diff Explorer from "git status" and "git diff --numstat".
 export def Refresh()
-  if git_busy
+  # A run that was never answered is given up on, see RunGit().
+  if git_busy && reltimefloat(reltime(git_started)) * 1000 < 2 * GIT_TIMEOUT
     return
   endif
   git_busy = true
+  git_started = reltime()
   if !RunGit(['status', '--porcelain=v1', '--branch', '--untracked-files=all',
         '--no-renames'], OnStatus)
     git_busy = false
@@ -1065,16 +1246,32 @@ def RunGit(args: list<string>, Done: func(list<string>), root: string = ''): boo
   if root != ''
     extend(cmd, ['-C', root])
   endif
+  var timer = 0
   try
-    job_start(cmd + args, {
+    var job = job_start(cmd + args, {
       in_io: 'null',
       err_io: 'null',
       out_cb: (ch, msg) => {
         add(out, msg)
       },
       close_cb: (ch) => {
-        Done(out)
+        if timer != 0
+          timer_stop(timer)
+        endif
+        try
+          Done(out)
+        catch
+          # Nothing waits for git when the callback failed.
+          git_busy = false
+        endtry
       },
+    })
+    # Stopping the job makes the channel close, then close_cb runs.
+    timer = timer_start(GIT_TIMEOUT, (_) => {
+      timer = 0
+      if job_status(job) == 'run'
+        job_stop(job)
+      endif
     })
   catch
     return false
@@ -1082,9 +1279,11 @@ def RunGit(args: list<string>, Done: func(list<string>), root: string = ''): boo
   return true
 enddef
 
+# git quotes a name that has a control character, a quote or a backslash.
 def Unquote(path: string): string
   if path[0] == '"'
-    return substitute(path[1 : -2], '\\\(["\\]\)', '\1', 'g')
+    return substitute(path[1 : -2], '\\\(["\\tn]\)',
+          (m) => get({t: "\t", n: "\n"}, m[1], m[1]), 'g')
   endif
   return path
 enddef
@@ -1411,6 +1610,11 @@ def RedrawView(view: string)
     return
   endif
   if view == 'diff' && empty(last_data)
+    return
+  endif
+  # The File Explorer reads the disk: not when nobody sees it.  It is drawn
+  # when it is shown, see ShowView().
+  if view == 'files' && winbufnr(win_ids.diff) != left_bufs.files
     return
   endif
   var info = getwininfo(win_ids.diff)[0]

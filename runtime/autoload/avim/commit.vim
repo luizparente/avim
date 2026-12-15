@@ -16,13 +16,19 @@ vim9script
 #   Commit message
 #   <text area>
 #
-#   [ ] Commit and push
-#
 #        Commit
 #
 # The dialog is a popup window with a filter, that does all the key handling,
-# also for the text area.  What is selected is only used when "Commit" is
-# pressed, until then nothing is changed in the repository.
+# also for the text area.  All files start selected.  What is selected is
+# staged and committed when "Commit" is pressed, nothing else is touched: a
+# file that is not selected keeps whatever state it has in the index.  Until
+# then nothing is changed in the repository.
+#
+# The commit does not block the editor.  "git add" is a job.  "git commit" runs
+# in a hidden terminal, so that its hooks and the gpg program have a terminal
+# to ask a question on.  The dialog shows a spinner, and the screen of that
+# terminal as soon as there is any output, and sends the keys that are typed
+# to it.
 #
 # See ":help avim-commit".
 
@@ -43,7 +49,7 @@ var shadow = 0
 var files: list<dict<any>> = []
 var branch = ''
 var root = ''
-# What has the focus: 0 files, 1 message, 2 "Commit and push", 3 button.
+# What has the focus: 0 files, 1 message, 2 button.
 var focus = 0
 # The cursor in the files, and the first file that is shown.
 var fcur = 0
@@ -54,8 +60,25 @@ var msg: list<string> = ['']
 var mrow = 0
 var mcol = 0
 var mtop = 0
-var push = false
-# A line below the check box: an error or information.
+# The commit that is being made.  "phase" is "form" (the dialog as it is
+# typed in), "busy" (git is running) or "failed" (the output of git is shown
+# until a key is typed).  "run_id" tells the callbacks of an old run that they
+# are not needed anymore.
+var phase = 'form'
+var run_id = 0
+var run_job: any = null
+var run_buf = 0
+var run_tmp: list<string> = []
+var run_rows = 0
+var run_seen = false
+var run_settled = false
+var run_cancels = 0
+var run_start = reltime()
+var run_timer = 0
+var run_spin = 0
+var run_lines: list<string> = []
+var run_status = 0
+# A line below the message: an error or information.
 var status = ''
 var status_error = false
 # The message of a dialog that was closed without committing.
@@ -72,6 +95,8 @@ export def Open()
   if dialog != 0 && !empty(popup_getpos(dialog))
     return
   endif
+  # A dialog that was closed from outside, with a commit that was running.
+  StopRun()
   dialog = 0
   shadow = 0
   var lines = &lines
@@ -92,8 +117,8 @@ export def Open()
   mrow = len(msg) - 1
   mcol = strchars(msg[mrow])
   mtop = 0
-  push = false
   status = ''
+  phase = 'form'
   was_terminal = mode() == 't'
 
   Measure()
@@ -104,8 +129,8 @@ export def Open()
     pos: 'topleft',
     minwidth: cw,
     maxwidth: cw,
-    minheight: hf + ht + 8,
-    maxheight: hf + ht + 8,
+    minheight: hf + ht + 7,
+    maxheight: hf + ht + 7,
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],
@@ -142,6 +167,7 @@ export def Close(committed: bool = false)
     return
   endif
   draft = committed ? [] : (Message() == '' ? [] : copy(msg))
+  StopRun()
   popup_close(dialog)
   popup_close(shadow)
   dialog = 0
@@ -174,15 +200,10 @@ enddef
 
 # Forget everything, for the tests.
 export def Reset()
+  StopRun()
   popup_clear(true)
   dialog = 0
   shadow = 0
-  err_dialog = 0
-  err_shadow = 0
-  err_was_terminal = false
-  augroup avim_pusherr
-    autocmd!
-  augroup END
   draft = []
   files = []
   augroup avim_commit
@@ -246,8 +267,8 @@ enddef
 def Measure()
   cw = max([min([&columns - 12, 86]), 28])
   # What is not the list or the message: title, empty line, label, empty line,
-  # label, check box, status, button.
-  var room = &lines - 13
+  # label, status, button.
+  var room = &lines - 12
   ht = room >= 11 ? 5 : 3
   hf = min([14, max([len(files), 3]), max([room - ht, 2])])
 enddef
@@ -256,7 +277,7 @@ enddef
 # line off.
 def Place()
   var outer_w = cw + 4
-  var outer_h = hf + ht + 8 + 2
+  var outer_h = hf + ht + 7 + 2
   var line = max([1, (&lines - outer_h) / 2 + 1])
   var col = max([1, (&columns - outer_w) / 2 + 1])
   popup_setoptions(dialog, {line: line, col: col, pos: 'topleft'})
@@ -278,8 +299,8 @@ def Resize()
   popup_setoptions(dialog, {
     minwidth: cw,
     maxwidth: cw,
-    minheight: hf + ht + 8,
-    maxheight: hf + ht + 8,
+    minheight: hf + ht + 7,
+    maxheight: hf + ht + 7,
   })
   Place()
   KeepVisible()
@@ -289,7 +310,6 @@ enddef
 def SetupHighlight()
   highlight default AvimDlgNormal ctermfg=252 ctermbg=235 guifg=#abb2bf guibg=#1e2127
   highlight default AvimDlgBorder ctermfg=10 ctermbg=235 guifg=#33ff33 guibg=#1e2127
-  highlight default AvimDlgErrBorder ctermfg=204 ctermbg=235 guifg=#e06c75 guibg=#1e2127
   highlight default AvimDlgShadow ctermfg=NONE ctermbg=232 guifg=NONE guibg=#050505
   highlight default AvimDlgTitle ctermfg=10 guifg=#33ff33 cterm=bold gui=bold
   highlight default AvimDlgLabel ctermfg=250 guifg=#abb2bf cterm=bold gui=bold
@@ -448,6 +468,10 @@ export def Render()
   if !IsOpen()
     return
   endif
+  if phase != 'form' && run_seen
+    RenderRun()
+    return
+  endif
   var rows: list<dict<any>> = []
   var title = branch =~ 'no branch' || branch == ''
         ? 'Committing to a detached HEAD.'
@@ -466,12 +490,10 @@ export def Render()
   for i in range(ht)
     add(rows, MsgRow(mtop + i < len(msg) ? mtop + i : -1))
   endfor
-  add(rows, Build([[push ? '[x]' : '[ ]', 'AvimDlgBox'],
-        [' Commit and push', '']], focus == 2 ? 'AvimDlgSel' : ''))
-  add(rows, status == '' ? Build([['', '']])
-        : Build([[Clip(status, cw), status_error ? 'AvimDlgErr' : 'AvimDlgDim']]))
-  var button = push ? ' Commit and push ' : ' Commit '
-  add(rows, Centered([[button, focus == 3 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']], ''))
+  var shown = phase == 'busy' ? Progress() : status
+  add(rows, shown == '' ? Build([['', '']])
+        : Build([[Clip(shown, cw), status_error && phase == 'form' ? 'AvimDlgErr' : 'AvimDlgDim']]))
+  add(rows, Centered([[' Commit ', focus == 2 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']], ''))
   popup_settext(dialog, rows)
 enddef
 
@@ -495,26 +517,24 @@ def KeepVisible()
 enddef
 
 def Filter(id: number, key: string): bool
+  if phase != 'form'
+    RunKey(key)
+    return true
+  endif
   if key == "\<Esc>" || key == "\<C-C>"
     Close()
     return true
   endif
   if key == "\<Tab>"
-    focus = (focus + 1) % 4
+    focus = (focus + 1) % 3
   elseif key == "\<S-Tab>"
-    focus = (focus + 3) % 4
+    focus = (focus + 2) % 3
   elseif focus == 0
     FilesKey(key)
   elseif focus == 1
     MsgKey(key)
-  elseif focus == 2
-    if key == ' ' || key == "\<CR>" || key == 'x'
-      push = !push
-    endif
   elseif key == ' ' || key == "\<CR>" || key == "\<NL>"
-    if Commit()
-      return true
-    endif
+    Commit()
   endif
   if dialog != 0
     KeepVisible()
@@ -617,9 +637,12 @@ def MsgKey(key: string)
     msg[mrow] = kept .. after
     mcol = strchars(kept)
   elseif c >= 32 && c != 127 && (c < 128 || c >= 160)
-    # Text.  Keys that start with the byte 0x80 are special keys.
-    msg[mrow] = before .. key .. after
-    mcol += strchars(key)
+    # Text.  Keys that start with the byte 0x80 are special keys.  Pasted text
+    # can come as one key, a line break or another control character in it
+    # would end up in the message.
+    var text = substitute(key, '[[:cntrl:]]', '', 'g')
+    msg[mrow] = before .. text .. after
+    mcol += strchars(text)
   endif
 enddef
 
@@ -645,408 +668,351 @@ def Fail(text: string, to_focus: number = -1)
   endif
 enddef
 
-def FirstError(out: list<string>): string
-  for l in out
-    if l !~ '^\s*$'
-      return substitute(l, '^\(fatal\|error\): ', '', '')
-    endif
-  endfor
-  return 'git failed'
-enddef
-
-# Stage what is selected, unstage the rest and commit.  Return TRUE when the
-# dialog was closed.
-def Commit(): bool
+# Stage what is selected and commit it, without blocking: the work is done by
+# jobs, and the dialog stays open until git is done.  What is not selected is
+# not touched: "git commit -- {paths}" takes the files that are named, as they
+# are in the working tree, and leaves the index of every other file as it was,
+# also when it has staged changes.
+def Commit()
   var chosen = mapnew(filter(copy(files), (_, f) => f.sel), (_, f) => f.path)
-  var others = mapnew(filter(copy(files), (_, f) => !f.sel), (_, f) => f.path)
   var text = Message()
   if empty(chosen)
     Fail('Select at least one file.', 0)
-    return false
+    return
   endif
   if text == ''
     Fail('Write a commit message.', 1)
-    return false
+    return
   endif
-  var res = Git(['add', '-A', '--'] + chosen)
-  if !res.ok
-    Fail(FirstError(res.out))
-    return false
+  # git does not make a commit of some files only, in the middle of a merge or
+  # of a cherry-pick: everything that is staged is committed.
+  var whole = InSequence()
+  if whole && len(chosen) != len(files)
+    Fail('A merge or cherry-pick is not done: select all the files.', 0)
+    return
   endif
-  if !empty(others)
-    # Fails without a message when there are no commits yet, and then nothing
-    # could have been staged by "git add" for them.
-    Git(['reset', '-q', '--'] + others)
+  run_id += 1
+  var id = run_id
+  phase = 'busy'
+  run_seen = false
+  run_settled = false
+  run_cancels = 0
+  run_start = reltime()
+  run_spin = 0
+  run_status = 0
+  run_tmp = [tempname()]
+  writefile(split(text, "\n", true), run_tmp[0])
+  run_timer = timer_start(100, (_) => Tick(), {repeat: -1})
+  # Nothing reads from the terminal here, git does not ask anything for "add".
+  # There is no output to wait for, "exit_cb" is enough.
+  run_job = job_start(GitCommand(['add', '-A'] + PathArgs(chosen)), {
+    in_io: 'null',
+    out_io: 'null',
+    err_io: 'null',
+    exit_cb: (_, st) => {
+      if id == run_id
+        try
+          AfterAdd(chosen, whole, st)
+        catch
+          EndRun(v:exception)
+        endtry
+      endif
+    },
+  })
+  if job_status(run_job) == 'fail'
+    EndRun('Cannot run git.')
   endif
-  var tmp = tempname()
-  writefile(split(text, "\n", true), tmp)
-  res = Git(['commit', '-q', '-F', tmp])
-  delete(tmp)
-  if !res.ok
-    Fail(FirstError(res.out))
-    return false
-  endif
-  var do_push = push
-  var name = branch
-  Close(true)
-  avim#AfterGit()
-  if do_push
-    Push(name)
-  else
-    echomsg 'aVim: committed ' .. len(chosen) .. (len(chosen) == 1 ? ' file' : ' files')
-  endif
-  return true
 enddef
 
-# Push in the background.  A branch that has no upstream yet gets one.
-def Push(name: string)
-  var top = root
-  var upstream = Git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
-  var args: list<string>
-  if upstream.ok
-    args = ['push']
-  else
-    var remotes = Git(['remote']).out
-    if empty(remotes)
-      ShowPushError(['Committed, but not pushed: there is no remote.'])
-      return
+def GitCommand(args: list<string>): list<string>
+  return ['git', '--no-optional-locks', '--literal-pathspecs', '-c',
+        'core.quotepath=false', '-C', root] + args
+enddef
+
+# Whether a merge or a cherry-pick is going on.
+def InSequence(): bool
+  for name in ['MERGE_HEAD', 'CHERRY_PICK_HEAD']
+    var res = Git(['rev-parse', '--git-path', name])
+    if res.ok && !empty(res.out)
+      var path = res.out[0]
+      # Relative to the top directory, as git was run there.
+      if path !~ '^\([/\\]\|\a:\)'
+        path = root .. '/' .. path
+      endif
+      if filereadable(path)
+        return true
+      endif
     endif
-    args = ['push', '-u', index(remotes, 'origin') >= 0 ? 'origin' : remotes[0], 'HEAD']
+  endfor
+  return false
+enddef
+
+# The files for a git command, after the "--".  A list that is long goes in a
+# file, not on the command line, that has a length limit.  That file is
+# deleted by StopRun().
+def PathArgs(paths: list<string>): list<string>
+  if strlen(join(paths, ' ')) < 8000
+    return ['--'] + paths
   endif
-  echomsg 'aVim: committed, pushing...'
-  var out: list<string> = []
-  # The job may end before all its output was read, and the other way around:
-  # wait for both.
-  var state = {code: -1, closed: false}
-  var Finish = () => {
-    if state.code < 0 || !state.closed
+  var file = tempname()
+  var data = 0z
+  for p in paths
+    data += str2blob([p]) + 0z00
+  endfor
+  writefile(data, file)
+  add(run_tmp, file)
+  return ['--pathspec-from-file=' .. file, '--pathspec-file-nul']
+enddef
+
+# "git add" is done: commit what has a change that is staged now.
+def AfterAdd(chosen: list<string>, whole: bool, exit: number)
+  if phase != 'busy'
+    return
+  endif
+  if run_cancels > 0
+    EndRun('Cancelled, nothing was committed.')
+    return
+  endif
+  if exit != 0
+    EndRun('git add failed')
+    return
+  endif
+  var paths = chosen
+  if !whole
+    # A file that was added to the index and then deleted is gone after the
+    # "add", and "git commit" fails on a path that git does not know.  Only
+    # name the files that have a change that is staged now.  "-z" avoids the
+    # quoting of names.
+    var staged = system(GitCommand(['diff', '--cached', '--name-only',
+          '--no-renames', '-z']))
+    if v:shell_error != 0
+      EndRun('git failed')
       return
     endif
-    if state.code == 0
-      Notify(['Pushed ' .. (name == '' ? 'HEAD' : name) .. '.'], false)
-    else
-      ShowPushError(empty(out) ? ['git push failed with exit code ' .. state.code .. '.'] : out)
+    # NUL characters in the output are made into SOH ones.
+    var changed = {}
+    for name in split(staged, "\x01")
+      changed[name] = true
+    endfor
+    paths = filter(copy(chosen), (_, p) => has_key(changed, p))
+    if empty(paths)
+      EndRun('Nothing to commit in the selected files.', 0)
+      return
     endif
-  }
+  endif
+  var args = GitCommand(['commit', '-q', '-F', run_tmp[0]] + (whole ? [] : PathArgs(paths)))
+  if has('unix')
+    # gpg asks for the passphrase on this terminal.
+    args = ['sh', '-c', 'GPG_TTY=$(tty 2>/dev/null); export GPG_TTY; exec "$@"', 'sh'] + args
+  endif
+  run_rows = hf + ht + 7 - 3
+  var id = run_id
+  run_buf = term_start(args, {
+    hidden: true,
+    term_rows: run_rows,
+    term_cols: cw,
+    exit_cb: (_, st) => {
+      if id == run_id
+        run_status = st
+        timer_start(0, (_) => WaitFinished(id, 0))
+      endif
+    },
+  })
+  if run_buf == 0
+    EndRun('Cannot run git.')
+    return
+  endif
+  run_job = term_getjob(run_buf)
+enddef
+
+# The terminal is finished when it is known what it showed.
+def WaitFinished(id: number, tries: number)
   try
-    job_start(['git', '-C', top] + args, {
-      in_io: 'null',
-      out_io: 'pipe',
-      err_io: 'out',
-      env: {GIT_TERMINAL_PROMPT: '0'},
-      out_cb: (ch, line) => {
-        add(out, line)
-      },
-      close_cb: (ch) => {
-        state.closed = true
-        Finish()
-      },
-      exit_cb: (j, code) => {
-        state.code = code
-        Finish()
-      },
-    })
+    Finished(id, tries)
   catch
-    ShowPushError(['Could not run git push:', v:exception])
+    EndRun(v:exception)
   endtry
 enddef
 
-# Push error {{{1
-
-# When "git push" fails a second modal dialog, on top of everything, shows what
-# git said in a panel that scrolls, with an OK button:
-#
-#   Push failed
-#
-#   The remote has changes that your branch does not have ...   (when behind)
-#
-#   Git output  (lines 1-8 of 20)
-#   ! [rejected]  main -> main (fetch first)
-#   error: failed to push some refs to ...
-#
-#                  OK
-#
-# The commit was made, only the push failed.
-
-const BEHIND_HINT = 'Your branch is behind the remote: the remote has changes that you do not have yet.  Your commit was made but not pushed.  Pull the remote changes first (git pull), then push again.'
-
-# The popup windows, zero when closed.
-var err_dialog = 0
-var err_shadow = 0
-# What git wrote, as lines that fit in the panel.
-var err_text: list<string> = []
-var err_hint: list<string> = []
-# What has the focus: 0 the output, 1 the button.
-var err_focus = 0
-# The first line of the output that is shown, and the rows and width of it.
-var err_top = 0
-var err_rows = 0
-var err_w = 0
-var err_was_terminal = false
-
-# Whether the output of "git push" says that the remote has commits that the
-# branch does not have.  The words of the status lines are not translated.
-def PushIsBehind(out: list<string>): bool
-  var text = join(out, "\n")
-  return (text =~# 'rejected' && text =~# '\(fetch first\|non-fast-forward\)')
-        || text =~# 'tip of your current branch is behind'
-        || text =~# 'remote contains work that you do'
-enddef
-
-# Split "text" in lines of at most "w" cells.
-def WrapChars(text: string, w: number): list<string>
-  var res: list<string> = []
-  var cur = ''
-  for ch in split(text, '\zs')
-    if strdisplaywidth(cur .. ch) > w
-      add(res, cur)
-      cur = ch
-    else
-      cur ..= ch
-    endif
-  endfor
-  add(res, cur)
-  return res
-enddef
-
-# Split "text" in lines of at most "w" cells, at spaces.
-def WrapWords(text: string, w: number): list<string>
-  var res: list<string> = []
-  var cur = ''
-  for word in split(text, ' ')
-    if cur != '' && strdisplaywidth(cur .. ' ' .. word) > w
-      add(res, cur)
-      cur = word
-    else
-      cur = cur == '' ? word : cur .. ' ' .. word
-    endif
-  endfor
-  add(res, cur)
-  return res
-enddef
-
-# Show the push error, "out" is what git wrote.
-export def ShowPushError(out: list<string>)
-  echomsg 'aVim: the push failed'
-  if err_dialog != 0 && !empty(popup_getpos(err_dialog))
-    ErrClose()
-  endif
-  SetupHighlight()
-  err_was_terminal = mode() == 't'
-  err_focus = 0
-  err_top = 0
-  var lines = copy(out)
-  if len(lines) > 1000
-    lines = lines[-1000 : ]
-  endif
-  err_hint = PushIsBehind(out) ? [BEHIND_HINT] : []
-  err_text = []
-  for l in lines
-    # No control characters: git uses a CR for its progress.
-    var clean = substitute(substitute(l, '\t', '    ', 'g'), '[[:cntrl:]]', '', 'g')
-    extend(err_text, WrapChars(clean, 80))
-  endfor
-  if empty(err_text)
-    err_text = ['(git wrote nothing)']
-  endif
-  ErrMeasure()
-  err_dialog = popup_create([''], {
-    zindex: 320,
-    line: 1,
-    col: 1,
-    pos: 'topleft',
-    minwidth: err_w,
-    maxwidth: err_w,
-    wrap: false,
-    padding: [0, 1, 0, 1],
-    border: [1, 1, 1, 1],
-    borderchars: &encoding == 'utf-8'
-          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
-          : ['-', '|', '-', '|', '+', '+', '+', '+'],
-    borderhighlight: ['AvimDlgErrBorder'],
-    highlight: 'AvimDlgNormal',
-    modal: true,
-    mapping: false,
-    drag: false,
-    filter: ErrFilter,
-  })
-  err_shadow = popup_create([''], {
-    zindex: 319,
-    pos: 'topleft',
-    line: 1,
-    col: 1,
-    highlight: 'AvimDlgShadow',
-    wrap: false,
-  })
-  ErrPlace()
-  ErrRender()
-  augroup avim_pusherr
-    autocmd!
-    autocmd VimResized * ErrResize()
-  augroup END
-enddef
-
-# The size: the output is cut to fit what the screen has room for.
-def ErrMeasure()
-  err_w = max([min([&columns - 12, 86]), 28])
-  if len(err_hint) > 0
-    err_hint = WrapWords(BEHIND_HINT, err_w)
-  endif
-  # Title, empty line, label, empty line and button, and the hint with an
-  # empty line, the border and a margin.
-  var fixed = 5 + (empty(err_hint) ? 0 : len(err_hint) + 1) + 2 + 2
-  # Wrap what git wrote at the width that is available.
-  var wide: list<string> = []
-  for l in err_text
-    extend(wide, WrapChars(l, err_w))
-  endfor
-  err_text = wide
-  err_rows = max([2, min([12, max([len(err_text), 3]), &lines - fixed])])
-  err_top = max([0, min([err_top, len(err_text) - err_rows])])
-enddef
-
-def ErrHeight(): number
-  return 5 + (empty(err_hint) ? 0 : len(err_hint) + 1) + err_rows
-enddef
-
-def ErrPlace()
-  var outer_w = err_w + 4
-  var outer_h = ErrHeight() + 2
-  var line = max([1, (&lines - outer_h) / 2 + 1])
-  var col = max([1, (&columns - outer_w) / 2 + 1])
-  popup_setoptions(err_dialog, {
-    line: line,
-    col: col,
-    pos: 'topleft',
-    minheight: ErrHeight(),
-    maxheight: ErrHeight(),
-    minwidth: err_w,
-    maxwidth: err_w,
-  })
-  popup_setoptions(err_shadow, {
-    line: line + 1,
-    col: col + 2,
-    minwidth: outer_w,
-    maxwidth: outer_w,
-    minheight: outer_h,
-    maxheight: outer_h,
-  })
-enddef
-
-def ErrResize()
-  if !ErrIsOpen()
+def Finished(id: number, tries: number)
+  if id != run_id || phase != 'busy'
     return
   endif
-  ErrMeasure()
-  ErrPlace()
-  ErrRender()
-enddef
-
-export def ErrRender()
-  if !ErrIsOpen()
+  if term_getstatus(run_buf) !~ 'finished' && tries < 40
+    timer_start(50, (_) => WaitFinished(id, tries + 1))
     return
   endif
-  var rows: list<dict<any>> = []
-  add(rows, Build([['Push failed', 'AvimDlgErr']]))
-  add(rows, Build([['', '']]))
-  if !empty(err_hint)
-    for l in err_hint
-      add(rows, Build([[l, 'AvimDlgTitle']]))
-    endfor
-    add(rows, Build([['', '']]))
+  if run_status == 0
+    var n = len(filter(copy(files), (_, f) => f.sel))
+    Close(true)
+    avim#AfterGit()
+    echomsg 'aVim: committed ' .. n .. (n == 1 ? ' file' : ' files')
+    return
   endif
-  var n = len(err_text)
-  add(rows, Label('Git output', err_focus == 0,
-        n > err_rows ? '  (lines ' .. (err_top + 1) .. '-' .. (err_top + err_rows)
-        .. ' of ' .. n .. ')' : ''))
-  for i in range(err_rows)
-    var idx = err_top + i
-    add(rows, Build([[PadTo(idx < n ? err_text[idx] : '', err_w), '']], 'AvimDlgInput'))
-  endfor
-  add(rows, Build([['', '']]))
-  var w = Width([[' OK ', '']])
-  add(rows, Build([[repeat(' ', max([0, (err_w - w) / 2])), ''],
-        [' OK ', err_focus == 1 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']]))
-  popup_settext(err_dialog, rows)
-enddef
-
-def ErrFilter(id: number, key: string): bool
-  if key == "\<Esc>" || key == "\<C-C>"
-    ErrClose()
-    return true
+  # The job is done, but the terminal may not have taken in the last of its
+  # output yet: give it a moment before the screen is read.
+  if !run_settled
+    run_settled = true
+    timer_start(150, (_) => WaitFinished(id, tries))
+    return
   endif
-  if key == "\<Tab>" || key == "\<S-Tab>"
-    err_focus = 1 - err_focus
-  elseif err_focus == 1
-    if key == ' ' || key == "\<CR>" || key == "\<NL>"
-      ErrClose()
-      return true
+  run_lines = ScreenLines()
+  var msg_line = 'git commit failed (exit status ' .. run_status .. ')'
+  for l in reverse(copy(run_lines))
+    if l !~ '^\s*$'
+      msg_line = l
+      break
     endif
+  endfor
+  if run_cancels > 0
+    EndRun('Cancelled, nothing was committed.')
+  elseif run_seen || len(filter(copy(run_lines), (_, l) => l !~ '^\s*$')) > 0
+    # What git and its hooks wrote stays on the screen until a key is typed.
+    run_seen = true
+    phase = 'failed'
+    status = msg_line
+    StopTimer()
+    Render()
   else
-    var last = max([0, len(err_text) - err_rows])
-    if key == 'j' || key == "\<Down>" || key == "\<C-N>"
-      err_top += 1
-    elseif key == 'k' || key == "\<Up>" || key == "\<C-P>"
-      err_top -= 1
-    elseif key == "\<ScrollWheelDown>"
-      err_top += 3
-    elseif key == "\<ScrollWheelUp>"
-      err_top -= 3
-    elseif key == "\<PageDown>" || key == "\<C-F>" || key == ' '
-      err_top += err_rows
-    elseif key == "\<PageUp>" || key == "\<C-B>"
-      err_top -= err_rows
-    elseif key == 'g' || key == "\<Home>"
-      err_top = 0
-    elseif key == 'G' || key == "\<End>"
-      err_top = last
-    endif
-    err_top = max([0, min([err_top, last])])
+    EndRun(msg_line)
   endif
-  ErrRender()
-  return true
 enddef
 
-export def ErrClose()
-  if err_dialog == 0
+# The lines of the screen of the terminal, without trailing white space.
+def ScreenLines(): list<string>
+  if run_buf == 0 || !bufexists(run_buf)
+    return []
+  endif
+  return mapnew(range(1, run_rows), (_, n) => substitute(term_getline(run_buf, n), '\s\+$', '', ''))
+enddef
+
+# Stop what is running and go back to the form, with {text} as the status.
+def EndRun(text: string, to_focus: number = -1)
+  StopRun()
+  phase = 'form'
+  run_seen = false
+  Fail(text, to_focus)
+  Render()
+enddef
+
+def StopTimer()
+  if run_timer != 0
+    timer_stop(run_timer)
+    run_timer = 0
+  endif
+enddef
+
+# Stop the jobs, the timer and forget the terminal.
+def StopRun()
+  run_id += 1
+  StopTimer()
+  if run_job != null
+    if job_status(run_job) == 'run'
+      # Not "kill": git removes its lock file when it is told to stop.
+      job_stop(run_job)
+    endif
+    run_job = null
+  endif
+  if run_buf != 0
+    if bufexists(run_buf)
+      execute 'silent! bwipeout!' run_buf
+    endif
+    run_buf = 0
+  endif
+  for f in run_tmp
+    delete(f)
+  endfor
+  run_tmp = []
+  phase = 'form'
+  run_seen = false
+enddef
+
+def Tick()
+  # Errors here would be reported every 100 ms, and Vim stops a timer that
+  # fails three times, with the dialog still saying that it is busy.
+  try
+    Update()
+  catch
+  endtry
+enddef
+
+def Update()
+  if phase != 'busy' || !IsOpen()
     return
   endif
-  popup_close(err_dialog)
-  popup_close(err_shadow)
-  err_dialog = 0
-  err_shadow = 0
-  augroup avim_pusherr
-    autocmd!
-  augroup END
-  if err_was_terminal && mode() != 't' && &buftype == 'terminal'
-    # The cursor was typing in a job, as it was before the dialog came.
-    feedkeys('i', 'n')
+  run_spin += 1
+  if !run_seen && run_buf != 0 && bufexists(run_buf)
+    for l in ScreenLines()
+      if l !~ '^\s*$'
+        # Something was written, perhaps a question.
+        run_seen = true
+        break
+      endif
+    endfor
   endif
-  err_was_terminal = false
+  Render()
 enddef
 
-# Whether the push error is shown.
-export def ErrIsOpen(): bool
-  return err_dialog != 0 && !empty(popup_getpos(err_dialog))
+# The status line while git runs.
+def Progress(): string
+  var frames = &encoding == 'utf-8'
+        ? ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] : ['|', '/', '-', '\']
+  var secs = float2nr(reltimefloat(reltime(run_start)))
+  return frames[run_spin % len(frames)] .. ' ' .. (run_cancels > 0 ? 'Cancelling' : 'Committing')
+        .. ' ... ' .. secs .. 's  (Esc cancels)'
 enddef
 
-# The window ID of the push error, zero when it is closed.
-export def ErrPopup(): number
-  return err_dialog
+# The dialog shows the screen of the terminal.
+def RenderRun()
+  var rows: list<dict<any>> = []
+  var title = phase == 'failed' ? 'The commit failed.' : Progress()
+  add(rows, Build([[Clip(title, cw), phase == 'failed' ? 'AvimDlgErr' : 'AvimDlgTitle']]))
+  add(rows, Build([['', '']]))
+  var lines = run_lines
+  if phase == 'busy'
+    lines = ScreenLines()
+  endif
+  for i in range(run_rows)
+    add(rows, Build([[i < len(lines) ? Clip(lines[i], cw) : '', '']]))
+  endfor
+  add(rows, Build([[phase == 'failed' ? 'Press any key.'
+        : 'Keys go to git.  Ctrl-C or Esc cancels.', 'AvimDlgDim']]))
+  popup_settext(dialog, rows)
 enddef
 
-def Notify(lines: list<string>, error: bool)
-  echomsg 'aVim: ' .. lines[0]
-  popup_notification(lines, {
-    time: error ? 10000 : 3000,
-    highlight: error ? 'AvimDlgErr' : 'AvimDlgTitle',
-    border: [1, 1, 1, 1],
-    borderchars: &encoding == 'utf-8'
-          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
-          : ['-', '|', '-', '|', '+', '+', '+', '+'],
-    borderhighlight: ['AvimDlgBorder'],
-    padding: [0, 1, 0, 1],
-  })
+# A key while git runs, or while its output is shown.
+def RunKey(key: string)
+  # Vim sends keys that are not typed, such as <CursorHold>, as "\x80\xfd" and
+  # a number.  They are not for git, and they do not close the output.
+  if key =~ "^\x80\xfd"
+    return
+  endif
+  if phase == 'failed'
+    var text = status
+    StopRun()
+    phase = 'form'
+    run_seen = false
+    focus = 1
+    Fail(text, 1)
+    Render()
+    return
+  endif
+  if key == "\<Esc>" || key == "\<C-C>"
+    # Like in a terminal, the first one is CTRL-C for the program that runs,
+    # then it is told to stop, and as a last resort it is killed.  Git does
+    # not remove its lock file when it is killed.
+    run_cancels += 1
+    if run_buf != 0 && run_cancels == 1
+      term_sendkeys(run_buf, "\<C-C>")
+    elseif run_job != null
+      job_stop(run_job, run_cancels >= 3 ? 'kill' : 'term')
+    endif
+    Render()
+    return
+  endif
+  if run_seen && run_buf != 0 && bufexists(run_buf)
+    term_sendkeys(run_buf, key)
+  endif
 enddef
 
 # vim: sw=2 sts=2 et

@@ -9,5 +9,7 @@ let g:loaded_avim = 1
 
 augroup avim_start
   autocmd!
-  autocmd VimEnter * ++once call avim#Start()
+  " ++nested: opening files from here must trigger the autocommands that a file
+  " needs, such as the ones for 'filetype' and for the tabs.
+  autocmd VimEnter * ++once ++nested call avim#Start()
 augroup END

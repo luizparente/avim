@@ -8,7 +8,11 @@
 <link rel="icon" type="image/png" href="img/logo-256.png">
 <meta name="theme-color" content="#16181d">
 <meta property="og:title" content="aVim · Agentic Vim">
-<meta property="og:image" content="img/logo.png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://avim.io/">
+<meta property="og:image" content="https://avim.io/img/logo-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://avim.io/">
 <meta property="og:description" content="Agents write, you review the diffs. A fork of Vim, built in and working out of the box.">
 <script>
 /* Runs before first paint: marks JS as available and applies a saved theme pick. Dark is the default. */
@@ -291,19 +295,6 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 .readout .tick{width:20px;height:20px;border-radius:50%;background:var(--line-2);color:transparent;display:grid;place-items:center;font:800 11px/1 var(--ui);transition:background-color .3s,color .3s}
 .readout .row.is-done .tick{background:var(--green);color:var(--on-green)}
 
-/* 04 relay */
-.relay{position:absolute;z-index:3;right:calc(var(--gutter) + var(--rail-room));bottom:9%;width:min(48%,640px);display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.relay-link{grid-column:1/-1;justify-self:center;position:relative;display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);font:500 11px/1 var(--mono);color:var(--ink-2);opacity:0;translate:0 8px;transition:opacity .5s var(--snap),translate .6s var(--snap)}
-.relay-link::before{content:"";position:absolute;left:50%;bottom:100%;width:1px;height:clamp(40px,19vh,170px);background:linear-gradient(transparent,var(--accent))}
-.relay-link.is-in{opacity:1;translate:none}
-.relay-card{position:relative;aspect-ratio:4/3;border:1px dashed var(--line-2);border-radius:12px;background:var(--panel);overflow:hidden;opacity:.35;transition:opacity .5s var(--snap),border-color .5s}
-.relay-card.is-in{opacity:1;border-color:var(--accent)}
-.relay-card p{position:absolute;top:10px;left:12px;z-index:1;margin:0;font:500 9.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2)}
-.relay-card p em{font-style:normal;color:var(--dim);letter-spacing:.04em;text-transform:none;margin-left:6px}
-.relay-card canvas{position:absolute;inset:0;width:100%;height:100%}
-.relay-chip{display:none}
-.relay-chip::before{display:none}
-.chap-copy .relay-chip{margin-top:18px}
 
 /* narrow screens: the figure goes on top, the words underneath */
 @media (max-width:959px){
@@ -324,8 +315,6 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
   .readout .row[data-r="1"]{display:none}
   .readout .row{grid-template-columns:44px minmax(0,1fr) 18px;padding:7px 0;font-size:10.5px;gap:7px}
   .readout .tick{width:16px;height:16px;font-size:9px}
-  .relay{display:none}
-  .chap-copy .relay-chip{display:inline-flex}
   .prompt{margin-top:24px;padding:11px 11px 11px 14px;border-radius:14px}
   .code{font-size:11.5px;min-height:0;margin-top:14px}
   .ctrl{margin-top:12px}
@@ -344,8 +333,8 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 .trunk{width:max-content;max-width:100%;margin:0 auto;padding:14px 24px;border:1px solid var(--line-2);border-radius:12px;background:var(--panel);box-shadow:var(--shadow);text-align:center;font:500 12px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2);position:relative}
 .trunk b{color:var(--accent);font-weight:600}
 .trunk::after{content:"";position:absolute;left:50%;top:100%;width:1px;height:28px;background:var(--line-2);transform-origin:0 0;transform:scaleY(0);transition:transform .5s var(--ease) .4s}
-.branches{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--g);margin-top:56px}
-.branches::before{content:"";position:absolute;top:-28px;left:calc((100% - 3*var(--g))/8);right:calc((100% - 3*var(--g))/8);height:1px;background:var(--line-2);transform-origin:50% 50%;transform:scaleX(0);transition:transform .8s var(--ease) .7s}
+.branches{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--g);margin-top:56px}
+.branches::before{content:"";position:absolute;top:-28px;left:calc((100% - 2*var(--g))/6);right:calc((100% - 2*var(--g))/6);height:1px;background:var(--line-2);transform-origin:50% 50%;transform:scaleX(0);transition:transform .8s var(--ease) .7s}
 .leaf{position:relative;padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);box-shadow:var(--shadow)}
 .leaf::before{content:"";position:absolute;left:50%;bottom:100%;width:1px;height:28px;background:var(--line-2);transform-origin:0 100%;transform:scaleY(0);transition:transform .5s var(--ease) calc(1.2s + var(--k,0)*90ms)}
 .leaf-k{margin:0;font:500 11px/1.4 var(--mono);letter-spacing:.06em;color:var(--dim);overflow-wrap:anywhere}
@@ -439,18 +428,6 @@ code{font-family:var(--mono);font-size:.92em;color:var(--ink)}
 .m-std{color:var(--mode-std)!important}.m-in{color:var(--mode-in)!important}.m-sel{color:var(--mode-sel)!important}
 .readout dd.m-std,.readout dd.m-in,.readout dd.m-sel{font-weight:700}
 
-/* the two cards of chapter 04 are small mock-ups of the real dialogs */
-.relay-card .mock{position:absolute;inset:34px 12px 12px;display:flex;flex-direction:column;gap:5px;font:400 clamp(9.5px,.74vw,11px)/1.35 var(--mono);color:var(--ink-2);overflow:hidden}
-.relay-card .mock span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mock .dim{color:var(--dim)}
-.mock b{font-weight:500;color:var(--dim)}.mock b.on{color:var(--accent)}
-.mock .err{color:var(--ink)}
-.mock .hint{white-space:normal!important;color:var(--accent);margin-top:4px}
-.mock .mock-btn{margin-top:auto;align-self:flex-start;border:1px solid var(--accent);border-radius:4px;padding:4px 9px;color:var(--on-accent);background:var(--accent-fill);font-weight:600}
-.mock--err{border-top:0}
-#rc2.is-in{border-color:var(--mode-in)}
-#rc2 .mock .err{color:var(--mode-in)}
-
 /* keys + settings tables */
 .mod{position:relative;padding:clamp(80px,10vw,150px) var(--gutter);border-top:1px solid var(--line)}
 .mod-head{max-width:46rem;margin-bottom:clamp(36px,5vw,72px)}
@@ -499,10 +476,9 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
       <li><a href="#story" data-go="1"><i>01</i>Ask</a></li>
       <li><a href="#story" data-go="2"><i>02</i>Work</a></li>
       <li><a href="#story" data-go="3"><i>03</i>Review</a></li>
-      <li><a href="#story" data-go="4"><i>04</i>Commit</a></li>
-      <li><a href="#anatomy"><i>05</i>Panels</a></li>
-      <li><a href="#keys"><i>06</i>Keys</a></li>
-      <li><a href="#faq"><i>07</i>FAQ</a></li>
+      <li><a href="#anatomy"><i>04</i>Panels</a></li>
+      <li><a href="#keys"><i>05</i>Keys</a></li>
+      <li><a href="#faq"><i>06</i>FAQ</a></li>
     </ol>
     <ul class="bar-links"><li><a href="https://github.com/luizparente/avim">GitHub</a></li></ul>
   </div>
@@ -576,7 +552,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
     </div>
   </div>
   <div class="hero-foot">
-    <ol aria-hidden="true"><li>01 Ask</li><li>02 Work</li><li>03 Review</li><li>04 Commit</li><li>05 Panels</li></ol>
+    <ol aria-hidden="true"><li>01 Ask</li><li>02 Work</li><li>03 Review</li><li>04 Panels</li></ol>
     <span class="cue">Scroll</span>
   </div>
 </header>
@@ -621,7 +597,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
           <p class="kicker">02 · Work</p>
           <h2 class="title">One window, no setup.</h2>
           <p class="sub">The Diff Explorer on the left, your agent and your files in the Main Panel, a terminal below. All three are always visible. Drag the slider: the stack of changed files grows.</p>
-          <pre class="code" id="code" aria-label="Example session"><span><b class="k">$</b> avim</span><span>Agent <b class="k">›</b> <i class="s" style="font-style:normal">add a --dry-run flag to sync</i></span><span>Diff Explorer (<b id="codeTeeth" class="n" style="font-weight:inherit">3</b>)</span><span class="c"># Enter opens a file, its changes inline</span><span class="c"># Shift+↓ jumps to the next change</span><span class="c"># Space c commits</span></pre>
+          <pre class="code" id="code" aria-label="Example session"><span><b class="k">$</b> avim</span><span>Agent <b class="k">›</b> <i class="s" style="font-style:normal">add a --dry-run flag to sync</i></span><span>Diff Explorer (<b id="codeTeeth" class="n" style="font-weight:inherit">3</b>)</span><span class="c"># Enter opens a file, its changes inline</span><span class="c"># Shift+↓ jumps to the next change</span></pre>
           <label class="ctrl" for="teeth"><span>files</span><input id="teeth" type="range" min="2" max="6" value="3"><output id="teethOut" for="teeth">3</output></label>
         </div>
       </article>
@@ -643,63 +619,29 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
           </dl>
         </aside>
       </article>
-
-      <!-- 04 · commit -->
-      <article class="chap" data-kind="share" data-fig="small" data-grid="dots" data-label="04 Commit" data-cap="Commit → remote" data-land=".85">
-        <div class="chap-copy">
-          <p class="kicker">04 · Commit</p>
-          <h2 class="title">Commit and push.</h2>
-          <p class="sub">Press <code>Space c</code>. Pick the files, write the message, tick Commit and push. The dialog opens on top of everything.</p>
-          <h3>When the push fails, you see why.</h3>
-          <p>The git output opens in a scrollable panel. If your branch is behind the remote, aVim tells you to pull first.</p>
-          <span class="relay-chip relay-link is-in">Space c · Ctrl+Shift+C</span>
-        </div>
-        <div class="relay" aria-hidden="true">
-          <span class="relay-link" id="rLink">Space c · Ctrl+Shift+C</span>
-          <div class="relay-card" id="rc1"><p>Commit Dialog<em>Space c</em></p>
-            <div class="mock">
-              <span class="dim">Files (2 of 3 selected)</span>
-              <span><b class="on">[x]</b> src/sync.c</span>
-              <span><b class="on">[x]</b> src/sync.h</span>
-              <span><b>[ ]</b> test/test_sync.c</span>
-              <span class="dim">Message</span>
-              <span>add --dry-run to sync</span>
-              <span><b class="on">[x]</b> Commit and push</span>
-              <span class="mock-btn">Commit and push</span>
-            </div></div>
-          <div class="relay-card" id="rc2"><p>Push failed<em>behind the remote</em></p>
-            <div class="mock mock--err">
-              <span class="err">! [rejected] master -&gt; master (fetch first)</span>
-              <span class="dim">error: failed to push some refs</span>
-              <span class="hint">Your branch is behind the remote. Pull the remote changes first, then push again.</span>
-              <span class="mock-btn">OK</span>
-            </div></div>
-        </div>
-      </article>
     </div>
   </div>
 </section>
 
 <!-- ============================ ANATOMY ============================ -->
-<section class="anat" id="anatomy" data-rail="05 Panels" aria-labelledby="anatTitle">
-  <p class="kicker" data-reveal>05 · Panels</p>
-  <h2 class="title" id="anatTitle" data-reveal style="--d:.05s">Three panels and a dialog.</h2>
+<section class="anat" id="anatomy" data-rail="04 Panels" aria-labelledby="anatTitle">
+  <p class="kicker" data-reveal>04 · Panels</p>
+  <h2 class="title" id="anatTitle" data-reveal style="--d:.05s">Three panels.</h2>
   <p class="sub" data-reveal style="--d:.15s">Everything is built in. The panels are always visible and cannot be closed, and one key takes you to each of them.</p>
   <div class="tree">
-    <div class="trunk"><b class="b">aVim</b> · three panels, one dialog</div>
+    <div class="trunk"><b class="b">aVim</b> · three panels</div>
     <div class="branches">
       <article class="leaf"><p class="leaf-k">Space d · Space f</p><h3 class="leaf-name">Diff Explorer</h3><p class="leaf-text">A tree of everything that changed, on the left. Space f swaps in the File Explorer to browse every file.</p></article>
       <article class="leaf"><p class="leaf-k">Space m · Shift+Tab</p><h3 class="leaf-name">Main Panel</h3><p class="leaf-text">Tabs: the Agent first, then every file you open, with its changes shown inline.</p></article>
       <article class="leaf"><p class="leaf-k">Space t</p><h3 class="leaf-name">Terminal</h3><p class="leaf-text">A built-in terminal at the bottom. Esc stops the typing, so the panel keys work again.</p></article>
-      <article class="leaf"><p class="leaf-k">Space c · Ctrl+Shift+C</p><h3 class="leaf-name">Commit</h3><p class="leaf-text">Choose files, write the message, commit and push. A failed push shows the git output.</p></article>
     </div>
   </div>
 </section>
 
 <!-- ============================ KEYS ============================ -->
-<section class="mod keys" id="keys" data-rail="06 Keys" aria-labelledby="keysTitle">
+<section class="mod keys" id="keys" data-rail="05 Keys" aria-labelledby="keysTitle">
   <div class="mod-head">
-    <p class="kicker" data-reveal>06 · Keys</p>
+    <p class="kicker" data-reveal>05 · Keys</p>
     <h2 class="title" id="keysTitle" data-reveal style="--d:.05s">Keys we added.</h2>
     <p class="sub" data-reveal style="--d:.15s">Everything else in Vim is unchanged. These work in Standard Mode, which is everything except typing.</p>
   </div>
@@ -732,9 +674,9 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
 </section>
 
 <!-- ============================ FAQ ============================ -->
-<section class="faq" id="faq" data-rail="07 FAQ" aria-labelledby="faqTitle">
+<section class="faq" id="faq" data-rail="06 FAQ" aria-labelledby="faqTitle">
   <div class="faq-head">
-    <p class="kicker" data-reveal>07 · FAQ</p>
+    <p class="kicker" data-reveal>06 · FAQ</p>
     <h2 class="title" id="faqTitle" data-reveal style="--d:.05s">Plain answers.</h2>
     <p class="sub" data-reveal style="--d:.15s">What it is, what it is not yet, and what it needs.</p>
   </div>
@@ -742,7 +684,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
     <details class="faq-item"><summary>Is it still Vim?</summary><p>Yes. aVim is a fork of Vim 9.2.1514. Every Vim key, command, option and plugin still works, and scripts keep seeing the Vim version. aVim adds the layout and the keys listed above.</p></details>
     <details class="faq-item"><summary>Which agents does it run?</summary><p>Claude, Copilot or any command. The Agent tab asks when aVim starts. Set <code>g:avim_harness</code> to skip the question.</p></details>
     <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Not yet. Version 0.1.0 runs one agent in the Agent tab. Handling several sessions and worktrees is what aVim is for, and it is not built yet.</p></details>
-    <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels are always visible, and closing one fails with error E1590. Use the keys above to move between them.</p></details>
+    <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels are always visible, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
     <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
     <details class="faq-item"><summary>What does it cost?</summary><p>aVim is open source and freely distributable, under the Vim license.</p></details>
   </div>
@@ -755,7 +697,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
     <img class="foot-logo" src="img/logo-512.png" width="200" height="200" alt="aVim logo" loading="lazy">
     <div class="foot-copy">
       <p class="foot-tagline">Agentic Vim. A fork of Vim for those who take an AI-first approach to programming.</p>
-      <p class="foot-parts">diff explorer · main panel · terminal · commit</p>
+      <p class="foot-parts">diff explorer · main panel · terminal</p>
       <nav class="foot-links" aria-label="Footer">
         <a href="https://github.com/luizparente/avim">GitHub</a>
         <a href="https://github.com/luizparente/avim/blob/master/README.md">README</a>
@@ -1017,7 +959,6 @@ safe('story',()=>{
   const promptEl=$('#promptText'),full=promptEl?promptEl.dataset.text:'';let typed=-1;
   const codeLines=$$('#code span'),teeth=$('#teeth'),tOut=$('#teethOut'),codeTeeth=$('#codeTeeth');let shown=-1;
   const checks=$$('#checks li'),rows=$$('.readout .row');let vState='';
-  const rLink=$('#rLink'),rc=[$('#rc1'),$('#rc2')];let rState='';
   const fmt=(v,d=2)=>v.toFixed(d).replace(/\B(?=(\d{3})+(?!\d))/g,' ').replace('-','−');
   const readout=()=>{};
   readout();
@@ -1027,8 +968,7 @@ safe('story',()=>{
     prompt(c,v){const k=RM?full.length:Math.floor(clamp(v*1.7,0,1)*full.length);if(k!==typed&&promptEl){typed=k;promptEl.textContent=full.slice(0,k)||'​'}},
     script(c,v){const k=RM?codeLines.length:Math.ceil(clamp(v*2,0,1)*codeLines.length);if(k!==shown){shown=k;codeLines.forEach((l,i)=>l.classList.toggle('is-in',i<k))}},
     verify(c,v){const s=checks.map((_,i)=>(v>.08+i*.16?'i':'-')+(v>.22+i*.2?'d':'-')).join('')+rows.map((_,i)=>v>.2+i*.2?'d':'-').join('');
-      if(s!==vState){vState=s;checks.forEach((l,i)=>{l.classList.toggle('is-in',v>.08+i*.16||RM);l.classList.toggle('is-done',v>.22+i*.2||RM)});rows.forEach((r,i)=>r.classList.toggle('is-done',v>.2+i*.2||RM))}},
-    share(c,v){const s=[v>.08,v>.3,v>.55].join();if(s!==rState){rState=s;rLink.classList.toggle('is-in',v>.08||RM);rc[0].classList.toggle('is-in',v>.3||RM);rc[1].classList.toggle('is-in',v>.55||RM)}}
+      if(s!==vState){vState=s;checks.forEach((l,i)=>{l.classList.toggle('is-in',v>.08+i*.16||RM);l.classList.toggle('is-done',v>.22+i*.2||RM)});rows.forEach((r,i)=>r.classList.toggle('is-done',v>.2+i*.2||RM))}}
   };
   let cur=-1,mx=0;
   addEventListener('pointermove',e=>{mx=(e.clientX/innerWidth-.5)},{passive:true});

@@ -2748,10 +2748,15 @@ win_close_buffer(win_T *win, int action, int abort_if_last)
  * A panel can never be closed.
  */
     int
-win_is_avim_panel(win_T *win)
+win_is_avim_panel(win_T *win UNUSED)
 {
+#ifdef FEAT_EVAL
     return win->w_vars != NULL
 		   && dict_find(win->w_vars, (char_u *)"avim_panel", -1) != NULL;
+#else
+    // No variables, no panels: aVim needs +eval.
+    return FALSE;
+#endif
 }
 
 /*
@@ -2761,8 +2766,9 @@ win_is_avim_panel(win_T *win)
  * a buffer cannot be deleted.
  */
     int
-buf_in_avim_panel(buf_T *buf)
+buf_in_avim_panel(buf_T *buf UNUSED)
 {
+#ifdef FEAT_EVAL
     tabpage_T	*tp;
     win_T	*wp;
 
@@ -2772,6 +2778,7 @@ buf_in_avim_panel(buf_T *buf)
     FOR_ALL_TAB_WINDOWS(tp, wp)
 	if (wp->w_buffer == buf && win_is_avim_panel(wp))
 	    return TRUE;
+#endif
     return FALSE;
 }
 

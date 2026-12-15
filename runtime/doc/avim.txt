@@ -38,7 +38,8 @@ Closing a panel is not possible, see |avim-no-close|.
 1. Panels						*avim-panels*
 
 When aVim starts it shows a green ribbon with the name "aVim" at the top, and
-arranges the screen in three panels, which are always visible: >
+arranges the screen in four panels, which cannot be closed.  The two
+explorers share the left side, one of them is shown at a time: >
 
 	+------------------------------------------+
 	| aVim                                     |

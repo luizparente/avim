@@ -34,10 +34,11 @@ and works out of the box.
 +--------------+---------------------------+
 ```
 
-The **Diff Explorer** lists what changed, the **Main Panel** runs your agent
+The **Diff Explorer** lists what changed, and the **File Explorer**, in the same place
+(`Space` `f`), browses every file.  The **Main Panel** runs your agent
 (Claude, Copilot or any command) in its first tab and opens files, with their
 changes shown inline, in the other tabs. The **Built-In Terminal** is below.
-The panels are always visible and cannot be closed.  The bottom right corner
+The panels cannot be closed.  The bottom right corner
 shows the mode: **Standard Mode** in green, **Input Mode** in red and
 **Select Mode** in blue.
 

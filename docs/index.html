@@ -27,7 +27,7 @@ if(p==='light'){d.dataset.theme='light';var m=document.querySelector('meta[name=
    TOKENS  (dark is the identity; light is the reader's toggle)
    ========================================================================== */
 :root{
-  --night:#16181d; --stage:#16181d; --viewport:#1b1e23; --sheet:#16181d;
+  --night:#16181d; --stage:#16181d;
   --ink:#dcdee3; --ink-2:#b9bdc5; --mute:#9197a2; --dim:#7f8591;
   --ink-rgb:220,222,227; --bg-rgb:22,24,29;
   --line:rgba(220,222,227,.09); --line-2:rgba(220,222,227,.2);
@@ -35,7 +35,6 @@ if(p==='light'){d.dataset.theme='light';var m=document.querySelector('meta[name=
   --accent:#b7c83d; --accent-fill:#b7c83d; --accent-hover:#cadb5a; --on-accent:#181d04; --accent-soft:#6b7724;
   --accent-wash:rgba(183,200,61,.1);
   --green:#b7c83d; --on-green:#181d04;
-  --mode-std:#33ff33; --mode-in:#ff2b2b; --mode-sel:#2b7bff;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 12px 32px -14px rgba(0,0,0,.6);
   --shadow-lg:0 1px 2px rgba(0,0,0,.35),0 26px 60px -24px rgba(0,0,0,.7);
   --head:"Big Shoulders Display","Barlow Condensed","Oswald","Arial Narrow",system-ui,sans-serif;
@@ -47,14 +46,13 @@ if(p==='light'){d.dataset.theme='light';var m=document.querySelector('meta[name=
 }
 @media (min-width:1100px){:root{--rail-room:30px}}
 [data-theme=light]{
-  --night:#fff; --stage:#fff; --viewport:#f3f4f7; --sheet:#fff;
+  --night:#fff; --stage:#fff;
   --ink:#0f1320; --ink-2:#2a2f3a; --mute:#5d6474; --dim:#6b7182;
   --ink-rgb:15,19,32; --bg-rgb:255,255,255;
   --line:rgba(15,19,32,.1); --line-2:rgba(15,19,32,.22);
   --panel:#fff; --panel-2:#f5f6f8;
   --accent:#667a12; --accent-fill:#667a12; --accent-hover:#4f6009; --accent-soft:#c9d58a; --accent-wash:rgba(102,122,18,.09); --on-accent:#fff;
   --green:#667a12; --on-green:#fff;
-  --mode-std:#0a7d1c; --mode-in:#d41414; --mode-sel:#1a5fd6;
   --shadow:0 1px 2px rgba(15,19,32,.05),0 12px 32px -14px rgba(15,19,32,.18);
   --shadow-lg:0 1px 2px rgba(15,19,32,.06),0 26px 60px -24px rgba(15,19,32,.28);
   color-scheme:light;
@@ -161,26 +159,9 @@ html.no-display .headline{font-size:clamp(40px,5vw,84px)}
 .harness-bar{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid var(--line);font:500 10.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
 .harness-bar i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:rgba(var(--ink-rgb),.16)}
 .harness-bar i:nth-of-type(1){background:#ff5f57}.harness-bar i:nth-of-type(2){background:#febc2e}.harness-bar i:nth-of-type(3){background:#28c840;margin-right:12px}
-.harness-state.is-busy{color:var(--accent)}
-.harness-body{position:relative;overflow:hidden;border-radius:0 0 11px 11px}
-.harness-screen{height:clamp(300px,27vw,380px);padding:0 16px;overflow:hidden;position:relative}
-.harness-log{margin:0;padding:14px 0 16px;list-style:none;font:400 clamp(11.5px,.88vw,12.5px)/1.6 var(--mono);font-variant-ligatures:none;color:var(--ink-2)}
-.harness-log>li{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 7px;animation:note .35s var(--ease) both}
-.harness-log .you{border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:9px 12px;color:var(--ink)}
-.harness-log .you::before{content:"›";color:var(--accent);margin-right:8px}
-.harness-log .tool::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:9px;vertical-align:1px}
-.harness-log .tool b{color:var(--ink);font-weight:600}
-.harness-log .tool code{color:var(--mute);font:inherit}
-.harness-log .res{display:block;color:var(--mute);padding-left:15px;margin-top:2px;animation:note .35s var(--ease) both}
-.harness-log .res::before{content:"└ ";color:var(--dim)}
-.harness.is-fading .harness-log{opacity:0;transition:opacity .6s}
-.harness-view{position:absolute;top:0;bottom:0;right:0;width:calc(var(--open,0)*46%);background:var(--viewport);border-left:1px solid var(--line);overflow:hidden;visibility:hidden;transition:width .9s var(--snap)}
-.harness-view.is-open{--open:1;visibility:visible}
-.hv-k{position:absolute;top:12px;left:14px;margin:0;font:500 10px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
-.harness-view canvas{position:absolute;inset:26px 0 30px 0;width:100%;height:calc(100% - 56px)}
-.hv-foot{position:absolute;left:14px;right:14px;bottom:10px;margin:0;display:flex;justify-content:space-between;gap:8px;font:500 9.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
-.hv-foot i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:6px}
-@keyframes note{from{opacity:0;translate:0 6px}to{opacity:1;translate:none}}
+.harness-body{position:relative;overflow:hidden;border-radius:0 0 11px 11px;background:#16181d}
+.harness-body img{display:block;width:100%;height:auto}
+.shot-cap{margin:0;padding:9px 14px 11px;border-top:1px solid var(--line);font:400 11px/1.4 var(--mono);color:var(--dim)}
 
 .say{display:flex;align-items:center;gap:10px;margin-top:14px;padding:7px 7px 7px 14px;border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);border-radius:12px}
 .say-mark{color:var(--accent);font:500 14px/1 var(--mono)}
@@ -234,19 +215,18 @@ html.no-display .headline{font-size:clamp(40px,5vw,84px)}
 .pin[data-grid=karo] .pin-dots{opacity:0}
 .hud{position:absolute;z-index:4;top:22px;left:44px;right:44px;display:flex;justify-content:space-between;gap:16px;font:500 11px/1.4 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink);pointer-events:none}
 .hud span:last-child{opacity:.6;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.stage-cv{position:absolute;z-index:1;top:0;right:0;width:56%;height:100%;opacity:0;transform-origin:50% 40%;transition:opacity .6s var(--ease),transform .9s var(--snap);pointer-events:none}
-.pin[data-fig=build] .stage-cv,.pin[data-fig=solid] .stage-cv,.pin[data-fig=small] .stage-cv{opacity:1}
-.pin[data-fig=small] .stage-cv{transform:translateY(-27%) scale(.62)}
+/* the pinned story shows the real app: one screenshot per chapter */
+.stage-shots{position:absolute;z-index:1;top:0;right:calc(var(--gutter) + var(--rail-room));width:calc(56% - var(--gutter) - var(--rail-room));height:100%;display:grid;place-items:center;pointer-events:none}
+.shot{grid-area:1/1;margin:0;width:min(100%,calc(66svh*1.574));border:1px solid var(--line-2);border-radius:12px;overflow:hidden;background:#16181d;box-shadow:var(--shadow-lg);opacity:0;translate:0 14px;transition:opacity .6s var(--ease),translate .8s var(--snap)}
+.shot img{display:block;width:100%;height:auto}
+.pin[data-fig=picker] .shot[data-shot=picker],.pin[data-fig=agent] .shot[data-shot=agent],.pin[data-fig=review] .shot[data-shot=review]{opacity:1;translate:none}
+.modes{margin:22px 0 0;border:1px solid var(--line);border-radius:10px;background:#16181d;overflow:hidden}
+.modes img{display:block;width:100%;height:auto}
 .chaps{position:absolute;inset:0;z-index:2}
 .chap{position:absolute;inset:0;display:grid;align-content:center;padding:clamp(72px,10vh,120px) calc(var(--gutter) + var(--rail-room)) clamp(40px,7vh,80px) var(--gutter);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .5s var(--ease),visibility 0s .5s}
 .chap.on{opacity:1;visibility:visible;pointer-events:auto;transition:opacity .6s var(--ease) .1s,visibility 0s}
 html:not(.js) .chap:first-child{opacity:1;visibility:visible}
 .chap-copy{max-width:min(34rem,46%)}
-.chap--center{justify-items:center;text-align:center}
-.chap--center .chap-copy{max-width:60rem;width:100%}
-.chap--center .title{font-size:clamp(64px,11vw,176px)}
-html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
-.chap--center .sub{margin-inline:auto}
 .js .chap-copy>*{opacity:0;translate:0 14px;transition:opacity .4s var(--ease),translate .4s var(--ease)}
 .js .chap.on .chap-copy>*{opacity:1;translate:none;transition:opacity .7s var(--snap) calc(.12s + var(--k,0)*80ms),translate .9s var(--snap) calc(.12s + var(--k,0)*80ms)}
 .chap-copy>:nth-child(2){--k:1}.chap-copy>:nth-child(3){--k:2}.chap-copy>:nth-child(4){--k:3}.chap-copy>:nth-child(5){--k:4}
@@ -254,29 +234,8 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 .chap-copy h3+p{color:var(--mute);margin:8px 0 0;max-width:30em}
 
 /* 01 prompt */
-.prompt{display:flex;align-items:center;gap:14px;max-width:880px;margin:36px auto 0;padding:14px 14px 14px 20px;border:1px solid var(--line);border-radius:18px;background:var(--panel);box-shadow:var(--shadow-lg);text-align:left}
-.prompt-mark{color:var(--accent);font:500 22px/1 var(--mono)}
-.prompt-text{flex:1;min-width:0;font:400 clamp(17px,1.9vw,26px)/1.35 var(--ui);color:var(--ink);overflow-wrap:anywhere;min-height:1.35em}
-.prompt-text::after{content:"";display:inline-block;width:2px;height:1em;margin-left:2px;vertical-align:-.12em;background:var(--accent);animation:blink 1s steps(1) infinite}
-.prompt-go{flex:none;width:34px;height:26px;border-radius:7px;background:var(--accent-fill);color:var(--on-accent);display:grid;place-items:center;font:600 13px/1 var(--mono)}
-.thinking{margin:22px auto 0;max-width:880px;text-align:left;padding-left:8px;font:400 13px/1.4 var(--mono);color:var(--mute)}
-.thinking b{color:var(--accent);font-weight:600;margin-right:10px}
-@keyframes blink{50%{opacity:0}}
 
 /* 02 script + control */
-.code{margin:22px 0 0;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font:400 12.5px/1.75 var(--mono);color:var(--ink-2);counter-reset:ln;overflow:hidden;min-height:calc(6 * 1.75em + 28px)}
-.code span{display:block;white-space:pre;overflow:hidden;text-overflow:ellipsis;opacity:0;translate:-6px 0;transition:opacity .3s,translate .3s}
-.code span.is-in{opacity:1;translate:none}
-.code span::before{counter-increment:ln;content:counter(ln);display:inline-block;width:2ch;margin-right:2ch;text-align:right;color:var(--dim)}
-.code .k{color:var(--accent)}.code .s{color:#9fc5e8}.code .n{color:#7fb3e6}.code .c{color:var(--dim)}
-[data-theme=light] .code .s{color:#0a3069}[data-theme=light] .code .n{color:#0550ae}
-.ctrl{cursor:pointer;margin-top:16px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);font:500 12px/1 var(--mono);color:var(--mute);max-width:26rem}
-.ctrl output{color:var(--ink);font-weight:600;min-width:2ch;text-align:right}
-.ctrl input{-webkit-appearance:none;appearance:none;width:100%;height:20px;background:none;margin:0;cursor:pointer}
-.ctrl input::-webkit-slider-runnable-track{height:2px;background:var(--line-2);border-radius:2px}
-.ctrl input::-moz-range-track{height:2px;background:var(--line-2);border-radius:2px}
-.ctrl input::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-6px;border-radius:50%;background:var(--accent);border:0}
-.ctrl input::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--accent);border:0}
 
 /* 03 verify */
 .checks{margin:26px 0 0;padding:0;list-style:none;font:500 clamp(14px,1.15vw,17px)/1.3 var(--mono)}
@@ -285,43 +244,23 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 .checks li::before{content:"✓";display:grid;place-items:center;flex:none;width:24px;height:24px;border:1.5px solid var(--line-2);border-radius:7px;color:transparent;font:800 13px/1 var(--ui);transition:background-color .25s,border-color .25s,color .25s}
 .checks li.is-done{color:var(--ink)}
 .checks li.is-done::before{background:var(--green);border-color:var(--green);color:var(--on-green)}
-.readout{position:absolute;z-index:3;top:15%;right:calc(var(--gutter) + var(--rail-room));width:min(330px,28vw);padding:6px 18px 8px;border:1px solid var(--line);border-radius:14px;background:var(--panel);box-shadow:var(--shadow-lg);opacity:0;translate:0 12px;transition:opacity .6s var(--snap),translate .8s var(--snap)}
-.chap.on .readout{opacity:1;translate:none;transition-delay:.25s}
-.readout h4{margin:0;padding:12px 0 10px;font:400 12px/1 var(--mono);color:var(--dim)}
-.readout dl{margin:0}
-.readout .row{display:grid;grid-template-columns:62px minmax(0,1fr) 22px;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font:400 12px/1.2 var(--mono);color:var(--mute)}
-.readout dd{margin:0;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.readout dd small{color:var(--dim);font-weight:400;margin-left:6px}
-.readout .tick{width:20px;height:20px;border-radius:50%;background:var(--line-2);color:transparent;display:grid;place-items:center;font:800 11px/1 var(--ui);transition:background-color .3s,color .3s}
-.readout .row.is-done .tick{background:var(--green);color:var(--on-green)}
 
 
 /* narrow screens: the figure goes on top, the words underneath */
 @media (max-width:959px){
   .hud{left:var(--gutter);right:var(--gutter);top:70px}
-  .stage-cv{top:96px;width:100%;height:36svh}
-  .pin[data-fig=small] .stage-cv{transform:translateY(-4%) scale(.9)}
+  .stage-shots{top:96px;left:var(--gutter);right:var(--gutter);width:auto;height:36svh}
+  .shot{width:min(100%,calc(36svh*1.574))}
   .chap{align-content:end;padding:0 var(--gutter) 56px}
-  .chap--center{align-content:center;padding-bottom:40px}
   .chap-copy{max-width:none}
   .title{font-size:clamp(38px,11.5vw,64px)}
-  .chap--center .title{font-size:clamp(52px,17vw,110px)}
   .sub{font-size:15px;margin-top:12px}
   .chap-copy h3{font-size:22px;margin-top:14px}
   .chap-copy h3+p{font-size:14px}
-  .readout{top:112px;right:var(--gutter);width:min(236px,64vw);padding:2px 12px 4px}
-  .pin[data-fig=solid] .stage-cv{transform:translateY(12%) scale(.92)}
-  .readout h4{padding:9px 0 7px;font-size:10.5px}
-  .readout .row[data-r="1"]{display:none}
-  .readout .row{grid-template-columns:44px minmax(0,1fr) 18px;padding:7px 0;font-size:10.5px;gap:7px}
-  .readout .tick{width:16px;height:16px;font-size:9px}
-  .prompt{margin-top:24px;padding:11px 11px 11px 14px;border-radius:14px}
-  .code{font-size:11.5px;min-height:0;margin-top:14px}
-  .ctrl{margin-top:12px}
   .checks{margin-top:14px}
   .checks li{padding:4px 0}
 }
-@media (max-width:959px) and (max-height:760px){.sub{display:none}.chap--center .sub{display:block}}
+@media (max-width:959px) and (max-height:760px){.sub{display:none}}
 
 /* ==========================================================================
    ANATOMY
@@ -333,8 +272,8 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 .trunk{width:max-content;max-width:100%;margin:0 auto;padding:14px 24px;border:1px solid var(--line-2);border-radius:12px;background:var(--panel);box-shadow:var(--shadow);text-align:center;font:500 12px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2);position:relative}
 .trunk b{color:var(--accent);font-weight:600}
 .trunk::after{content:"";position:absolute;left:50%;top:100%;width:1px;height:28px;background:var(--line-2);transform-origin:0 0;transform:scaleY(0);transition:transform .5s var(--ease) .4s}
-.branches{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--g);margin-top:56px}
-.branches::before{content:"";position:absolute;top:-28px;left:calc((100% - 2*var(--g))/6);right:calc((100% - 2*var(--g))/6);height:1px;background:var(--line-2);transform-origin:50% 50%;transform:scaleX(0);transition:transform .8s var(--ease) .7s}
+.branches{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--g);margin-top:56px}
+.branches::before{content:"";position:absolute;top:-28px;left:calc((100% - 3*var(--g))/8);right:calc((100% - 3*var(--g))/8);height:1px;background:var(--line-2);transform-origin:50% 50%;transform:scaleX(0);transition:transform .8s var(--ease) .7s}
 .leaf{position:relative;padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);box-shadow:var(--shadow)}
 .leaf::before{content:"";position:absolute;left:50%;bottom:100%;width:1px;height:28px;background:var(--line-2);transform-origin:0 100%;transform:scaleY(0);transition:transform .5s var(--ease) calc(1.2s + var(--k,0)*90ms)}
 .leaf-k{margin:0;font:500 11px/1.4 var(--mono);letter-spacing:.06em;color:var(--dim);overflow-wrap:anywhere}
@@ -404,7 +343,6 @@ html.no-display .chap--center .title{font-size:clamp(44px,7vw,110px)}
 /* ==========================================================================
    MOTION PREFERENCES + FALLBACKS
    ========================================================================== */
-html.no-canvas canvas{display:none}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;transition-delay:0s!important}
   .js [data-reveal]{opacity:1;translate:none}
@@ -425,8 +363,6 @@ html.no-display .hero .headline{font-size:clamp(38px,4.6vw,80px)}
 @media (max-width:1279px){.bar-chapters{gap:15px}.bar-nav{gap:18px}}
 code{font-family:var(--mono);font-size:.92em;color:var(--ink)}
 .sub code,.chap-copy p code,.faq-item p code{background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:.08em .4em}
-.m-std{color:var(--mode-std)!important}.m-in{color:var(--mode-in)!important}.m-sel{color:var(--mode-sel)!important}
-.readout dd.m-std,.readout dd.m-in,.readout dd.m-sel{font-weight:700}
 
 /* keys + settings tables */
 .mod{position:relative;padding:clamp(80px,10vw,150px) var(--gutter);border-top:1px solid var(--line)}
@@ -445,8 +381,7 @@ html.no-display .mod-head .title{font-size:clamp(32px,4vw,64px)}
 @media (max-width:719px){.spec,.spec tbody,.spec tr,.spec th,.spec td{display:block;width:auto}.spec th{padding:14px 16px 0;border-top:1px solid var(--line)}.spec td{padding:4px 16px 14px;border:0}.spec tr:first-child th{border-top:0}}
 
 .b{text-transform:none!important}
-@media (max-width:959px){.readout .row[data-r="1"]{display:grid}}
-code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-variant-ligatures:none}
+code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
 .who{margin-top:22px;padding-top:16px;border-top:1px solid var(--line);max-width:36em}
 .who-k{margin:0 0 10px;font:500 12px/1.3 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
 .who-list{margin:0;padding:0;list-style:none;counter-reset:w;display:grid;gap:7px}
@@ -516,16 +451,9 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
 
     <div class="hero-cta">
       <figure class="harness" id="harness">
-        <div class="harness-bar" aria-hidden="true"><span><i></i><i></i><i></i>aVim · Agent</span><span class="harness-state" id="hState">~/project</span></div>
-        <div class="harness-body">
-          <div class="harness-screen"><ol class="harness-log" id="hLog" aria-hidden="true"></ol></div>
-          <aside class="harness-view" id="hView" aria-hidden="true">
-            <p class="hv-k">Diff Explorer</p>
-            <canvas id="hCv"></canvas>
-            <p class="hv-foot"><span><i></i>live</span><span id="hvDims">—</span></p>
-          </aside>
-        </div>
-        <figcaption class="sr-only">An example session in the Agent tab of aVim. You ask for a --dry-run flag for the sync command. The agent reads and edits two files, writes a test, runs the tests, and the three changed files are listed in the Diff Explorer.</figcaption>
+        <div class="harness-bar" aria-hidden="true"><span><i></i><i></i><i></i>aVim</span><span>acme-sync</span></div>
+        <div class="harness-body"><img src="img/shot-overview.png" width="1256" height="798" alt="aVim running in a terminal. The Diff Explorer on the left lists six changed files with their status and added and deleted line counts. The Main Panel shows the Agent tab, ssh.py and sync.py, with the changes to sync.py marked inline. The Built-In Terminal below shows the output of git diff --stat."></div>
+        <figcaption class="shot-cap">A screenshot of aVim 0.1.0 on an example project.</figcaption>
       </figure>
       <div class="quick">
         <div class="tabs" role="tablist" aria-label="Quick install">
@@ -557,67 +485,49 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
   </div>
 </header>
 
-<template id="hSteps">
-  <li class="you" data-d="350">add a --dry-run flag to sync</li>
-  <li class="tool" data-d="600"><b>Read</b> <code>src/sync.c</code><span class="res">214 lines</span></li>
-  <li class="tool" data-d="550"><b>Edit</b> <code>src/sync.c</code><span class="res">+19 −2</span></li>
-  <li class="tool" data-d="450"><b>Edit</b> <code>src/sync.h</code><span class="res">+1 −0</span></li>
-  <li class="tool" data-d="450"><b>Write</b> <code>test/test_sync.c</code><span class="res">+34</span></li>
-  <li class="tool" data-d="600"><b>Run</b> <code>make test_sync</code><span class="res">12 passed</span></li>
-  <li class="tool" data-d="650" data-open="1"><b>Done</b> <code>3 files changed</code><span class="res">Review them in the Diff Explorer · Space d</span></li>
-</template>
-
 <!-- ============================ STORY (pinned) ============================ -->
 <section class="story" id="story" aria-label="How a session goes">
-  <div class="pin" id="pin" data-grid="karo" data-fig="off">
+  <div class="pin" id="pin" data-grid="karo" data-fig="picker">
     <div class="pin-karo" aria-hidden="true"></div>
     <div class="pin-dots" aria-hidden="true"></div>
     <div class="hud" aria-hidden="true"><span id="hudL">01 Ask</span><span id="hudR">Words → agent</span></div>
-    <canvas class="stage-cv" id="stageCv" aria-hidden="true"></canvas>
+    <div class="stage-shots" aria-hidden="true">
+      <figure class="shot" data-shot="picker"><img src="img/shot-picker.png" width="1256" height="798" alt="" loading="lazy"></figure>
+      <figure class="shot" data-shot="agent"><img src="img/shot-agent.png" width="1256" height="798" alt="" loading="lazy"></figure>
+      <figure class="shot" data-shot="review"><img src="img/shot-review.png" width="1256" height="798" alt="" loading="lazy"></figure>
+    </div>
 
     <div class="chaps" id="chaps">
-      <!-- 01 · prompt -->
-      <article class="chap chap--center" data-kind="prompt" data-fig="off" data-grid="karo" data-label="01 Ask" data-cap="Words → agent" data-land=".7">
+      <!-- 01 · ask -->
+      <article class="chap" data-kind="ask" data-fig="picker" data-grid="karo" data-label="01 Ask" data-cap="Words → agent" data-land=".7">
         <div class="chap-copy">
           <p class="kicker">01 · Ask</p>
           <h2 class="title">Just ask.</h2>
           <p class="sub">The first tab of the Main Panel is your agent. Pick Claude, Copilot or any command, or set <code>g:avim_harness</code> and skip the question.</p>
-          <div class="prompt" aria-label="Example prompt">
-            <span class="prompt-mark" aria-hidden="true">›</span>
-            <span class="prompt-text" id="promptText" data-text="add a --dry-run flag to the sync command">add a --dry-run flag to the sync command</span>
-            <span class="prompt-go" aria-hidden="true">↵</span>
-          </div>
-          <p class="thinking" aria-hidden="true"><b>✻</b>Choose the agent harness · Claude · Copilot · Other…</p>
+          <ul class="checks"><li><span>Claude, Copilot or any command</span></li><li><span>one key to pick, or none</span></li><li><span>your agent keeps its own terminal</span></li></ul>
         </div>
+        <p class="sr-only">A screenshot of the question that aVim asks first: Claude, Copilot or Other.</p>
       </article>
 
       <!-- 02 · work -->
-      <article class="chap" data-kind="script" data-fig="build" data-grid="dots" data-label="02 Work" data-cap="Agent → diffs" data-land=".85">
+      <article class="chap" data-kind="work" data-fig="agent" data-grid="dots" data-label="02 Work" data-cap="Agent → diffs" data-land=".85">
         <div class="chap-copy">
           <p class="kicker">02 · Work</p>
           <h2 class="title">One window, no setup.</h2>
-          <p class="sub">The Diff Explorer on the left, your agent and your files in the Main Panel, a terminal below. All three are always visible. Drag the slider: the stack of changed files grows.</p>
-          <pre class="code" id="code" aria-label="Example session"><span><b class="k">$</b> avim</span><span>Agent <b class="k">›</b> <i class="s" style="font-style:normal">add a --dry-run flag to sync</i></span><span>Diff Explorer (<b id="codeTeeth" class="n" style="font-weight:inherit">3</b>)</span><span class="c"># Enter opens a file, its changes inline</span><span class="c"># Shift+↓ jumps to the next change</span></pre>
-          <label class="ctrl" for="teeth"><span>files</span><input id="teeth" type="range" min="2" max="6" value="3"><output id="teethOut" for="teeth">3</output></label>
+          <p class="sub">The Diff Explorer (or the File Explorer) on the left, your agent and your files in the Main Panel, a terminal below. They are always there, and the Agent can keep working while you look at something else.</p>
+          <ul class="checks"><li><span>the panels cannot be closed</span></li><li><span>one key goes to each panel</span></li><li><span>no plugins, no configuration</span></li></ul>
         </div>
       </article>
 
       <!-- 03 · review -->
-      <article class="chap" data-kind="verify" data-fig="solid" data-grid="dots" data-label="03 Review" data-cap="Diff → decision" data-land=".85">
+      <article class="chap" data-kind="review" data-fig="review" data-grid="dots" data-label="03 Review" data-cap="Diff → decision" data-land=".85">
         <div class="chap-copy">
           <p class="kicker">03 · Review</p>
           <h2 class="title">Read the diff, not the chat.</h2>
           <p class="sub">Open a changed file and its changes are marked inline. Jump from one to the next, then decide. The mode label in the bottom-right corner always tells you where your keys are going.</p>
-          <ul class="checks" id="checks"><li><span>Diff Explorer lists every change</span></li><li><span>changes shown inline in the file</span></li><li><span>Shift+Arrows: next change</span></li></ul>
+          <ul class="checks"><li><span>Diff Explorer lists every change</span></li><li><span>changes shown inline in the file</span></li><li><span>Shift+Arrows: next change</span></li></ul>
+          <figure class="modes"><img src="img/shot-modes.png" width="616" height="134" alt="The mode label as aVim draws it: Input Mode in red, Standard Mode in green and Select Mode in blue." loading="lazy"></figure>
         </div>
-        <aside class="readout" aria-label="The mode label">
-          <h4>mode label</h4>
-          <dl>
-            <div class="row" data-r="0"><dt>green</dt><dd class="m-std">Standard Mode</dd><span class="tick" aria-hidden="true">✓</span></div>
-            <div class="row" data-r="1"><dt>red</dt><dd class="m-in">Input Mode</dd><span class="tick" aria-hidden="true">✓</span></div>
-            <div class="row" data-r="2"><dt>blue</dt><dd class="m-sel">Select Mode</dd><span class="tick" aria-hidden="true">✓</span></div>
-          </dl>
-        </aside>
       </article>
     </div>
   </div>
@@ -626,12 +536,13 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
 <!-- ============================ ANATOMY ============================ -->
 <section class="anat" id="anatomy" data-rail="04 Panels" aria-labelledby="anatTitle">
   <p class="kicker" data-reveal>04 · Panels</p>
-  <h2 class="title" id="anatTitle" data-reveal style="--d:.05s">Three panels.</h2>
-  <p class="sub" data-reveal style="--d:.15s">Everything is built in. The panels are always visible and cannot be closed, and one key takes you to each of them.</p>
+  <h2 class="title" id="anatTitle" data-reveal style="--d:.05s">Four panels.</h2>
+  <p class="sub" data-reveal style="--d:.15s">Everything is built in. The panels cannot be closed, and one key takes you to each of them. The two explorers share the left side: one key swaps them.</p>
   <div class="tree">
-    <div class="trunk"><b class="b">aVim</b> · three panels</div>
+    <div class="trunk"><b class="b">aVim</b> · four panels</div>
     <div class="branches">
-      <article class="leaf"><p class="leaf-k">Space d · Space f</p><h3 class="leaf-name">Diff Explorer</h3><p class="leaf-text">A tree of everything that changed, on the left. Space f swaps in the File Explorer to browse every file.</p></article>
+      <article class="leaf"><p class="leaf-k">Space d</p><h3 class="leaf-name">Diff Explorer</h3><p class="leaf-text">A tree of everything that changed, on the left, with the status and the lines added and deleted for each file.</p></article>
+      <article class="leaf"><p class="leaf-k">Space f</p><h3 class="leaf-name">File Explorer</h3><p class="leaf-text">Every file and directory of the project, for traditional browsing. It takes the place of the Diff Explorer, and Space d brings that back.</p></article>
       <article class="leaf"><p class="leaf-k">Space m · Shift+Tab</p><h3 class="leaf-name">Main Panel</h3><p class="leaf-text">Tabs: the Agent first, then every file you open, with its changes shown inline.</p></article>
       <article class="leaf"><p class="leaf-k">Space t</p><h3 class="leaf-name">Terminal</h3><p class="leaf-text">A built-in terminal at the bottom. Esc stops the typing, so the panel keys work again.</p></article>
     </div>
@@ -684,7 +595,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
     <details class="faq-item"><summary>Is it still Vim?</summary><p>Yes. aVim is a fork of Vim 9.2.1514. Every Vim key, command, option and plugin still works, and scripts keep seeing the Vim version. aVim adds the layout and the keys listed above.</p></details>
     <details class="faq-item"><summary>Which agents does it run?</summary><p>Claude, Copilot or any command. The Agent tab asks when aVim starts. Set <code>g:avim_harness</code> to skip the question.</p></details>
     <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Not yet. Version 0.1.0 runs one agent in the Agent tab. Handling several sessions and worktrees is what aVim is for, and it is not built yet.</p></details>
-    <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels are always visible, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
+    <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels stay where they are, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
     <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
     <details class="faq-item"><summary>What does it cost?</summary><p>aVim is open source and freely distributable, under the Vim license.</p></details>
   </div>
@@ -715,7 +626,7 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
 
 <script>
 /* ==========================================================================
-   BLUEPRINT ENGINE
+   PAGE ENGINE
    One rAF loop. Every feature is wrapped in safe(): a failure in one never
    blocks the others, and the page always reaches html.is-ready.
    ========================================================================== */
@@ -723,140 +634,19 @@ code,kbd,pre,.mock,.code,.say code,.prompt-text,.spec th,.hud,.harness-log{font-
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const root=document.documentElement;
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
-const clamp=(v,a,b)=>Math.min(b,Math.max(a,v)), lerp=(a,b,t)=>a+(b-a)*t, easeOut=t=>1-Math.pow(1-t,3);
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 const safe=(name,fn)=>{try{return fn()}catch(e){console.warn('[blueprint] '+name+' failed:',e)}};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-const TAU=Math.PI*2;
-
-/* ---- colours the canvases read (re-read on theme change) --------------- */
-const C={ink:'220,222,227',accent:'#b7c83d'};
-const readColors=()=>{const cs=getComputedStyle(root);C.ink=cs.getPropertyValue('--ink-rgb').trim()||C.ink;C.accent=cs.getPropertyValue('--accent').trim()||C.accent};
-
-/* ==========================================================================
-   FIGURE ENGINE: procedural wireframe parts, drawn with hidden-line dashes
-   ========================================================================== */
-const ring=(r,y,n=56,cx=0,cz=0)=>{const p=[];for(let i=0;i<=n;i++){const a=i/n*TAU;p.push([cx+Math.cos(a)*r,y,cz+Math.sin(a)*r])}return p};
-const polar=(r,a,y)=>[Math.cos(a)*r,y,Math.sin(a)*r];
-/* mode: 'all' always solid · 'near' solid on the viewer's side, dashed behind · 'hid' always dashed */
-const GEOM={
-  gear(P){
-    const N=P.teeth, pitch=P.pitch||9.525, D=pitch/Math.sin(Math.PI/N);
-    const Ro=D/2+.28*pitch, Rr=D/2-.42*pitch, t=P.thick||6, rh=P.hubR||11, hh=P.hubH||10, b=P.bore||7.94;
-    const y0=-t/2,y1=t/2,yh=y1+hh, step=TAU/N, prof=[], corners=[];
-    for(let i=0;i<N;i++){const a=i*step;
-      const seq=[[a-.35*step,Rr],[a-.13*step,Ro],[a+.13*step,Ro],[a+.35*step,Rr],[a+.5*step,Rr]];
-      seq.forEach((q,k)=>{prof.push(q);if(k<4)corners.push(q)})}
-    prof.push(prof[0]);
-    const outline=y=>prof.map(q=>polar(q[1],q[0],y));
-    const polys=[], add=(pts,mode)=>polys.push({pts,mode});
-    add(outline(y0),'near'); add(outline(y1),'all');
-    corners.forEach(q=>add([polar(q[1],q[0],y1),polar(q[1],q[0],y0)],'near'));
-    add(ring(rh,y1),'near'); add(ring(rh,yh),'all');
-    for(let k=0;k<8;k++)add([polar(rh,k*TAU/8,y1),polar(rh,k*TAU/8,yh)],'near');
-    add(ring(b,yh),'all'); add(ring(b,y0),'hid');
-    for(let k=0;k<6;k++)add([polar(b,k*TAU/6+.3,yh),polar(b,k*TAU/6+.3,y0)],'hid');
-    const kw=P.keyway||4, kd=1.8; // keyway notch on the hub top
-    add([[b,yh,-kw/2],[b+kd,yh,-kw/2],[b+kd,yh,kw/2],[b,yh,kw/2]],'all');
-    add([[b+kd,yh,-kw/2],[b+kd,y0,-kw/2]],'hid'); add([[b+kd,yh,kw/2],[b+kd,y0,kw/2]],'hid');
-    let A=0;for(let i=0;i<prof.length-1;i++){const p=prof[i],q=prof[i+1];A+=(p[1]*Math.cos(p[0]))*(q[1]*Math.sin(q[0]))-(q[1]*Math.cos(q[0]))*(p[1]*Math.sin(p[0]))}
-    const vol=Math.abs(A)/2*t+Math.PI*rh*rh*hh-Math.PI*b*b*(t+hh);
-    const Vd=Math.abs(A)/2*t,Vh=Math.PI*rh*rh*hh,Vb=Math.PI*b*b*(t+hh);
-    return{polys,vol,ext:[2*Ro,t+hh,2*Ro],cog:[0,(Vh*(y1+hh/2)-Vb*(hh/2))/vol,0]};
-  },
-  flange(P){
-    const R=P.R||32, r=P.r||18, b=P.bore||10, tf=P.tf||8, H=P.H||40, holes=P.holes||4, hr=2.6, hp=(R+r)/2+.5;
-    const polys=[], add=(pts,mode)=>polys.push({pts,mode});
-    add(ring(R,0),'near'); add(ring(R,tf),'all'); add(ring(r,tf),'near'); add(ring(r,H),'all');
-    add(ring(b,H),'all'); add(ring(b,0),'hid');
-    for(let k=0;k<8;k++){const a=k*TAU/8+.2; add([polar(R,a,0),polar(R,a,tf),polar(r,a,tf),polar(r,a,H)],'near')}
-    for(let k=0;k<4;k++){const a=k*TAU/4+.2; add([polar(b,a,H),polar(b,a,0)],'hid')}
-    for(let k=0;k<holes;k++){const a=k*TAU/holes+Math.PI/4, cx=Math.cos(a)*hp, cz=Math.sin(a)*hp; add(ring(hr,tf,18,cx,cz),'all'); add(ring(hr,0,18,cx,cz),'hid')}
-    const vol=Math.PI*(R*R*tf+r*r*(H-tf)-b*b*H-holes*hr*hr*tf);
-    return{polys,vol,ext:[2*R,H,2*R],cog:[0,H*.3,0]};
-  },
-  stack(P){
-    const L=P.layers||4, w=P.w||46, d=P.d||34, h=P.h||5, gap=P.gap||9;
-    const polys=[], add=(pts,mode)=>polys.push({pts,mode});
-    const total=L*h+(L-1)*gap;
-    for(let i=0;i<L;i++){
-      const yb=-total/2+i*(h+gap), yt=yb+h, x=w/2*(1-i*.06), z=d/2*(1-i*.06);
-      const box=y=>[[-x,y,-z],[x,y,-z],[x,y,z],[-x,y,z],[-x,y,-z]];
-      add(box(yb),'near'); add(box(yt),'all');
-      [[-x,-z],[x,-z],[x,z],[-x,z]].forEach(c=>add([[c[0],yt,c[1]],[c[0],yb,c[1]]],'near'));
-      if(i<L-1)[[-x*.8,-z*.8],[x*.8,z*.8]].forEach(c=>add([[c[0],yt,c[1]],[c[0],yt+gap,c[1]]],'near'));
-    }
-    return{polys,vol:L*w*d*h,ext:[w,total,d],cog:[0,0,0],dl:[L+' files','diff']};
-  }
-};
-function prepare(g){
-  let minY=1e9,maxY=-1e9,R=1,L=0;
-  g.polys.forEach(p=>p.pts.forEach(q=>{minY=Math.min(minY,q[1]);maxY=Math.max(maxY,q[1])}));
-  const mid=(minY+maxY)/2;
-  g.polys.forEach(p=>{p.pts=p.pts.map(q=>[q[0],q[1]-mid,q[2]]);p.len=[];for(let i=0;i<p.pts.length-1;i++){const a=p.pts[i],b=p.pts[i+1],l=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);p.len.push(l);L+=l}
-    p.pts.forEach(q=>{R=Math.max(R,Math.hypot(q[0],q[1],q[2]))})});
-  g.R=R;g.L=L;g.minY=minY-mid;return g;
-}
-class Figure{
-  constructor(cv,o={}){
-    this.cv=cv;this.ctx=cv&&cv.getContext&&cv.getContext('2d');this.ok=!!this.ctx;
-    this.kind=o.kind||'gear';this.params=o.params||{};this.build=1;this.yaw=.7;this.pitch=.5;this.dims=0;this.zoom=o.zoom||1;this.oy=o.oy||0;this.w=0;this.h=0;this.dpr=1;this.last='';
-    if(!this.ok){root.classList.add('no-canvas');return}
-    this.set(this.kind,this.params);
-    this.ro=('ResizeObserver' in window)?new ResizeObserver(()=>this.resize()):null; if(this.ro)this.ro.observe(cv);
-    this.resize();
-  }
-  set(kind,params){this.kind=kind;this.params=params||{};this.g=prepare(GEOM[kind](this.params));this.last=''}
-  resize(){const cv=this.cv,w=cv.clientWidth,h=cv.clientHeight;if(!w||!h)return;const dpr=Math.min(window.devicePixelRatio||1,2);if(w!==this.w||h!==this.h||dpr!==this.dpr){this.w=w;this.h=h;this.dpr=dpr;cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);this.last=''}}
-  draw(){
-    if(!this.ok)return;if(!this.w)this.resize();if(!this.w)return;
-    const key=[this.yaw.toFixed(3),this.build.toFixed(3),this.dims.toFixed(2),this.g.L,this.w,this.h,C.ink,C.accent].join('|');
-    if(key===this.last)return;this.last=key;
-    const {ctx,w,h,dpr,g}=this;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
-    const s=Math.min(w*.92,h*1.05)*.42/g.R*this.zoom, cx=w/2, cy=h*(.54+this.oy);
-    const th=this.yaw,ph=this.pitch,ct=Math.cos(th),st=Math.sin(th),cp=Math.cos(ph),sp=Math.sin(ph);
-    const proj=p=>{const x1=p[0]*ct+p[2]*st,z1=-p[0]*st+p[2]*ct,y2=p[1]*cp-z1*sp;return[cx+x1*s,cy-y2*s,z1]};
-    // ground rings
-    ctx.lineWidth=1;ctx.setLineDash([]);ctx.strokeStyle=`rgba(${C.ink},.12)`;
-    for(const k of[1.05,.72]){ctx.beginPath();ring(g.R*k,g.minY-1,72).forEach((p,i)=>{const q=proj(p);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1])});ctx.stroke()}
-    // segments, in build order
-    let allow=this.build*g.L,tip=null,x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;const solid=[],dash=[];
-    outer:for(const p of g.polys){
-      for(let i=0;i<p.pts.length-1;i++){
-        if(allow<=0)break outer;const l=p.len[i],f=l>0?Math.min(1,allow/l):1;allow-=l;
-        const a=proj(p.pts[i]);let b=proj(p.pts[i+1]);
-        if(f<1){b=[a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f,a[2]+(b[2]-a[2])*f];tip=b}
-        const front=p.mode==='all'||(p.mode==='near'&&(a[2]+b[2])>0);
-        (front?solid:dash).push(a[0],a[1],b[0],b[1]);
-        x0=Math.min(x0,a[0],b[0]);x1=Math.max(x1,a[0],b[0]);y0=Math.min(y0,a[1],b[1]);y1=Math.max(y1,a[1],b[1]);
-      }
-    }
-    const stroke=(arr,col,dashed)=>{if(!arr.length)return;ctx.beginPath();for(let i=0;i<arr.length;i+=4){ctx.moveTo(arr[i],arr[i+1]);ctx.lineTo(arr[i+2],arr[i+3])}ctx.setLineDash(dashed?[3,4]:[]);ctx.strokeStyle=col;ctx.lineWidth=dashed?1:1.35;ctx.stroke()};
-    stroke(dash,`rgba(${C.ink},.3)`,true);stroke(solid,`rgba(${C.ink},.92)`,false);ctx.setLineDash([]);
-    if(tip&&this.build<1){ctx.fillStyle=C.accent;ctx.beginPath();ctx.arc(tip[0],tip[1],3.2,0,TAU);ctx.fill();ctx.strokeStyle=C.accent;ctx.globalAlpha=.35;ctx.beginPath();ctx.arc(tip[0],tip[1],8,0,TAU);ctx.stroke();ctx.globalAlpha=1}
-    // dimension marks
-    if(this.dims>.01&&x1>x0){
-      ctx.globalAlpha=this.dims;ctx.strokeStyle=C.accent;ctx.fillStyle=C.accent;ctx.lineWidth=1;ctx.font='500 10px "JetBrains Mono",ui-monospace,monospace';
-      const yy=Math.min(h-12,y1+20),xx=Math.min(w-8,x1+22),fmt=v=>v.toFixed(1);
-      ctx.beginPath();ctx.moveTo(x0,yy);ctx.lineTo(x1,yy);ctx.moveTo(x0,yy-4);ctx.lineTo(x0,yy+4);ctx.moveTo(x1,yy-4);ctx.lineTo(x1,yy+4);
-      ctx.moveTo(xx,y0);ctx.lineTo(xx,y1);ctx.moveTo(xx-4,y0);ctx.lineTo(xx+4,y0);ctx.moveTo(xx-4,y1);ctx.lineTo(xx+4,y1);ctx.stroke();
-      ctx.textAlign='center';ctx.textBaseline='bottom';ctx.fillText(g.dl?g.dl[0]:'Ø'+fmt(g.ext[0]),(x0+x1)/2,yy-5);
-      ctx.save();ctx.translate(xx-6,(y0+y1)/2);ctx.rotate(-Math.PI/2);ctx.textBaseline='bottom';ctx.fillText(g.dl?g.dl[1]:'H '+fmt(g.ext[1]),0,0);ctx.restore();
-      ctx.globalAlpha=1;
-    }
-  }
-}
-const figs=[];const makeFig=(cv,o)=>{const f=new Figure(cv,o);if(f.ok)figs.push(f);return f};
 
 /* ==========================================================================
    THEME
    ========================================================================== */
 safe('theme',()=>{
   const btn=$('#theme'),meta=$('meta[name="theme-color"]');
-  const apply=(t,save)=>{root.dataset.theme=t;btn.setAttribute('aria-pressed',t==='light');btn.setAttribute('aria-label',t==='light'?'Switch to dark theme':'Switch to light theme');if(meta)meta.content=t==='light'?'#ffffff':'#16181d';readColors();if(save){try{localStorage.setItem('bp:theme',t)}catch(e){}}};
+  const apply=(t,save)=>{root.dataset.theme=t;btn.setAttribute('aria-pressed',t==='light');btn.setAttribute('aria-label',t==='light'?'Switch to dark theme':'Switch to light theme');if(meta)meta.content=t==='light'?'#ffffff':'#16181d';if(save){try{localStorage.setItem('bp:theme',t)}catch(e){}}};
   apply(root.dataset.theme==='light'?'light':'dark',false);
   btn.addEventListener('click',()=>apply(root.dataset.theme==='light'?'dark':'light',true));
 });
-readColors();
 
 /* ==========================================================================
    BAR, MENU, SMOOTH ANCHORS
@@ -903,44 +693,6 @@ safe('tabs',()=>{
 });
 
 /* ==========================================================================
-   HARNESS: the agent transcript in the hero (plays, fades, loops)
-   ========================================================================== */
-let hFig=null;
-safe('harness',()=>{
-  const log=$('#hLog'),tpl=$('#hSteps'),box=$('#harness'),state=$('#hState'),view=$('#hView');
-  const steps=[...tpl.content.children];
-  hFig=makeFig($('#hCv'),{kind:'stack',params:{layers:3},zoom:.95});
-  const dimTxt=()=>{$('#hvDims').textContent=`${hFig.params.layers} files changed`};dimTxt();
-  let vis=true;hFig.activeFn=()=>vis;if('IntersectionObserver' in window)new IntersectionObserver(es=>{vis=es[0].isIntersecting},{threshold:.05}).observe(box);
-  const until=async()=>{while(!vis||document.hidden)await wait(300)};
-  const typeInto=async(el,txt)=>{el.textContent='';for(let i=1;i<=txt.length;i++){el.textContent=txt.slice(0,i);await wait(16)}};
-  let tBuild=-1;hFig.build=0;
-  const openView=()=>{view.classList.add('is-open');tBuild=performance.now();hFig.tBuild=tBuild};
-  if(RM){
-    steps.forEach(s=>{const li=s.cloneNode(true);log.appendChild(li)});
-    view.classList.add('is-open');hFig.build=1;hFig.yaw=.8;hFig.draw();return;
-  }
-  (async()=>{
-    for(;;){
-      for(const s of steps){
-        await until();await wait(+s.dataset.d||700);await until();
-        const li=s.cloneNode(true),res=$('.res',li);if(res)res.remove();
-        const full=li.textContent;
-        state.textContent='working…';state.classList.add('is-busy');
-        log.appendChild(li);
-        if(li.classList.contains('you')){await typeInto(li,full)}
-        if(res){await wait(320);li.appendChild(res)}
-        if(s.dataset.open)openView();
-        state.classList.remove('is-busy');state.textContent='~/project';
-      }
-      await wait(5200);box.classList.add('is-fading');await wait(650);
-      log.innerHTML='';view.classList.remove('is-open');hFig.build=0;tBuild=-1;hFig.tBuild=-1;
-      await wait(250);box.classList.remove('is-fading');
-    }
-  })();
-});
-
-/* ==========================================================================
    STORY: the pinned, scroll-scrubbed chapters
    ========================================================================== */
 let storyN=0,storyTop=0,storyRun=1;
@@ -948,45 +700,25 @@ let storyUpdate=()=>{};
 safe('story',()=>{
   const story=$('#story'),pin=$('#pin'),chaps=$$('.chap'),n=chaps.length;if(!n)return;
   storyN=n;story.style.setProperty('--n',n);
-  const stageCv=$('#stageCv'),stage=makeFig(stageCv,{kind:'stack',params:{layers:3},zoom:.8,oy:.09});
-  const rf=[];
   const hudL=$('#hudL'),hudR=$('#hudR');
   const measure=()=>{storyTop=story.getBoundingClientRect().top+scrollY;storyRun=Math.max(1,story.offsetHeight-innerHeight)};
   measure();addEventListener('resize',measure);if(document.fonts)document.fonts.ready.then(measure);
   storyGo=k=>{measure();const c=chaps[clamp(k-1,0,n-1)],land=parseFloat(c.dataset.land)||.8;scrollToY(storyTop+storyRun*((k-1+land)/n))};
 
   // --- per-chapter scrubbers (kind → fn(chapter, v) where v = 0 before, 0..1 while active, 1 after)
-  const promptEl=$('#promptText'),full=promptEl?promptEl.dataset.text:'';let typed=-1;
-  const codeLines=$$('#code span'),teeth=$('#teeth'),tOut=$('#teethOut'),codeTeeth=$('#codeTeeth');let shown=-1;
-  const checks=$$('#checks li'),rows=$$('.readout .row');let vState='';
-  const fmt=(v,d=2)=>v.toFixed(d).replace(/\B(?=(\d{3})+(?!\d))/g,' ').replace('-','−');
-  const readout=()=>{};
-  readout();
-  const setTeeth=v=>{v=clamp(+v||3,2,6);stage.set('stack',{layers:v});rf.forEach(f=>f.set('gear',{teeth:v}));if(tOut)tOut.textContent=v;if(codeTeeth)codeTeeth.textContent=v;readout()};
-  if(teeth)teeth.addEventListener('input',()=>setTeeth(teeth.value));
-  const scrub={
-    prompt(c,v){const k=RM?full.length:Math.floor(clamp(v*1.7,0,1)*full.length);if(k!==typed&&promptEl){typed=k;promptEl.textContent=full.slice(0,k)||'​'}},
-    script(c,v){const k=RM?codeLines.length:Math.ceil(clamp(v*2,0,1)*codeLines.length);if(k!==shown){shown=k;codeLines.forEach((l,i)=>l.classList.toggle('is-in',i<k))}},
-    verify(c,v){const s=checks.map((_,i)=>(v>.08+i*.16?'i':'-')+(v>.22+i*.2?'d':'-')).join('')+rows.map((_,i)=>v>.2+i*.2?'d':'-').join('');
-      if(s!==vState){vState=s;checks.forEach((l,i)=>{l.classList.toggle('is-in',v>.08+i*.16||RM);l.classList.toggle('is-done',v>.22+i*.2||RM)});rows.forEach((r,i)=>r.classList.toggle('is-done',v>.2+i*.2||RM))}}
-  };
-  let cur=-1,mx=0;
-  addEventListener('pointermove',e=>{mx=(e.clientX/innerWidth-.5)},{passive:true});
-  storyUpdate=(t)=>{
-    if(cur>=0&&!stage.activeFn())return;
+  const lists=chaps.map(c=>$$('.checks li',c));const lState=chaps.map(()=>'');
+  // each list of points is ticked off as its chapter goes by
+  const tick=(j,v)=>{const items=lists[j],s=items.map((_,i)=>(v>.08+i*.16?'i':'-')+(v>.22+i*.2?'d':'-')).join('');
+    if(s!==lState[j]){lState[j]=s;items.forEach((l,i)=>{l.classList.toggle('is-in',v>.08+i*.16||RM);l.classList.toggle('is-done',v>.22+i*.2||RM)})}};
+  let cur=-1;
+  storyUpdate=()=>{
+    if(cur>=0&&!inView())return;
     const f=clamp((scrollY-storyTop)/storyRun,0,1)*n,i=Math.min(n-1,Math.floor(f)),lp=f-i;
     if(i!==cur){cur=i;chaps.forEach((c,j)=>{const on=j===i;c.classList.toggle('on',on);on?c.removeAttribute('inert'):c.setAttribute('inert','');c.setAttribute('aria-hidden',!on)});
       const c=chaps[i];hudL.textContent=c.dataset.label||'';hudR.textContent=c.dataset.cap||'';pin.dataset.fig=c.dataset.fig||'off';pin.dataset.grid=c.dataset.grid||'dots'}
-    chaps.forEach((c,j)=>{const lv=(j<i?1:j>i?0:lp).toFixed(3);if(c._lp!==lv){c._lp=lv;c.style.setProperty('--lp',lv)}const fn=scrub[c.dataset.kind];if(fn)fn(c,RM?1:(j<i?1:j>i?0:lp))});
-    // stage figure
-    const mode=chaps[i].dataset.fig;
-    stage.build=RM?1:(mode==='build'?easeOut(clamp(lp*1.5,0,1)):(mode==='off'?0:1));
-    stage.yaw=.55+f*.85+(RM?0:t*.00012)+mx*.5;
-    stage.dims=mode==='solid'?clamp((lp-.5)*4,0,1):0;
-    rf.forEach((r,k)=>{r.build=1;r.yaw=stage.yaw+(k?1.1:.4)});
+    chaps.forEach((c,j)=>{const lv=(j<i?1:j>i?0:lp).toFixed(3);if(c._lp!==lv){c._lp=lv;c.style.setProperty('--lp',lv)}tick(j,RM?1:(j<i?1:j>i?0:lp))});
   };
-  stage.activeFn=()=>{const r=story.getBoundingClientRect();return r.bottom>-100&&r.top<innerHeight+100};
-  rf.forEach(r=>r.activeFn=()=>cur===n-1&&stage.activeFn());
+  const inView=()=>{const r=story.getBoundingClientRect();return r.bottom>-100&&r.top<innerHeight+100};
   storyUpdate(0);
 });
 
@@ -1072,14 +804,9 @@ safe('reveal',()=>{
    MAIN LOOP + READY
    ========================================================================== */
 let dirty=true;addEventListener('scroll',()=>{dirty=true},{passive:true});addEventListener('resize',()=>{dirty=true});
-function frame(t){
+function frame(){
   if(dirty){dirty=false;safe('nav',navUpdate);safe('rail',railUpdate)}
-  safe('story',()=>storyUpdate(t));
-  if(hFig&&hFig.tBuild>0){const k=clamp((performance.now()-hFig.tBuild)/1800,0,1);hFig.build=easeOut(k)}
-  for(const f of figs){
-    if(f===hFig&&!RM)f.yaw=.8+t*.00022;
-    if(f.activeFn&&!f.activeFn())continue;f.draw();
-  }
+  safe('story',storyUpdate);
   requestAnimationFrame(frame);
 }
 safe('start',()=>requestAnimationFrame(frame));

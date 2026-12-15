@@ -152,6 +152,7 @@ static char_u	*oldicon = NULL;
 static int	did_set_icon = FALSE;
 
 static void may_core_dump(void);
+static void exec_shell_cmd(char_u *cmd);
 
 typedef int waitstatus;
 static int  WaitForChar(long msec, int *interrupted, int ignore_input);
@@ -3730,7 +3731,28 @@ mch_exit(int r)
     free_all_mem();
 #endif
 
+    // ":updateFromSource" wants a command to run in this terminal.
+    if (exit_exec_cmd != NULL && deadly_signal == 0)
+	exec_shell_cmd(exit_exec_cmd);
+
     exit(r);
+}
+
+/*
+ * Run "cmd" with the shell in place of this process, the terminal is ours
+ * again.  Used by ":updateFromSource".  When this fails the caller exits.
+ */
+    static void
+exec_shell_cmd(char_u *cmd)
+{
+    int	    fd;
+
+    // What is open now (swap files, ptys, pipes) is not for the command.
+    for (fd = 3; fd < 256; ++fd)
+	close(fd);
+    execl("/bin/sh", "sh", "-c", (char *)cmd, (char *)NULL);
+    // Only gets here when /bin/sh cannot be run.
+    fprintf(stderr, "aVim: cannot run /bin/sh\n");
 }
 
     static void

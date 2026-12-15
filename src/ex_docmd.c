@@ -112,6 +112,11 @@ static void	back_to_current_window(win_T *curwin_save);
 #endif
 static void	ex_hide(exarg_T *eap);
 static void	ex_exit(exarg_T *eap);
+#ifdef FEAT_EVAL
+static void	ex_updatefromsource(exarg_T *eap);
+#else
+# define ex_updatefromsource	ex_ni
+#endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
 static void	ex_goto(exarg_T *eap);
@@ -6493,6 +6498,49 @@ ex_quit_all(exarg_T *eap)
 	getout(0);
     not_exiting(save_exiting);
 }
+
+/*
+ * ":updateFromSource": let avim#update#Command() check, ask and prepare the
+ * update.  It returns a shell command, or an empty string when there is
+ * nothing to do.  Then exit like ":qall!" does, and run that command in this
+ * terminal in place of Vim, see mch_exit().
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_updatefromsource(exarg_T *eap UNUSED)
+{
+# ifdef UNIX
+    char_u	*cmd;
+    typval_T	argv[1];
+    // Not a string literal, the name may be changed while it is evaluated.
+    char_u	func[] = "avim#update#Command";
+
+    if (cmdwin_type != 0)
+    {
+	emsg(_(e_invalid_in_cmdline_window));
+	return;
+    }
+    argv[0].v_type = VAR_UNKNOWN;
+    cmd = call_func_retstr(func, 0, argv);
+    if (cmd == NULL || *cmd == NUL)
+    {
+	vim_free(cmd);
+	return;
+    }
+    if (before_quit_all(eap) == FAIL)
+    {
+	vim_free(cmd);
+	return;
+    }
+    vim_free(exit_exec_cmd);
+    exit_exec_cmd = cmd;
+    exiting = TRUE;
+    getout(0);
+# else
+    emsg(_(e_updatefromsource_is_only_available_on_unix));
+# endif
+}
+#endif
 
 /*
  * ":close": close current window, unless it is the last one

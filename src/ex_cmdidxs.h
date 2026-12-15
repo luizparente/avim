@@ -26,11 +26,11 @@ static const unsigned short cmdidxs1[26] =
   /* s */ 407,
   /* t */ 477,
   /* u */ 524,
-  /* v */ 536,
-  /* w */ 557,
-  /* x */ 572,
-  /* y */ 582,
-  /* z */ 583
+  /* v */ 537,
+  /* w */ 558,
+  /* x */ 573,
+  /* y */ 583,
+  /* z */ 584
 };
 
 /*
@@ -69,4 +69,4 @@ static const unsigned char cmdidxs2[26][26] =
   /* z */ {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0 }
 };
 
-static const int command_count = 600;
+static const int command_count = 601;

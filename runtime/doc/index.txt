@@ -1,4 +1,4 @@
-*index.txt*	For Vim version 9.2.  Last change: 2026 Feb 14
+*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 15
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -1750,6 +1750,7 @@ tag		command		action ~
 |:unmenu|	:unme[nu]	remove menu
 |:unsilent|	:uns[ilent]	run a command not silently
 |:update|	:up[date]	write buffer if modified
+|:updateFromSource|	:updateF[romSource]	update aVim from the source of the master branch
 |:vglobal|	:v[global]	execute commands for not matching lines
 |:var|		:var		variable declaration in Vim9
 |:version|	:ve[rsion]	print version number and other info

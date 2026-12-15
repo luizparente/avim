@@ -3681,6 +3681,7 @@ $quote	eval.txt	/*$quote*
 :unsilent	various.txt	/*:unsilent*
 :up	editing.txt	/*:up*
 :update	editing.txt	/*:update*
+:updateFromSource	avim.txt	/*:updateFromSource*
 :v	repeat.txt	/*:v*
 :var	vim9.txt	/*:var*
 :ve	various.txt	/*:ve*
@@ -5713,6 +5714,7 @@ E997	popup.txt	/*E997*
 E998	builtin.txt	/*E998*
 E999	repeat.txt	/*E999*
 EA1	avim.txt	/*EA1*
+EA2	avim.txt	/*EA2*
 EX	intro.txt	/*EX*
 EXINIT	starting.txt	/*EXINIT*
 Elvis	intro.txt	/*Elvis*
@@ -6380,6 +6382,7 @@ avim-panels	avim.txt	/*avim-panels*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*
+avim-update	avim.txt	/*avim-update*
 avim-version	avim.txt	/*avim-version*
 avim.txt	avim.txt	/*avim.txt*
 avoid-hit-enter	version5.txt	/*avoid-hit-enter*
@@ -7883,6 +7886,7 @@ g:avim_disable	avim.txt	/*g:avim_disable*
 g:avim_harness	avim.txt	/*g:avim_harness*
 g:avim_icons	avim.txt	/*g:avim_icons*
 g:avim_leave_key	avim.txt	/*g:avim_leave_key*
+g:avim_update_url	avim.txt	/*g:avim_update_url*
 g:cargo_makeprg_params	ft_rust.txt	/*g:cargo_makeprg_params*
 g:cargo_shell_command_runner	ft_rust.txt	/*g:cargo_shell_command_runner*
 g:clojure_align_multiline_strings	indent.txt	/*g:clojure_align_multiline_strings*

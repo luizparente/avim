@@ -597,6 +597,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
     <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Not yet. Version 0.1.0 runs one agent in the Agent tab. Handling several sessions and worktrees is what aVim is for, and it is not built yet.</p></details>
     <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels stay where they are, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
     <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
+    <details class="faq-item"><summary>How do I update it?</summary><p>Type <code>:updateFromSource</code> in aVim and press Y. It builds the newest source of the master branch, installs it over the old version and starts aVim again with your files. If the build fails, the old version stays. Linux and macOS only.</p></details>
     <details class="faq-item"><summary>What does it cost?</summary><p>aVim is open source and freely distributable, under the Vim license.</p></details>
   </div>
 </section>

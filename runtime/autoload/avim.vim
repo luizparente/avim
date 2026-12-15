@@ -3,9 +3,10 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 14
+# Last Change:	2026 Dec 15
 #
-# A green ribbon at the top, and three always-visible panels:
+# A green ribbon at the top, and four panels (the two explorers share the left
+# side, one is shown at a time):
 #
 #   +--------------------------------------+
 #   | aVim                                 |
@@ -126,6 +127,11 @@ enddef
 # after three of them in a row Vim stops the timer, and the explorers would no
 # longer be updated.  So each part is on its own and errors are not reported.
 def Tick()
+  # A question that waits for an answer (":confirm", hit-enter) would be drawn
+  # over.  The next tick does it.
+  if mode(1) =~ '^r'
+    return
+  endif
   try
     Refresh()
   catch

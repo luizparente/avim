@@ -222,11 +222,34 @@ PROG_PATTERN=' -c '
 [ "${PROG_TOTAL:-0}" -ge 20 ] || PROG_TOTAL=''
 run_step "Compiling" 28 90 make -j"$JOBS"
 
+# An earlier install is moved aside while the new one is copied in, and moved
+# back when that fails or is interrupted, so that aVim keeps working.
+PREVIOUS=''
+restore_previous() {
+    if [ -n "$PREVIOUS" ] && [ -d "$PREVIOUS" ]; then
+        rm -rf "$PREFIX"
+        mv "$PREVIOUS" "$PREFIX" && printf '%swarning:%s the install failed, the version that was installed before is back in %s\n' "$Y$B" "$N" "$PREFIX" >&2
+    fi
+}
+if [ -f "$PREFIX/$STAMP" ]; then
+    rm -rf "$PREFIX.previous"
+    if mv "$PREFIX" "$PREFIX.previous" 2>/dev/null; then
+        PREVIOUS="$PREFIX.previous"
+        trap 'restore_previous; ui_cleanup' EXIT
+    else
+        warn "cannot keep the version that is installed now, there is no permission to move $PREFIX"
+    fi
+fi
 mkdir -p "$PREFIX"
 printf 'version=%s\n' "$AVIM_VERSION" > "$PREFIX/$STAMP"
 run_step "Installing in $PREFIX" 90 96 make install
 
 [ -x "$PREFIX/bin/avim" ] || die "the build finished but $PREFIX/bin/avim is missing"
+if [ -n "$PREVIOUS" ]; then
+    trap ui_cleanup EXIT
+    rm -rf "$PREVIOUS"
+    PREVIOUS=''
+fi
 
 # ---------------------------------------------------- the shell environment
 

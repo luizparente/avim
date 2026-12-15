@@ -1150,6 +1150,11 @@ EXTERN int	exiting INIT(= FALSE);
 				// still keep on running if there is a changed
 				// buffer.
 EXTERN int	really_exiting INIT(= FALSE);
+#ifdef UNIX
+// Shell command to run in this terminal in place of Vim when it has exited,
+// set by ":updateFromSource".
+EXTERN char_u	*exit_exec_cmd INIT(= NULL);
+#endif
 				// TRUE when we are sure to exit, e.g., after
 				// a deadly signal
 EXTERN int	v_dying INIT(= 0); // internal value of v:dying

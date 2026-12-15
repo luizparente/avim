@@ -94,6 +94,11 @@ the full Xcode), builds aVim from source and installs it in `~/.avim`
 is. The scripts detect your system (the Linux package manager, macOS, or a
 Windows shell such as Git Bash) and adapt.
 
+To update later, type `:updateFromSource` (`:updateF`) in aVim and press `Y`.
+It builds the newest source of the master branch, installs it over the old one
+(the old one is kept when that fails) and starts aVim again with your files.
+Linux and macOS only.
+
 Already have the source? Run `scripts/install/install.sh` (or
 `scripts\install\install.ps1`) for the same thing from your copy. To remove
 aVim and its environment variables, run `scripts/uninstall/uninstall.sh` (or

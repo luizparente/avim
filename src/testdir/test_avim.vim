@@ -12,6 +12,9 @@ func SetUp()
   " 'runtimepath' of the test is relative.
   call avim#Stop()
   call avim#commit#Reset()
+  " The same for the color script: the tests below call it after changing
+  " directory.
+  call avim#colors#TrueColorTerminal({})
   " The Main Panel starts a shell, without this it asks which harness to start.
   let g:avim_harness = &shell
   set timeoutlen=100
@@ -450,7 +453,7 @@ func Test_avim_borders()
   redraw!
 
   call assert_equal(2, &laststatus)
-  call assert_equal('#33ff33', hlget('StatusLine')[0].guifg)
+  call assert_equal('#b7c83d', hlget('StatusLine')[0].guifg)
   " all the borders have the green of the ribbon
   let ribbon = hlget('AvimRibbon')[0]
   for name in ['StatusLine', 'StatusLineNC', 'StatusLineTerm', 'StatusLineTermNC', 'VertSplit']
@@ -486,7 +489,7 @@ func Test_avim_ribbon()
   redraw!
   call assert_equal(2, &showtabline)
   call assert_match('^ aVim ', s:ScreenLine(1))
-  call assert_equal('#33ff33', hlget('AvimRibbon')[0].guibg)
+  call assert_equal('#b7c83d', hlget('AvimRibbon')[0].guibg)
   " the ribbon is all green
   let attr = screenattr(1, 1)
   call assert_equal(attr, screenattr(1, 2))
@@ -1980,7 +1983,7 @@ func Test_avim_mode_label()
   " the label is in the status line of the Built-In Terminal, in the corner
   call assert_equal('%=%{%avim#ModeLabel()%}', getwinvar(panels.term, '&statusline'))
   " colors: green like the ribbon, red and blue
-  call assert_match('guifg=#33ff33', execute('hi AvimModeStandard'))
+  call assert_match('guifg=#b7c83d', execute('hi AvimModeStandard'))
   call assert_match('guifg=#ff2b2b', execute('hi AvimModeInput'))
   call assert_match('guifg=#2b7bff', execute('hi AvimModeSelect'))
   " the status line is redrawn when the mode changes
@@ -2105,4 +2108,255 @@ func Test_avim_commit_dialog_message_control_characters()
   call avim#commit#Render()
   call assert_equal('abcd', s:Dlg()[8])
   call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" Colors {{{1
+
+" The groups that use a color of the palette of the terminal (the first 16 of
+" them, which a terminal theme changes), or a name that is not a number.
+func s:TerminalPaletteGroups(pattern = '')
+  let found = []
+  for hl in hlget()
+    if hl.name !~ a:pattern
+      continue
+    endif
+    for key in ['ctermfg', 'ctermbg']
+      if has_key(hl, key) && (hl[key] !~ '^\d\+$' || str2nr(hl[key]) < 16)
+        call add(found, hl.name .. ' ' .. key .. '=' .. hl[key])
+      endif
+    endfor
+  endfor
+  return found
+endfunc
+
+" Back to the colors that the other tests expect.
+func s:ResetColors()
+  colorscheme default
+  unlet! g:colors_name g:terminal_ansi_colors
+  silent! autocmd! avim_colors
+  set background&
+endfunc
+
+" The names of the environment variables that tell the terminal, and their
+" values, to be able to put them back.
+let s:env_names = ['COLORTERM', 'TERM', 'TERM_PROGRAM', 'TMUX', 'STY',
+      \ 'WT_SESSION', 'KITTY_WINDOW_ID', 'KONSOLE_VERSION', 'WEZTERM_EXECUTABLE',
+      \ 'GHOSTTY_RESOURCES_DIR', 'VTE_VERSION']
+
+func s:SaveEnv()
+  return map(copy(s:env_names), {_, n -> [n, getenv(n)]})
+endfunc
+
+func s:RestoreEnv(saved)
+  for [name, value] in a:saved
+    call setenv(name, value)
+  endfor
+endfunc
+
+" The "avim" color scheme and the groups of the panels never use a color of
+" the palette of the terminal, which a terminal theme changes.  Only the
+" colors with an index of 16 or more, or RGB values, stay as they are.
+func Test_avim_colors_are_not_the_terminal_palette()
+  colorscheme avim
+  call assert_equal('avim', g:colors_name)
+  call assert_equal('dark', &background)
+  call avim#colors#DefineUI()
+  call assert_equal([], s:TerminalPaletteGroups())
+
+  " The text has colors of its own, also in the terminal without RGB colors.
+  let normal = hlget('Normal')[0]
+  call assert_equal('#16181d', normal.guibg)
+  call assert_equal('#abb2bf', normal.guifg)
+  call assert_equal('234', normal.ctermbg)
+  call assert_equal('249', normal.ctermfg)
+  " the ribbon and the borders are the green of aVim
+  call assert_equal('#b7c83d', hlget('AvimRibbon')[0].guibg)
+  call assert_equal('149', hlget('AvimRibbon')[0].ctermbg)
+  call assert_equal('149', hlget('StatusLine')[0].ctermfg)
+  call assert_equal('149', hlget('VertSplit')[0].ctermfg)
+  call assert_equal('149', hlget('AvimModeStandard')[0].ctermfg)
+
+  " the colors of the Built-In Terminal
+  call assert_equal(16, len(g:terminal_ansi_colors))
+  call assert_equal(['#1e2127', '#e06c75'], g:terminal_ansi_colors[:1])
+  call assert_equal('Normal', hlget('Terminal')[0].linksto)
+
+  call s:ResetColors()
+endfunc
+
+" The colors of the panels stay the same after another color scheme was
+" loaded, and none of them is a color that a terminal theme changes.
+func Test_avim_panel_colors_after_colorscheme()
+  call avim#Setup()
+  for name in ['desert', 'avim', 'default']
+    exe 'colorscheme' name
+    call assert_equal([], s:TerminalPaletteGroups('^\(Avim\|StatusLine\|VertSplit\|TabLine\)'), name)
+    call assert_equal('149', hlget('StatusLineNC')[0].ctermfg, name)
+    call assert_equal('149', hlget('TabLineFill')[0].ctermbg, name)
+    call assert_equal('149', hlget('AvimTabActive')[0].ctermfg, name)
+    call assert_equal('196', hlget('AvimModeInput')[0].ctermfg, name)
+    call assert_equal('33', hlget('AvimModeSelect')[0].ctermfg, name)
+  endfor
+  call s:ResetColors()
+endfunc
+
+" The Built-In Terminal only gets the colors of the scheme when the user has
+" no list of their own, and not after another scheme was loaded.
+func Test_avim_terminal_ansi_colors()
+  let mine = repeat(['#123456'], 16)
+  let g:terminal_ansi_colors = mine
+  colorscheme avim
+  call assert_equal(mine, g:terminal_ansi_colors)
+  call s:ResetColors()
+
+  colorscheme avim
+  call assert_equal(16, len(g:terminal_ansi_colors))
+  call assert_notequal(mine, g:terminal_ansi_colors)
+  " reloaded, for instance when 'background' changes
+  colorscheme avim
+  call assert_equal('#1e2127', g:terminal_ansi_colors[0])
+  " another scheme does not get the list of this one
+  colorscheme default
+  call assert_false(exists('g:terminal_ansi_colors'))
+  call s:ResetColors()
+endfunc
+
+" Terminals that are known to draw 24-bit colors, and the ones that are not or
+" that are not known.
+func Test_avim_true_color_terminal()
+  let yes = [
+        \ {'COLORTERM': 'truecolor', 'TERM': 'xterm-256color'},
+        \ {'COLORTERM': '24bit'},
+        \ {'COLORTERM': 'TrueColor'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'ghostty'},
+        \ {'TERM': 'xterm-ghostty'},
+        \ {'TERM': 'xterm-kitty'},
+        \ {'TERM': 'alacritty'},
+        \ {'TERM': 'wezterm'},
+        \ {'TERM': 'foot'},
+        \ {'TERM': 'xterm-direct'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'iTerm.app'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'WezTerm'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'vscode'},
+        \ {'TERM': 'xterm-256color', 'WT_SESSION': 'a-b-c'},
+        \ {'TERM': 'xterm-256color', 'KITTY_WINDOW_ID': '1'},
+        \ {'TERM': 'xterm-256color', 'KONSOLE_VERSION': '230804'},
+        \ {'TERM': 'xterm-256color', 'WEZTERM_EXECUTABLE': '/usr/bin/wezterm'},
+        \ {'TERM': 'xterm-256color', 'GHOSTTY_RESOURCES_DIR': '/usr/share/ghostty'},
+        \ {'TERM': 'xterm-256color', 'VTE_VERSION': '7603'},
+        \ {'TERM': 'screen-256color', 'TMUX': '/tmp/tmux-1/default,1,0', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'tmux-direct', 'TMUX': '/tmp/tmux-1/default,1,0'},
+        \ ]
+  for env in yes
+    call assert_true(avim#colors#TrueColorTerminal(env), string(env))
+  endfor
+
+  let no = [
+        \ {},
+        \ {'TERM': 'xterm-256color'},
+        \ {'TERM': 'xterm'},
+        \ {'TERM': 'xterm-256color', 'VTE_VERSION': '3000'},
+        \ {'TERM': 'xterm-256color', 'COLORTERM': 'yes'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'Apple_Terminal'},
+        \ {'TERM': 'xterm-256color', 'TERM_PROGRAM': 'Apple_Terminal', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'linux', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'dumb', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'vt100', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'rxvt-unicode-256color', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'screen-256color', 'STY': '1234.pts-0.host', 'COLORTERM': 'truecolor'},
+        \ {'TERM': 'screen', 'STY': '1234.pts-0.host'},
+        \ {'TERM': 'tmux-256color', 'TMUX': '/tmp/tmux-1/default,1,0'},
+        \ {'TERM': 'tmux-256color', 'TMUX': '/tmp/tmux-1/default,1,0', 'TERM_PROGRAM': 'ghostty'},
+        \ {'TERM': 'tmux-256color', 'TMUX': '/tmp/tmux-1/default,1,0', 'WT_SESSION': 'a-b-c'},
+        \ ]
+  for env in no
+    call assert_false(avim#colors#TrueColorTerminal(env), string(env))
+  endfor
+endfunc
+
+" g:avim_termguicolors "on" and "off", and a 'termguicolors' that the user
+" set is left alone.
+func Test_avim_true_color_option()
+  CheckFeature termguicolors
+  CheckNotGui
+  let saved = s:SaveEnv()
+  call setenv('TERM', 'xterm-256color')
+  call setenv('COLORTERM', 'truecolor')
+  try
+    set notermguicolors
+    let g:avim_termguicolors = 'off'
+    call avim#colors#SetupTrueColor()
+    call assert_false(&termguicolors)
+
+    let g:avim_termguicolors = v:false
+    call avim#colors#SetupTrueColor()
+    call assert_false(&termguicolors)
+
+    " "set notermguicolors" above is a choice of the user, "auto" keeps it
+    let g:avim_termguicolors = 'auto'
+    call avim#colors#SetupTrueColor()
+    call assert_false(&termguicolors)
+    unlet g:avim_termguicolors
+    call avim#colors#SetupTrueColor()
+    call assert_false(&termguicolors)
+
+    let g:avim_termguicolors = 'on'
+    call avim#colors#SetupTrueColor()
+    call assert_true(&termguicolors)
+    " it is not turned off, also not by "off"
+    let g:avim_termguicolors = 'off'
+    call avim#colors#SetupTrueColor()
+    call assert_true(&termguicolors)
+  finally
+    set notermguicolors
+    unlet! g:avim_termguicolors
+    call s:RestoreEnv(saved)
+  endtry
+endfunc
+
+" Start aVim in a terminal with the environment "env", and return the value
+" of 'termguicolors' and the name of the color scheme.
+func s:StartedColors(env, vimargs = '')
+  let unset = join(map(filter(copy(s:env_names), {_, n -> n != 'TERM'}),
+        \ {_, n -> '-u ' .. n}))
+  let buf = RunVimInTerminal('', #{rows: 24, cols: 100, wait_for_ruler: 0,
+        \ cmd: 'env ' .. unset .. ' ' .. a:env .. ' ' .. GetVimProg()
+        \ .. ' -u NORC -N -U NONE -i NONE --cmd "set t_u7=" ' .. a:vimargs})
+  call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))})
+  call delete('Xcolors')
+  " The cursor is in a terminal that has a shell, leave it to type a command.
+  call term_sendkeys(buf, "\<C-\>\<C-N>:call writefile([string(&termguicolors), g:colors_name, hlget('Normal')[0].guibg], 'Xcolors')\<CR>")
+  call WaitForAssert({-> assert_true(filereadable('Xcolors') && len(readfile('Xcolors')) == 3)})
+  let result = readfile('Xcolors')
+  call delete('Xcolors')
+  call term_sendkeys(buf, ":qall!\<CR>")
+  call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))})
+  exe buf .. 'bwipe!'
+  return result
+endfunc
+
+" At startup the RGB colors are used in a terminal that can draw them, the
+" fixed colors of the 256 color palette otherwise, and the color scheme is
+" the one of aVim unless the vimrc chose one.
+func Test_avim_colors_at_startup()
+  CheckRunVimInTerminal
+  CheckUnix
+  CheckNotGui
+  CheckFeature termguicolors
+  CheckExecutable env
+
+  call assert_equal(['1', 'avim', '#16181d'], s:StartedColors('COLORTERM=truecolor TERM=xterm-256color'))
+  call assert_equal(['1', 'avim', '#16181d'], s:StartedColors('TERM_PROGRAM=ghostty TERM=xterm-256color'))
+  call assert_equal(['0', 'avim', '#16181d'], s:StartedColors('TERM=xterm-256color'))
+  call assert_equal(['0', 'avim', '#16181d'], s:StartedColors('COLORTERM=truecolor TERM=linux'))
+  " not when the user chose
+  call assert_equal(['0', 'avim', '#16181d'], s:StartedColors('COLORTERM=truecolor TERM=xterm-256color',
+        \ '--cmd "let g:avim_termguicolors = \"off\""'))
+  call assert_equal(['1', 'avim', '#16181d'], s:StartedColors('TERM=xterm-256color',
+        \ '--cmd "let g:avim_termguicolors = \"on\""'))
+  call assert_equal(['0', 'avim', '#16181d'], s:StartedColors('COLORTERM=truecolor TERM=xterm-256color',
+        \ '--cmd "set notermguicolors"'))
+  " the color scheme of the vimrc is kept
+  call assert_equal(['1', 'desert', '#333333'], s:StartedColors('COLORTERM=truecolor TERM=xterm-256color',
+        \ '--cmd "colorscheme desert"'))
 endfunc

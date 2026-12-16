@@ -7886,6 +7886,7 @@ g:avim_disable	avim.txt	/*g:avim_disable*
 g:avim_harness	avim.txt	/*g:avim_harness*
 g:avim_icons	avim.txt	/*g:avim_icons*
 g:avim_leave_key	avim.txt	/*g:avim_leave_key*
+g:avim_termguicolors	avim.txt	/*g:avim_termguicolors*
 g:avim_update_url	avim.txt	/*g:avim_update_url*
 g:cargo_makeprg_params	ft_rust.txt	/*g:cargo_makeprg_params*
 g:cargo_shell_command_runner	ft_rust.txt	/*g:cargo_shell_command_runner*

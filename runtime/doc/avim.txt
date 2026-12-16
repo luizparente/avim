@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 15
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 16
 
 
 		  aVim REFERENCE MANUAL
@@ -330,6 +330,55 @@ Your terminal must send them, which most do.
 
 ==============================================================================
 6. Colors						*avim-colors*
+
+aVim uses the "avim" color scheme.  It is loaded at startup, unless your
+|vimrc| already chose a color scheme.  The text is light gray on a dark
+background (#16181d).  Every color is an RGB value and a fixed color of the
+256 color palette.  The fixed color is never one of the first 16 colors:
+those belong to the terminal, and a terminal theme changes them.  With
+|'termguicolors'| the RGB values are used, which a terminal theme cannot
+change.  Without it the fixed colors are used.  They look the same in every
+terminal that has 256 colors.
+
+							*g:avim_termguicolors*
+'termguicolors' is turned on at startup when the terminal is known to draw
+24-bit colors.  With "auto", a value that you set yourself is left as it is.
+Set this variable in your |vimrc| to choose: >
+	let g:avim_termguicolors = 'auto'
+<	"auto" is the default.  It turns 'termguicolors' on for the terminals
+	listed below.
+	"on" turns it on in every terminal.
+	"off" leaves it off.  v:false does the same.
+
+"auto" turns it on when $COLORTERM is "truecolor" or "24bit", when $TERM
+ends in "-direct", "-truecolor" or "-24bit", and for Ghostty, kitty,
+Alacritty, WezTerm, foot, iTerm2, the terminal of VS Code, Windows Terminal,
+Konsole, and GNOME Terminal and the other terminals that use VTE 0.36 or
+later.  The console of Windows 10 version 1703 and later is included, when
+aVim was built with |+vtp|.  Ghostty can rebuild colors 16 to 255 from its
+theme.  "auto" turns 'termguicolors' on for Ghostty, so the RGB values are
+used and that rebuilding does not change them.
+
+It stays off for the Linux console, rxvt, the Terminal of macOS and GNU
+screen.  Inside |tmux| it is turned on only when $COLORTERM is "truecolor"
+or "24bit", or when $TERM ends in "-direct".  tmux has to pass the colors
+through: >
+	set -as terminal-features ',*:RGB'
+<	Over SSH, $COLORTERM is often not set.  The fixed colors of the 256
+color palette are used then.  Set g:avim_termguicolors to "on" when you
+know the terminal can draw 24-bit colors.
+
+A terminal can still change an RGB color that is close to another one, so
+that the two stay apart.  That is off unless you turn it on:
+"minimum-contrast" in Ghostty, "Minimum contrast" in iTerm2,
+"adjustIndistinguishableColors" in Windows Terminal and
+"terminal.integrated.minimumContrastRatio" in VS Code.  aVim cannot turn
+these off.
+
+The Built-In Terminal uses |g:terminal_ansi_colors| for the 16 colors of the
+programs that run in it, when 'termguicolors' is on.  A list that you set
+yourself is kept.  The list of the "avim" scheme is removed when another
+color scheme is loaded.
 
 The ribbon is the 'tabline', it uses AvimRibbon.  The Diff Explorer, the tabs
 and the changes use these highlight groups.  They are defined with "default",

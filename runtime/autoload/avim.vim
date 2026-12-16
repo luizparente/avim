@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 15
+# Last Change:	2026 Dec 16
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -82,8 +82,19 @@ export def Start()
   var args = mapnew(argv(), (_, f) => fnamemodify(f, ':p'))
   var first = bufname() == '' ? '' : fnamemodify(bufname(), ':p')
   var pos = getcurpos()
+  SetupColors()
   Setup()
   OpenArgs(args, first, pos)
+enddef
+
+# The colors that a terminal theme cannot change: 24-bit colors where the
+# terminal is known to draw them, and the "avim" color scheme, unless the
+# vimrc chose a color scheme.  The groups of the panels are made by Setup().
+def SetupColors()
+  avim#colors#SetupTrueColor()
+  if !exists('g:colors_name')
+    silent! colorscheme avim
+  endif
 enddef
 
 # Open the files of the command line as tabs of the Main Panel, in the order
@@ -1067,50 +1078,9 @@ enddef
 # Colors {{{1
 
 def SetupHighlight()
-  # Text of the Diff Explorer.  "default" so that a color scheme can override.
-  highlight default AvimTitle   ctermfg=10  guifg=#33ff33 cterm=bold gui=bold
-  highlight default AvimBranch  ctermfg=176 guifg=#c678dd
-  highlight default AvimSection ctermfg=75  guifg=#61afef cterm=bold gui=bold
-  highlight default AvimCount   ctermfg=252 ctermbg=238 guifg=#abb2bf guibg=#3e4451
-  highlight default link AvimName Normal
-  highlight default AvimDir     ctermfg=244 guifg=#7f848e
-  highlight default AvimAdd     ctermfg=114 guifg=#98c379
-  highlight default AvimDel     ctermfg=204 guifg=#e06c75
-  highlight default AvimMod     ctermfg=180 guifg=#e5c07b
-  highlight default AvimNew     ctermfg=73  guifg=#56b6c2
-  highlight default AvimOther   ctermfg=176 guifg=#c678dd
-  highlight default AvimDirIcon  ctermfg=75  guifg=#61afef
-  highlight default AvimFileIcon ctermfg=114 guifg=#98c379
-  # The line with the cursor in the explorers: the green of the ribbon.  The
-  # one for when the cursor is in another panel is dim.
-  highlight default AvimSelected   ctermfg=16 ctermbg=10 guifg=#04200a guibg=#33ff33 cterm=bold gui=bold
-  highlight default AvimSelectedNC ctermbg=22 guibg=#14501a
-
-  # Main Panel tabs and the inline diffs.
-  highlight default AvimTab       ctermfg=245 ctermbg=235 guifg=#9a9a9a guibg=#1e1e1e
-  highlight default AvimTabActive ctermfg=10  ctermbg=238 guifg=#33ff33 guibg=#303030 cterm=bold gui=bold
-  highlight default AvimTabFill   ctermfg=245 ctermbg=235 guifg=#9a9a9a guibg=#1e1e1e
-  highlight default AvimDiffAdd   ctermbg=22  guibg=#0f3320
-  highlight default AvimDiffDel   ctermfg=217 ctermbg=52  guifg=#ffb3b8 guibg=#4a1519
-
-  # The label with the mode, in the bottom right corner.
-  highlight default AvimModeStandard ctermfg=10  guifg=#33ff33 cterm=bold gui=bold
-  highlight default AvimModeInput    ctermfg=196 guifg=#ff2b2b cterm=bold gui=bold
-  highlight default AvimModeSelect   ctermfg=33  guifg=#2b7bff cterm=bold gui=bold
-
-  # The green ribbon at the top.
-  highlight default AvimRibbon ctermfg=16 ctermbg=10 guifg=#04200a guibg=#33ff33 cterm=bold gui=bold
-
-  # Slim "terminal green" borders, the same green as the ribbon.  Not
-  # "default": this is the aVim look, also after ":colorscheme".
-  highlight StatusLine       ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
-  highlight StatusLineTerm   ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
-  highlight StatusLineNC     ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
-  highlight StatusLineTermNC ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
-  highlight VertSplit        ctermfg=10 ctermbg=NONE cterm=NONE guifg=#33ff33 guibg=NONE gui=NONE
-  highlight TabLine          ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
-  highlight TabLineSel       ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
-  highlight TabLineFill      ctermfg=16 ctermbg=10 cterm=bold guifg=#04200a guibg=#33ff33 gui=bold
+  # The palette is in autoload/avim/colors.vim, with the colors that a terminal
+  # theme cannot change.
+  avim#colors#DefineUI()
 enddef
 
 def SetupBorders()

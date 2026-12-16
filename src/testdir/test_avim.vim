@@ -1019,7 +1019,9 @@ func Test_avim_icons_and_colors()
   call assert_equal('AvimFileIcon', filetypes[0])
   call assert_notequal(hlget('AvimDirIcon')[0].guifg, hlget('AvimFileIcon')[0].guifg)
   " the name of a directory is colored and bold, a file has the normal color
-  call assert_equal('#61afef', hlget('AvimSection')[0].guifg)
+  call assert_equal('#8174d8', hlget('AvimSection')[0].guifg)
+  call assert_equal('#8174d8', hlget('AvimDirIcon')[0].guifg)
+  call assert_equal('104', hlget('AvimSection')[0].ctermfg)
   call assert_equal('Normal', hlget('AvimName')[0].linksto)
 endfunc
 
@@ -2169,6 +2171,10 @@ func Test_avim_colors_are_not_the_terminal_palette()
   call assert_equal('#abb2bf', normal.guifg)
   call assert_equal('234', normal.ctermbg)
   call assert_equal('249', normal.ctermfg)
+  " language keywords are the Keyword color of Visual Studio's dark theme
+  let statement = hlget('Statement')[0]
+  call assert_equal('#569cd6', statement.guifg)
+  call assert_equal('74', statement.ctermfg)
   " the ribbon and the borders are the green of aVim
   call assert_equal('#b7c83d', hlget('AvimRibbon')[0].guibg)
   call assert_equal('149', hlget('AvimRibbon')[0].ctermbg)

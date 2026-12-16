@@ -42,7 +42,13 @@ const PALETTE: dict<list<any>> = {
   cyan: ['#56b6c2', 73],
   blue: ['#61afef', 75],
   purple: ['#c678dd', 176],
+  # "Keyword" in Visual Studio's dark theme, for code text only.
+  # Control-flow words are a lighter lavender there; Vim keeps every
+  # keyword in one group.
+  keyword: ['#569cd6', 74],
   # the Diff Explorer and the tabs
+  # the name and the icon of a directory
+  dir: ['#8174d8', 104],
   count_fg: ['#abb2bf', 252],
   count_bg: ['#3e4451', 238],
   tab_fg: ['#9a9a9a', 245],
@@ -96,7 +102,7 @@ export def Define()
     ['String', 'green', '', 'NONE'],
     ['Identifier', 'red', '', 'NONE'],
     ['Function', 'blue', '', 'NONE'],
-    ['Statement', 'purple', '', 'NONE'],
+    ['Statement', 'keyword', '', 'NONE'],
     ['PreProc', 'cyan', '', 'NONE'],
     ['Type', 'yellow', '', 'NONE'],
     ['Special', 'dark_red', '', 'NONE'],
@@ -186,7 +192,7 @@ export def DefineUI()
   # The Diff Explorer.  "default" so that a color scheme can override.
   Hl('AvimTitle', 'brand', '', 'bold', true)
   Hl('AvimBranch', 'purple', '', 'NONE', true)
-  Hl('AvimSection', 'blue', '', 'bold', true)
+  Hl('AvimSection', 'dir', '', 'bold', true)
   Hl('AvimCount', 'count_fg', 'count_bg', 'NONE', true)
   highlight default link AvimName Normal
   Hl('AvimDir', 'dim', '', 'NONE', true)
@@ -195,7 +201,7 @@ export def DefineUI()
   Hl('AvimMod', 'yellow', '', 'NONE', true)
   Hl('AvimNew', 'cyan', '', 'NONE', true)
   Hl('AvimOther', 'purple', '', 'NONE', true)
-  Hl('AvimDirIcon', 'blue', '', 'NONE', true)
+  Hl('AvimDirIcon', 'dir', '', 'NONE', true)
   Hl('AvimFileIcon', 'green', '', 'NONE', true)
   # The line with the cursor in the explorers: the green of the ribbon.  The
   # one for when the cursor is in another panel is dim.

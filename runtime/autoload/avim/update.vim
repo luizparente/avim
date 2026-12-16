@@ -62,7 +62,16 @@ enddef
 # The directory this aVim was installed in by the aVim installer, or an empty
 # string.  The installer leaves a file in it, and puts the program in "bin".
 def InstallDir(): string
-  var exe = resolve(fnamemodify(v:progpath, ':p'))
+  var exe = v:progpath
+  # Without /proc, as on macOS, v:progpath is the bare name the shell ran,
+  # such as "avim": look it up in $PATH the way the shell did.
+  if exe != '' && exe !~ '[/\\]'
+    var found = exepath(exe)
+    if found != ''
+      exe = found
+    endif
+  endif
+  exe = resolve(fnamemodify(exe, ':p'))
   if fnamemodify(exe, ':h:t') != 'bin'
     return ''
   endif

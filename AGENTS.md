@@ -20,6 +20,42 @@ additional scripting interfaces.
 
 See `runtime/doc/develop.txt` for the high level design goals.
 
+## Rules for every change
+
+Every change an agent makes in this repository is bound by these rules.
+They outrank convenience, a smaller diff that only works on one machine,
+and a fix left unfinished.
+
+- **Linux, macOS, and Windows.**  The change must work on all three.  No
+  platform may be left behind.  Use the portable interfaces already in the
+  tree (`mch_*`, `vim_*`, and the existing feature macros).  Behavior that
+  needs a platform-specific path must be implemented for the other two in
+  the same change.  Do not finish a change that would fail the Linux,
+  macOS, or Windows CI jobs (`.github/workflows/ci-linux.yml`,
+  `ci-macos.yml`, `ci-windows.yml`).  Other systems Vim already builds on
+  stay working too.
+- **Verified, and without bugs.**  The change must be verified, and you
+  must be able to guarantee it works.  Build it.  Run the tests that cover
+  the behavior you changed and the tests for behavior that change can
+  affect.  Read the output.  A change that has not been built and run is
+  not done.  A bug found along the way belongs to this change: fix it
+  before stopping.  Do not leave a known failure, a flaky result, or a
+  case you did not check.  Run that verification on every platform you
+  can run here.  For a platform you cannot run, read the code paths and
+  the tests CI runs there and make those correct before you finish.  A
+  platform you did not execute is still a platform the change must work
+  on.
+- **Surgical.**  Make only the edits necessary for the requested behavior.
+  Do not rewrite a function, reformat untouched lines, rename for taste, or
+  refactor a caller when a smaller edit produces the same result.
+  Unrelated cleanups stay out of the change.
+- **Nothing that already works may break.**  Existing behavior stays, on
+  every platform, including paths that have no test yet.  A fix for one
+  case must leave every other working case working.  If an edit would
+  change behavior outside its purpose, keep the old behavior.  Cover the
+  behavior you changed with a regression test so a later edit cannot drop
+  it silently.
+
 ## Build and test
 
     # Full build on Unix/Linux (from src/):
@@ -345,8 +381,11 @@ the disclosure process described there.
 ## Before submitting
 
 1. Commit message follows the format above.
-2. All modified code compiles without new warnings.
-3. Tests pass, and new functionality has regression tests.
+2. All modified code compiles without new warnings on Linux, macOS, and
+   Windows.
+3. Relevant tests pass on those platforms, and the changed behavior has a
+   regression test.  The change introduces no bug and breaks nothing that
+   already worked.
 4. Documentation is updated for user-visible changes.
 5. Signed-off-by is present.
 6. Diff contains only changes relevant to the stated problem —
@@ -360,6 +399,8 @@ the disclosure process described there.
    errors or leaks.
 
 ## When in doubt
+
+**Rules for every change** is binding.  In addition:
 
 - Make the smallest possible change to achieve the goal. Do not rewrite
   entire files or functions when a targeted edit suffices.

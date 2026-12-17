@@ -3,7 +3,7 @@ vim9script
 # aVim: the Commit Dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 16
+# Last Change:	2026 Dec 17
 #
 # A modal dialog in the middle of the screen with a drop shadow:
 #
@@ -94,6 +94,11 @@ var cw = 0
 var hf = 0
 var ht = 0
 var was_terminal = false
+# The "cursor visible" sequence, kept while the dialog is open.  The message
+# draws its own caret.  The terminal cursor would otherwise sit on top of the
+# popup, on whichever cell the window behind it was using.
+var saved_t_ve = ''
+var cursor_hidden = false
 # Whether the button also pushes.  Off every time the dialog opens.
 var also_push = false
 # The push arguments, without the leading "git", chosen before anything runs.
@@ -110,6 +115,28 @@ var error_lines: list<string> = []
 # be scrolled again.
 var error_top = 1
 
+# Hide the terminal cursor.  The next redraw sends the "cursor invisible"
+# sequence and then an empty "cursor visible" sequence, so the cursor stays
+# away.  Terminals on Linux, macOS and Windows use this sequence.
+def HideCursor()
+  if cursor_hidden
+    return
+  endif
+  saved_t_ve = &t_ve
+  &t_ve = ''
+  cursor_hidden = true
+enddef
+
+# Put the terminal cursor sequence back.  The caller redraws.  Doing it here
+# would paint the cursor onto the popup for one frame.
+def ShowCursor()
+  if !cursor_hidden
+    return
+  endif
+  &t_ve = saved_t_ve
+  cursor_hidden = false
+enddef
+
 # Open the dialog.
 export def Open()
   if dialog != 0 && !empty(popup_getpos(dialog))
@@ -119,6 +146,11 @@ export def Open()
   StopRun()
   dialog = 0
   shadow = 0
+  # That close did not come through Close(), so the cursor may still be hidden.
+  if cursor_hidden
+    ShowCursor()
+    redraw
+  endif
   var lines = &lines
   if &columns < 40 || lines < 18
     echohl ErrorMsg
@@ -143,6 +175,7 @@ export def Open()
   was_terminal = mode() == 't'
 
   Measure()
+  HideCursor()
   dialog = popup_create([''], {
     zindex: 300,
     line: 1,
@@ -165,6 +198,11 @@ export def Open()
     drag: false,
     filter: Filter,
   })
+  if dialog == 0
+    ShowCursor()
+    redraw
+    return
+  endif
   shadow = popup_create([''], {
     zindex: 299,
     pos: 'topleft',
@@ -188,10 +226,17 @@ export def Close(committed: bool = false)
   # a failed push: this close is the commit dialog going away.
   DismissError()
   if dialog == 0
+    if cursor_hidden
+      ShowCursor()
+      redraw
+    endif
     return
   endif
   draft = committed ? [] : (Message() == '' ? [] : copy(msg))
   StopRun()
+  # Restore the sequence first.  The redraw that removes the popup then shows
+  # the cursor, in the window behind the dialog.
+  ShowCursor()
   popup_close(dialog)
   popup_close(shadow)
   dialog = 0
@@ -235,6 +280,7 @@ enddef
 export def Reset()
   DismissError()
   StopRun()
+  ShowCursor()
   popup_clear(true)
   dialog = 0
   shadow = 0

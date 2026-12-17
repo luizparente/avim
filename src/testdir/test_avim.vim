@@ -1289,6 +1289,31 @@ func Test_avim_commit_dialog()
   call assert_equal([], popup_list())
 endfunc
 
+" The terminal cursor is hidden while the dialog is open, so it does not draw
+" a cell on top of the popup.  The message keeps its own caret.
+func Test_avim_commit_dialog_hides_cursor()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  let save_ve = &t_ve
+  try
+    let &t_ve = 'AVIM-CURSOR'
+    call avim#commit#Open()
+    call assert_true(avim#commit#IsOpen())
+    call assert_equal('', &t_ve)
+    call feedkeys("\<Tab>", 'xt')
+    call assert_match('AvimDlgCursor', join(s:DlgTypes(9), ' '))
+    call feedkeys("\<Esc>", 'xt')
+    call assert_false(avim#commit#IsOpen())
+    call assert_equal('AVIM-CURSOR', &t_ve)
+  finally
+    call avim#commit#Close()
+    let &t_ve = save_ve
+  endtry
+endfunc
+
 " The text area: typing, new lines, deleting and the cursor.
 func Test_avim_commit_dialog_message()
   call s:SkipSmallScreen()

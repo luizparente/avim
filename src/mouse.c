@@ -2502,6 +2502,50 @@ do_mousescroll_horiz(long_u leftcol)
     return set_leftcol((colnr_T)leftcol);
 }
 
+static char_u e_avim_cannot_scroll_standard[] =
+	N_("aVim: Cannot scroll in Standard Mode. Switch to Input Mode first.");
+
+/*
+ * TRUE when the wheel is aimed at the Agent in Standard Mode.  "buf" is the
+ * buffer of the window under the pointer, or the current window when the
+ * event has no coordinates.  Terminal-Job mode is left alone: the wheel goes
+ * to the harness.
+ */
+    static int
+agent_refuses_wheel(buf_T *buf UNUSED)
+{
+#if defined(FEAT_TERMINAL) && defined(FEAT_EVAL)
+    return buf != NULL && term_in_normal_mode(buf) && buf_is_avim_agent(buf);
+#else
+    return FALSE;
+#endif
+}
+
+    static void
+agent_wheel_message(void)
+{
+    char_u  *msg = (char_u *)_(e_avim_cannot_scroll_standard);
+    int	    repeat = FALSE;
+
+    // A burst of wheel events must not stack copies of this line: that
+    // fills the message history and asks the user to press ENTER.  Show it
+    // again when it is already the status message, without a second copy.
+#ifdef FEAT_EVAL
+    repeat = STRCMP(get_vim_var_str(VV_STATUSMSG), msg) == 0;
+    if (!repeat)
+	set_vim_var_string(VV_STATUSMSG, msg, -1);
+#endif
+    if (!repeat)
+	msg_attr((char *)msg, HL_ATTR(HLF_E));
+    else
+    {
+	msg_start();
+	msg_outtrans_attr(msg, HL_ATTR(HLF_E));
+	msg_clr_eos();
+	(void)msg_end();
+    }
+}
+
 /*
  * Normal and Visual modes implementation for scrolling in direction
  * "cap->arg", which is one of the MSCR_ values.
@@ -2544,6 +2588,17 @@ nv_mousescroll(cmdarg_T *cap)
 	}
 #endif
 	curbuf = curwin->w_buffer;
+    }
+
+    // The pointer is over the Agent, and that panel is in Standard Mode.
+    // Refuse every wheel direction.  Another window under the pointer, and
+    // the Agent in Terminal-Job mode, scroll as before.
+    if (agent_refuses_wheel(curbuf))
+    {
+	agent_wheel_message();
+	curwin = old_curwin;
+	curbuf = curwin->w_buffer;
+	return;
     }
 
     // Call the common mouse scroll function shared with other modes.

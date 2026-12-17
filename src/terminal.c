@@ -2312,6 +2312,22 @@ update_snapshot(term_T *term)
 	}
     }
 
+    // The Agent snapshot keeps every blank row under the last drawn line.
+    // Dropping those rows ends the buffer early, and Terminal-Normal mode
+    // then paints "~" in the rest of the panel.
+    if (buf_is_avim_agent(term->tl_buffer))
+    {
+	while (lines_skipped > 0)
+	{
+	    --lines_skipped;
+	    if (add_empty_scrollback(term, &fill_attr, 0) == OK)
+	    {
+		add_scrollback_line_to_buffer(term, (char_u *)"", 0, 0);
+		++term->tl_scrollback_snapshot;
+	    }
+	}
+    }
+
     // Add trailing empty lines.
     for (pos.row = term->tl_scrollback.ga_len;
 	    pos.row < term->tl_scrollback_scrolled + term->tl_cursor_pos.row;

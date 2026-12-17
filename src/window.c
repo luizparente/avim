@@ -2783,6 +2783,29 @@ buf_in_avim_panel(buf_T *buf UNUSED)
 }
 
 /*
+ * Return TRUE if "buf" is the Agent: a terminal buffer marked
+ * b:avim_panel == "main".  The Built-In Terminal uses "term", and a file in
+ * the Main Panel is not a terminal, so neither is included.
+ */
+    int
+buf_is_avim_agent(buf_T *buf UNUSED)
+{
+#if defined(FEAT_EVAL) && defined(FEAT_TERMINAL)
+    dictitem_T	*di;
+
+    if (buf == NULL || buf->b_term == NULL || buf->b_vars == NULL)
+	return FALSE;
+    di = dict_find(buf->b_vars, (char_u *)"avim_panel", -1);
+    if (di == NULL || di->di_tv.v_type != VAR_STRING
+				    || di->di_tv.vval.v_string == NULL)
+	return FALSE;
+    return STRCMP(di->di_tv.vval.v_string, "main") == 0;
+#else
+    return FALSE;
+#endif
+}
+
+/*
  * Close window "win".  Only works for the current tab page.
  * If "free_buf" is TRUE related buffer may be unloaded.
  *

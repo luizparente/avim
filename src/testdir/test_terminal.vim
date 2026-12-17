@@ -2530,4 +2530,155 @@ func Test_terminal_unwraps()
   bwipe!
 endfunc
 
+" Command that prints one line and stays running, so the terminal can be put in
+" Terminal-Normal mode while the job is alive.  The rest of an 8-row screen is
+" blank.
+func s:ShortAgentCmd()
+  if has('win32')
+    return ['cmd.exe', '/d', '/c', 'echo TOP-LINE& ping -n 30 127.0.0.1 >nul']
+  endif
+  return ['sh', '-c', 'printf "TOP-LINE\n"; sleep 30']
+endfunc
+
+" Enough lines to scroll off the top of an 8-row terminal, then stay running.
+func s:LongAgentCmd()
+  if has('win32')
+    return ['cmd.exe', '/d', '/c', '(for /l %I in (1,1,20) do @echo LINE%I) & ping -n 30 127.0.0.1 >nul']
+  endif
+  return ['sh', '-c', 'n=1; while [ $n -le 20 ]; do echo LINE$n; n=$((n+1)); done; sleep 30']
+endfunc
+
+func s:WipeTerm(buf)
+  if a:buf > 0 && bufexists(a:buf)
+    silent! call remove(getbufvar(a:buf, ''), 'avim_panel')
+    exe 'bwipe! ' .. a:buf
+  endif
+endfunc
+
+func s:StartAgentTerm(cmd, panel)
+  let buf = term_start(a:cmd, {'term_rows': 8, 'term_cols': 40})
+  if a:panel != ''
+    " Set before the job paints, so the snapshot that follows is the Agent's.
+    call setbufvar(buf, 'avim_panel', a:panel)
+  endif
+  return buf
+endfunc
+
+" Blank rows under the harness belong in the Agent snapshot.  A terminal that
+" is not the Agent keeps the previous, shorter snapshot.
+func Test_terminal_agent_snapshot_keeps_blank_rows()
+  let plain = 0
+  let agent = 0
+  try
+    let plain = s:StartAgentTerm(s:ShortAgentCmd(), '')
+    call WaitForAssert({-> assert_match('TOP-LINE', term_getline(plain, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(plain))
+    let rows = term_getsize(plain)[0]
+    call assert_true(rows >= 8, 'terminal rows ' .. rows)
+    call assert_inrange(1, rows - 1, line('$'), 'non-agent snapshot dropped trailing blanks')
+
+    let agent = s:StartAgentTerm(s:ShortAgentCmd(), 'main')
+    call WaitForAssert({-> assert_match('TOP-LINE', term_getline(agent, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(agent))
+    let rows = term_getsize(agent)[0]
+    call assert_equal(rows, line('$'))
+    call assert_match('TOP-LINE', getline(1))
+    call assert_equal('', getline('$'))
+  finally
+    call s:WipeTerm(plain)
+    call s:WipeTerm(agent)
+  endtry
+endfunc
+
+" In Standard Mode the wheel over the Agent reports an error and does not
+" scroll.  Keys still move through older lines and stop at the bottom.  A
+" wheel over another window, and a wheel on a terminal that is not the Agent,
+" scroll that window.
+func Test_terminal_agent_wheel_and_scroll_limit()
+  if !has('mouse')
+    throw 'Skipped: mouse feature required'
+  endif
+
+  let save_mouse = &mouse
+  let save_so = &scrolloff
+  set mouse=a scrolloff=0
+  let buf = 0
+  let other = 0
+  try
+    let buf = s:StartAgentTerm(s:LongAgentCmd(), 'main')
+    call WaitForAssert({-> assert_match('LINE20', term_getline(buf, 1) .. term_getline(buf, 2) .. term_getline(buf, 3) .. term_getline(buf, 4) .. term_getline(buf, 5) .. term_getline(buf, 6) .. term_getline(buf, 7) .. term_getline(buf, 8))})
+    let win = bufwinid(buf)
+    let info = getwininfo(win)[0]
+
+    " Terminal-Job: the wheel belongs to the job, not to this message.
+    messages clear
+    call test_setmouse(info.winrow, info.wincol + 1)
+    call feedkeys("\<ScrollWheelDown>", 'xt')
+    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_match('running', term_getstatus(buf))
+    call assert_notmatch('normal', term_getstatus(buf))
+
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(buf))
+    let bottom = line('w0', win)
+
+    " Past the bottom, in either wheel direction, and with the page keys.
+    messages clear
+    call test_setmouse(info.winrow, info.wincol + 1)
+    call feedkeys("\<ScrollWheelDown>\<ScrollWheelUp>\<S-ScrollWheelDown>\<C-ScrollWheelUp>\<ScrollWheelLeft>\<ScrollWheelRight>", 'xt')
+    call assert_equal(bottom, line('w0', win))
+    call assert_match('Cannot scroll in Standard Mode. Switch to Input Mode first.', execute('messages'))
+    call assert_match('Cannot scroll in Standard Mode. Switch to Input Mode first.', v:statusmsg)
+    call feedkeys("\<C-E>\<C-D>", 'xt')
+    call assert_equal(bottom, line('w0', win))
+
+    " Older lines are still reachable from the keyboard.
+    call feedkeys("\<C-Y>", 'xt')
+    call assert_true(line('w0', win) < bottom)
+    let held = line('w0', win)
+
+    " A vertical split keeps the terminal height.  The pointer over that
+    " window scrolls it, and the Agent does not move.
+    messages clear
+    rightbelow 30vnew
+    let other = win_getid()
+    call setline(1, range(1, 40))
+    normal! gg
+    let oinfo = getwininfo(other)[0]
+    call test_setmouse(oinfo.winrow, oinfo.wincol + 1)
+    call feedkeys("\<ScrollWheelDown>", 'xt')
+    call assert_true(line('w0', other) > 1)
+    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_equal(held, line('w0', win))
+
+    " The pointer back over the Agent, while this other window is current.
+    let info = getwininfo(win)[0]
+    messages clear
+    call test_setmouse(info.winrow, info.wincol + 1)
+    call feedkeys("\<ScrollWheelDown>", 'xt')
+    call assert_equal(held, line('w0', win))
+    " :messages clear drops the history entry.  The status message is the
+    " same line, shown again without a second copy.
+    call assert_match('Cannot scroll in Standard Mode', v:statusmsg)
+
+    " The Built-In Terminal mark is not the Agent: the wheel scrolls it.
+    call setbufvar(buf, 'avim_panel', 'term')
+    messages clear
+    call test_setmouse(info.winrow, info.wincol + 1)
+    let held = line('w0', win)
+    call feedkeys("\<ScrollWheelUp>", 'xt')
+    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_true(line('w0', win) < held)
+  finally
+    if other > 0 && win_id2win(other) > 0
+      noautocmd execute win_id2win(other) .. 'close!'
+    endif
+    call s:WipeTerm(buf)
+    let &mouse = save_mouse
+    let &scrolloff = save_so
+  endtry
+endfunc
+
 " vim: shiftwidth=2 sts=2 expandtab

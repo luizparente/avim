@@ -2028,6 +2028,49 @@ scrolldown(
 }
 
 /*
+ * The Agent in Terminal-Normal mode is a snapshot of the harness screen.
+ * Keep its last line on the bottom row: a higher topline lifts that line
+ * and fills the rest of the panel with "~".
+ */
+    static void
+limit_agent_topline(void)
+{
+#if defined(FEAT_TERMINAL) && defined(FEAT_EVAL)
+    linenr_T	lnum;
+    int		used;
+    int		height;
+
+    if (!term_in_normal_mode(curbuf) || !buf_is_avim_agent(curbuf))
+	return;
+
+    height = curwin->w_height;
+    if (height <= 0)
+	return;
+
+    lnum = curbuf->b_ml.ml_line_count;
+    if (lnum < 1)
+	return;
+
+    // Walk up from the last line until one window of screen rows is filled.
+    used = plines_nofill(lnum);
+    while (lnum > 1 && used < height)
+    {
+	int h = plines_nofill(lnum - 1);
+
+	if (used + h > height)
+	    break;
+	used += h;
+	--lnum;
+    }
+    if (curwin->w_topline > lnum)
+    {
+	curwin->w_topline = lnum;
+	curwin->w_skipcol = 0;
+    }
+#endif
+}
+
+/*
  * Scroll the current window up by "line_count" logical lines.  "CTRL-E"
  */
     void
@@ -2137,6 +2180,8 @@ scrollup(
 	// Make sure w_topline is at the first of a sequence of folded lines.
 	(void)hasFolding(curwin->w_topline, &curwin->w_topline, NULL);
 #endif
+
+    limit_agent_topline();
 
     curwin->w_valid &= ~(VALID_WROW|VALID_CROW|VALID_BOTLINE);
     if (curwin->w_cursor.lnum < curwin->w_topline)

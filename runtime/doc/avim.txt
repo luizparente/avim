@@ -145,6 +145,14 @@ Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
 mode, so that the Main Panel and the Built-In Terminal keep updating while the
 cursor is in another panel.
 
+The Agent in Standard Mode shows the screen the harness last drew, including
+the blank rows under that screen, so the panel does not end in "~" lines.
+Keys that scroll this screen stop when its last line is on the bottom row.
+The mouse wheel does not scroll it while the pointer is over the Agent.
+The error is "aVim: Cannot scroll in Standard Mode. Switch to Input Mode
+first."  Press "i" or "a" to enter Input Mode, where the wheel scrolls the
+harness.  A wheel over another panel scrolls that panel.
+
 						*avim-no-close* *EA1*
 A panel cannot be closed.  Every command that would close a panel fails with
 "EA1: Cannot close an aVim panel": `:quit`, `:close`, `:hide`, `:only` when

@@ -29,6 +29,7 @@ int last_window(void);
 int one_window(void);
 int win_is_avim_panel(win_T *win);
 int buf_in_avim_panel(buf_T *buf);
+int buf_is_avim_agent(buf_T *buf);
 int win_close(win_T *win, int free_buf);
 void trigger_tabclosedpre(tabpage_T *tp);
 void snapshot_windows_scroll_size(void);

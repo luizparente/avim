@@ -207,6 +207,20 @@ static void update_system_term(term_T *term);
 
 static void handle_postponed_scrollback(term_T *term);
 
+// A window that was showing the Agent when new output arrived.
+typedef struct {
+    win_T	*wp;
+    linenr_T	topline;
+    linenr_T	lnum;
+    colnr_T	col;
+    int		follow;		// topline was on the live screen
+    linenr_T	rel_top;	// topline relative to that screen
+    linenr_T	rel_lnum;	// cursor relative to that screen
+} agent_view_T;
+
+static agent_view_T *agent_remember_view(term_T *term, int *count);
+static void agent_restore_view(term_T *term, agent_view_T *views, int count);
+
 // The character that we know (or assume) that the terminal expects for the
 // backspace key.
 static int term_backspace_char = BS;
@@ -1537,7 +1551,29 @@ write_to_term(buf_T *buffer, char_u *msg, channel_T *channel)
     }
     ch_log(channel, "writing %d bytes to terminal", (int)len);
     cursor_off();
-    term_write_job_output(term, msg, len);
+    // Remember the view first.  Writing the output scrolls lines into the
+    // buffer while the Agent is in Terminal-Normal mode, and that moves the
+    // cursor before the screen can be put back.
+    {
+	int		refresh_agent = term->tl_normal_mode
+					    && buf_is_avim_agent(buffer);
+	int		view_count = 0;
+	agent_view_T	*views = NULL;
+
+	if (refresh_agent)
+	    views = agent_remember_view(term, &view_count);
+	term_write_job_output(term, msg, len);
+	if (refresh_agent)
+	{
+	    // Terminal-Normal shows the buffer, not the vterm.  Copy the
+	    // screen the harness just drew into that buffer.  A window that
+	    // has been scrolled into older lines keeps its place.
+	    may_move_terminal_to_buffer(term, FALSE);
+	    agent_restore_view(term, views, view_count);
+	    vim_free(views);
+	    redraw_buf_later(buffer, UPD_NOT_VALID);
+	}
+    }
 
 #ifdef FEAT_GUI
     if (term->tl_system)
@@ -1548,9 +1584,11 @@ write_to_term(buf_T *buffer, char_u *msg, channel_T *channel)
     }
     else
 #endif
-    // In Terminal-Normal mode we are displaying the buffer, not the terminal
-    // contents, thus no screen update is needed.
-    if (!term->tl_normal_mode)
+    // In Terminal-Normal mode the buffer is what is shown, so a terminal keeps
+    // the snapshot from when that mode was entered.  The Agent is the
+    // exception: its snapshot was just brought up to date, and it is drawn
+    // whether or not the cursor is in that window.
+    if (!term->tl_normal_mode || buf_is_avim_agent(buffer))
     {
 	// Don't use update_screen() when editing the command line, it gets
 	// cleared.
@@ -2365,6 +2403,122 @@ for_all_windows_and_curwin(win_T **wp, int *did_curwin)
     if (*wp == curwin)
 	*did_curwin = TRUE;
     return TRUE;
+}
+
+/*
+ * Where each window of the Agent was looking, before output changes the
+ * buffer.  A window scrolled into older lines is not following the live
+ * screen.
+ */
+    static agent_view_T *
+agent_remember_view(term_T *term, int *count)
+{
+    win_T	    *wp = NULL;
+    int		    did_curwin = FALSE;
+    int		    n = 0;
+    int		    i;
+    linenr_T	    base;
+    agent_view_T    *views;
+
+    *count = 0;
+    if (term->tl_buffer == NULL)
+	return NULL;
+    while (for_all_windows_and_curwin(&wp, &did_curwin))
+	if (wp->w_buffer == term->tl_buffer)
+	    ++n;
+    if (n == 0)
+	return NULL;
+    views = ALLOC_CLEAR_MULT(agent_view_T, n);
+    if (views == NULL)
+	return NULL;
+
+    base = term->tl_buffer_scrolled + 1;
+    wp = NULL;
+    did_curwin = FALSE;
+    i = 0;
+    while (for_all_windows_and_curwin(&wp, &did_curwin))
+    {
+	if (wp->w_buffer != term->tl_buffer)
+	    continue;
+	views[i].wp = wp;
+	views[i].topline = wp->w_topline;
+	views[i].lnum = wp->w_cursor.lnum;
+	views[i].col = wp->w_cursor.col;
+	views[i].follow = wp->w_topline >= base;
+	views[i].rel_top = wp->w_topline - base;
+	views[i].rel_lnum = wp->w_cursor.lnum - base;
+	++i;
+    }
+    *count = i;
+    return views;
+}
+
+/*
+ * Put back the view remembered by agent_remember_view().  A window that was
+ * following the live screen stays on that screen.  A window that had been
+ * scrolled into older lines keeps those lines.
+ */
+    static void
+agent_restore_view(term_T *term, agent_view_T *views, int count)
+{
+    int		i;
+    win_T	*save_curwin;
+    linenr_T	base;
+    linenr_T	last;
+    linenr_T	top;
+    linenr_T	lnum;
+
+    if (views == NULL || term->tl_buffer == NULL)
+	return;
+    base = term->tl_buffer_scrolled + 1;
+    last = term->tl_buffer->b_ml.ml_line_count;
+    if (last < 1)
+	last = 1;
+    save_curwin = curwin;
+    for (i = 0; i < count; ++i)
+    {
+	win_T *wp = views[i].wp;
+
+	if (!win_valid(wp) || wp->w_buffer != term->tl_buffer)
+	    continue;
+	if (views[i].follow)
+	{
+	    top = base + views[i].rel_top;
+	    lnum = base + views[i].rel_lnum;
+	    // The cursor was in the history while the view showed the live
+	    // screen.  Keep the view on the live screen.
+	    if (views[i].rel_lnum < 0)
+		lnum = base;
+	}
+	else
+	{
+	    top = views[i].topline;
+	    lnum = views[i].lnum;
+	}
+	if (top < 1)
+	    top = 1;
+	if (top > last)
+	    top = last;
+	// Do not move the first shown line so far down that the rows under
+	// the harness are "~".
+	if (views[i].follow && wp->w_height > 0 && last >= wp->w_height
+		&& top > last - wp->w_height + 1)
+	    top = last - wp->w_height + 1;
+	if (lnum < 1)
+	    lnum = 1;
+	if (lnum > last)
+	    lnum = last;
+	wp->w_topline = top;
+	wp->w_skipcol = 0;
+	wp->w_cursor.lnum = lnum;
+	wp->w_cursor.col = views[i].col;
+	wp->w_valid = 0;
+	curwin = wp;
+	curbuf = wp->w_buffer;
+	check_cursor();
+    }
+    curwin = save_curwin;
+    curbuf = curwin->w_buffer;
 }
 
 /*
@@ -3735,10 +3889,11 @@ handle_pushline(int cols, const VTermScreenCell *cells, int continuation, void *
     garray_T	*gap;
     int		update_buffer;
 
-    if (term->tl_normal_mode)
+    if (term->tl_normal_mode && !buf_is_avim_agent(term->tl_buffer))
     {
 	// In Terminal-Normal mode the user interacts with the buffer, thus we
-	// must not change it. Postpone adding the scrollback lines.
+	// must not change it. Postpone adding the scrollback lines.  The
+	// Agent is kept up to date instead, so the panel does not freeze.
 	gap = &term->tl_scrollback_postponed;
 	update_buffer = FALSE;
     }

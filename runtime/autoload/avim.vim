@@ -300,9 +300,10 @@ enddef
 
 # Navigation {{{1
 
-# Output of a terminal is suspended in Terminal-Normal mode.  Before leaving
-# one, go back to Terminal-Job mode (what "i" does) so that the Main Panel and
-# the Built-In Terminal keep updating while the cursor is somewhere else.
+# Output of the Built-In Terminal is suspended in Terminal-Normal mode.  The
+# Agent keeps drawing.  Before leaving a terminal, go back to Terminal-Job
+# mode (what "i" does) so that the shell keeps updating while the cursor is
+# somewhere else.
 def ResumeTerminal()
   if &buftype == 'terminal' && term_getstatus(bufnr()) =~ 'normal'
     # Not :normal.  That reads the typeahead in a way that blocks the next

@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 16
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 17
 
 
 		  aVim REFERENCE MANUAL
@@ -140,13 +140,16 @@ Escape) do the same, but need a terminal that tells Vim about the modifier
 (kitty, WezTerm, foot, iTerm2, Ghostty, xterm with modifyOtherKeys).  Some
 desktops use CTRL-Esc themselves, then it does not reach aVim.  Many others send a plain <Esc> for it,
 which the Main Panel passes to the job.  CTRL-\ CTRL-N works as well.  To use
-any other key see |g:avim_leave_key|.  A terminal does not show new output while in
-Terminal-Normal mode.  Therefore the panel you leave goes back to Terminal-Job
-mode, so that the Main Panel and the Built-In Terminal keep updating while the
-cursor is in another panel.
+any other key see |g:avim_leave_key|.  The Built-In Terminal does not show
+new output while in Terminal-Normal mode.  The panel you leave goes back to
+Terminal-Job mode, so that the shell keeps updating while the cursor is in
+another panel.  The Agent keeps drawing in Terminal-Normal mode, including
+while the cursor is in the Agent.
 
 The Agent in Standard Mode shows the screen the harness last drew, including
 the blank rows under that screen, so the panel does not end in "~" lines.
+That screen is brought up to date as the harness writes, with the cursor
+in the Agent or in another panel.
 Keys that scroll this screen stop when its last line is on the bottom row.
 The mouse wheel does not scroll it while the pointer is over the Agent.
 The error is "aVim: Cannot scroll in Standard Mode. Switch to Input Mode

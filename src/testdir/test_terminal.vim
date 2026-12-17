@@ -2540,6 +2540,15 @@ func s:ShortAgentCmd()
   return ['sh', '-c', 'printf "TOP-LINE\n"; sleep 30']
 endfunc
 
+" One line, a pause, a second line.  The second line arrives after the test
+" has entered Terminal-Normal mode.
+func s:StepAgentCmd()
+  if has('win32')
+    return ['cmd.exe', '/d', '/c', 'echo FIRST& ping -n 3 127.0.0.1 >nul & echo SECOND& ping -n 30 127.0.0.1 >nul']
+  endif
+  return ['sh', '-c', 'printf "FIRST\n"; sleep 2; printf "SECOND\n"; sleep 30']
+endfunc
+
 " Enough lines to scroll off the top of an 8-row terminal, then stay running.
 func s:LongAgentCmd()
   if has('win32')
@@ -2678,6 +2687,39 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     call s:WipeTerm(buf)
     let &mouse = save_mouse
     let &scrolloff = save_so
+  endtry
+endfunc
+
+" The Agent keeps showing new output in Terminal-Normal mode while the cursor
+" is in that window.  A terminal that is not the Agent keeps the snapshot from
+" when that mode was entered.
+func Test_terminal_agent_updates_in_normal_mode()
+  let agent = 0
+  let plain = 0
+  try
+    let agent = s:StartAgentTerm(s:StepAgentCmd(), 'main')
+    call WaitForAssert({-> assert_match('FIRST', term_getline(agent, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(agent))
+    let win = win_getid()
+    call feedkeys('gg', 'xt')
+    let lnum = line('.')
+    call WaitForAssert({-> assert_match('SECOND', join(getbufline(agent, 1, '$'), "\n"))}, 8000)
+    call assert_equal(win, win_getid())
+    call assert_match('normal', term_getstatus(agent))
+    call assert_equal(lnum, line('.'))
+
+    let plain = s:StartAgentTerm(s:StepAgentCmd(), '')
+    call WaitForAssert({-> assert_match('FIRST', term_getline(plain, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(plain))
+    call assert_match('FIRST', join(getbufline(plain, 1, '$'), "\n"))
+    call WaitForAssert({-> assert_match('SECOND', term_getline(plain, 1) .. term_getline(plain, 2) .. term_getline(plain, 3))}, 8000)
+    call assert_notmatch('SECOND', join(getbufline(plain, 1, '$'), "\n"))
+    call assert_match('normal', term_getstatus(plain))
+  finally
+    call s:WipeTerm(agent)
+    call s:WipeTerm(plain)
   endtry
 endfunc
 

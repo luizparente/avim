@@ -2503,7 +2503,7 @@ do_mousescroll_horiz(long_u leftcol)
 }
 
 static char_u e_avim_cannot_scroll_standard[] =
-	N_("aVim: Cannot scroll in Standard Mode. Switch to Input Mode first.");
+	N_("aVim: Cannot scroll the chat in Standard Mode. Switch to Input Mode first, or to another panel.");
 
 /*
  * TRUE when the wheel is aimed at the Agent in Standard Mode.  "buf" is the
@@ -2539,10 +2539,19 @@ agent_wheel_message(void)
 	msg_attr((char *)msg, HL_ATTR(HLF_E));
     else
     {
+	char_u *shown = msg;
+	char_u *trunc;
+
+	// msg_attr() truncates so the line does not run into 'showcmd' and
+	// ask for ENTER.  A wheel burst must do the same.
 	msg_start();
-	msg_outtrans_attr(msg, HL_ATTR(HLF_E));
+	trunc = msg_strtrunc(msg, FALSE);
+	if (trunc != NULL)
+	    shown = trunc;
+	msg_outtrans_attr(shown, HL_ATTR(HLF_E));
 	msg_clr_eos();
 	(void)msg_end();
+	vim_free(trunc);
     }
 }
 

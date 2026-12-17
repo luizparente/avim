@@ -2625,7 +2625,7 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     messages clear
     call test_setmouse(info.winrow, info.wincol + 1)
     call feedkeys("\<ScrollWheelDown>", 'xt')
-    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_notmatch('Cannot scroll the chat in Standard Mode', execute('messages'))
     call assert_match('running', term_getstatus(buf))
     call assert_notmatch('normal', term_getstatus(buf))
 
@@ -2638,8 +2638,8 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     call test_setmouse(info.winrow, info.wincol + 1)
     call feedkeys("\<ScrollWheelDown>\<ScrollWheelUp>\<S-ScrollWheelDown>\<C-ScrollWheelUp>\<ScrollWheelLeft>\<ScrollWheelRight>", 'xt')
     call assert_equal(bottom, line('w0', win))
-    call assert_match('Cannot scroll in Standard Mode. Switch to Input Mode first.', execute('messages'))
-    call assert_match('Cannot scroll in Standard Mode. Switch to Input Mode first.', v:statusmsg)
+    call assert_match('Cannot scroll the chat in Standard Mode. Switch to Input Mode first, or to another panel.', execute('messages'))
+    call assert_match('Cannot scroll the chat in Standard Mode. Switch to Input Mode first, or to another panel.', v:statusmsg)
     call feedkeys("\<C-E>\<C-D>", 'xt')
     call assert_equal(bottom, line('w0', win))
 
@@ -2659,7 +2659,7 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     call test_setmouse(oinfo.winrow, oinfo.wincol + 1)
     call feedkeys("\<ScrollWheelDown>", 'xt')
     call assert_true(line('w0', other) > 1)
-    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_notmatch('Cannot scroll the chat in Standard Mode', execute('messages'))
     call assert_equal(held, line('w0', win))
 
     " The pointer back over the Agent, while this other window is current.
@@ -2670,7 +2670,7 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     call assert_equal(held, line('w0', win))
     " :messages clear drops the history entry.  The status message is the
     " same line, shown again without a second copy.
-    call assert_match('Cannot scroll in Standard Mode', v:statusmsg)
+    call assert_match('Cannot scroll the chat in Standard Mode', v:statusmsg)
 
     " The Built-In Terminal mark is not the Agent: the wheel scrolls it.
     call setbufvar(buf, 'avim_panel', 'term')
@@ -2678,7 +2678,7 @@ func Test_terminal_agent_wheel_and_scroll_limit()
     call test_setmouse(info.winrow, info.wincol + 1)
     let held = line('w0', win)
     call feedkeys("\<ScrollWheelUp>", 'xt')
-    call assert_notmatch('Cannot scroll in Standard Mode', execute('messages'))
+    call assert_notmatch('Cannot scroll the chat in Standard Mode', execute('messages'))
     call assert_true(line('w0', win) < held)
   finally
     if other > 0 && win_id2win(other) > 0

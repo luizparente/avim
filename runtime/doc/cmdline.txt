@@ -637,6 +637,7 @@ followed by another Vim command:
     :eval
     :folddoopen
     :folddoclosed
+    :fsearch
     :function
     :global
     :help

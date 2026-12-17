@@ -31,6 +31,7 @@ the aVim version.
 9. Commit Dialog		|avim-commit|
 10. Updating			|avim-update|
 11. Search			|avim-search|
+12. File Search			|avim-file-search|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -116,6 +117,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
+	<Space>o	Open the File Search dialog, see |avim-file-search|.
 
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
@@ -731,6 +733,63 @@ and the reason is shown at the bottom.
 
 The list keeps the first 80 findings and says "showing the first 80" when
 there are more.  While the search is still going, the label says so.
+
+The colors are the groups of the |avim-commit| dialog.  AvimDlgMatch is the
+matched text.
+
+==============================================================================
+12. File Search					*avim-file-search*
+
+<Space>o in Standard Mode opens a dialog in the middle of the screen, over
+everything else, with a shadow behind it.  |:fsearch| does the same.  The keys
+go to the dialog until it is closed.  It does not open when the window is
+smaller than 40 columns or 18 lines.
+
+							*:fsearch*
+:fs[earch] {name}	Open the dialog and search for {name}.
+:fs[earch]		Open the dialog.  The text from last time is there
+			again.
+
+:f is still |:file|.  :fin is still |:find|.  :fs is this command.  A '|' in
+{name} is part of the text, so another command cannot follow :fsearch on the
+same line.
+
+The search looks for a literal string in the names of the files of the current
+directory, the same files as the |avim-file-explorer|: hidden files are
+included, a ".git" directory is not, and a directory that is a symbolic link
+is not entered.  It works outside a git repository.  The text inside a file
+is not a match.  A string in lower case ignores case.  A string with an upper
+case character matches that case.  An empty string does not search. >
+
+	 Files in project.
+
+	 Query
+	 bar|
+
+	 Files  (1)
+	 src/bar.c
+<
+<Tab> moves from the query to the files, and <S-Tab> moves back.
+
+The query is one line.  Type the text.  <BS>, <Del>, <Left>, <Right>, <Home>
+and <End> move and delete, CTRL-U deletes before the cursor, CTRL-K deletes
+after it and CTRL-W deletes a word.  <CR> moves to the first file, when there
+is one.  <Space> inserts a space.
+
+The files are one list, and it scrolls.  Each line is a path, with the match
+marked.  Keys: >
+	j k <Down> <Up>		move
+	<PageDown> <PageUp>	a page
+	g G <Home> <End>	first and last file
+	<CR> <Space>		open the file
+<
+The mouse wheel moves three lines.  <Esc> and CTRL-C close the dialog from
+either part, and nothing is opened.  <CR> or <Space> on a file closes the
+dialog and opens that file in the Main Panel, at the top.  When the file is
+no longer there, the dialog stays and the reason is shown at the bottom.
+
+The list keeps the first 80 files and says "showing the first 80" when there
+are more.  While the search is still going, the label says so.
 
 The colors are the groups of the |avim-commit| dialog.  AvimDlgMatch is the
 matched text.

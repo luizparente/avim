@@ -115,9 +115,11 @@ static void	ex_exit(exarg_T *eap);
 #ifdef FEAT_EVAL
 static void	ex_updatefromsource(exarg_T *eap);
 static void	ex_search(exarg_T *eap);
+static void	ex_fsearch(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
 # define ex_search		ex_ni
+# define ex_fsearch		ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6555,6 +6557,29 @@ ex_search(exarg_T *eap)
     typval_T	argv[2];
     typval_T	rettv;
     char_u	func[] = "avim#search#Open";
+    char_u	empty[] = "";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_STRING;
+    argv[0].vval.v_string = eap->arg != NULL ? eap->arg : empty;
+    argv[1].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 1, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":fsearch": open the File Search dialog.  The rest of the line is the query.
+ * ":f" is still ":file" and ":fin" is still ":find", because those come first.
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_fsearch(exarg_T *eap)
+{
+    typval_T	argv[2];
+    typval_T	rettv;
+    char_u	func[] = "avim#fsearch#Open";
     char_u	empty[] = "";
 
     if (eap->skip)

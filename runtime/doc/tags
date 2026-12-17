@@ -2734,6 +2734,7 @@ $quote	eval.txt	/*$quote*
 :foldo	fold.txt	/*:foldo*
 :foldopen	fold.txt	/*:foldopen*
 :for	eval.txt	/*:for*
+:fsearch	avim.txt	/*:fsearch*
 :fu	userfunc.txt	/*:fu*
 :func-abort	userfunc.txt	/*:func-abort*
 :func-closure	userfunc.txt	/*:func-closure*
@@ -6377,6 +6378,7 @@ avim-cursor-line	avim.txt	/*avim-cursor-line*
 avim-diff-explorer	avim.txt	/*avim-diff-explorer*
 avim-disable	avim.txt	/*avim-disable*
 avim-file-explorer	avim.txt	/*avim-file-explorer*
+avim-file-search	avim.txt	/*avim-file-search*
 avim-harness	avim.txt	/*avim-harness*
 avim-icons	avim.txt	/*avim-icons*
 avim-job-ends	avim.txt	/*avim-job-ends*

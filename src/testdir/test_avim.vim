@@ -13,6 +13,7 @@ func SetUp()
   call avim#Stop()
   call avim#commit#Reset()
   call avim#search#Reset()
+  call avim#fsearch#Reset()
   " The same for the color script: the tests below call it after changing
   " directory.
   call avim#colors#TrueColorTerminal({})
@@ -28,6 +29,7 @@ func TearDown()
   " test runner to clean up.
   call avim#commit#Reset()
   call avim#search#Reset()
+  call avim#fsearch#Reset()
   call avim#Release()
   set timeoutlen&
   exe 'cd ' .. fnameescape(s:save_cwd)
@@ -39,6 +41,7 @@ func TearDown()
   silent! nunmap <Space>m
   silent! nunmap <Space>c
   silent! nunmap <Space>s
+  silent! nunmap <Space>o
   silent! nunmap <C-G>
   silent! tunmap <C-G>
   silent! tunmap <F9>
@@ -3367,4 +3370,182 @@ func Test_avim_search_dialog()
   call assert_true(avim#search#IsOpen())
   call feedkeys("\<Esc>", 'xt')
   call assert_false(avim#search#IsOpen())
+endfunc
+
+" ":f" stays ":file" and ":fin" stays ":find" because those are listed before
+" "fsearch".  ":fs" is ":fsearch".
+func Test_avim_fsearch_name()
+  call assert_equal('file', fullcommand('f'))
+  call assert_equal('file', fullcommand('fi'))
+  call assert_equal('file', fullcommand('file'))
+  call assert_equal('find', fullcommand('fin'))
+  call assert_equal('find', fullcommand('find'))
+  call assert_equal('fold', fullcommand('fo'))
+  call assert_equal('fold', fullcommand('fold'))
+  call assert_equal('for', fullcommand('for'))
+  call assert_equal('function', fullcommand('fu'))
+  call assert_equal('function', fullcommand('function'))
+  call assert_equal('fsearch', fullcommand('fs'))
+  call assert_equal('fsearch', fullcommand('fse'))
+  call assert_equal('fsearch', fullcommand('fsearch'))
+endfunc
+
+func s:FLines()
+  return map(getbufline(winbufnr(avim#fsearch#Popup()), 1, '$'), {_, l -> trim(l, " \t", 2)})
+endfunc
+
+func s:FTypes(lnum)
+  return map(prop_list(a:lnum, {'bufnr': winbufnr(avim#fsearch#Popup())}), {_, p -> p.type})
+endfunc
+
+" Wait until the scan has finished and the dialog text matches "pat".
+func s:WaitFiles(pat)
+  call WaitFor({-> avim#fsearch#IsOpen()
+        \ && join(s:FLines(), "\n") =~# a:pat
+        \ && join(s:FLines(), "\n") !~# 'searching'})
+endfunc
+
+" A directory of files for the File Search dialog.  ".git" and a symlink
+" directory hold names that must not be found.  "plain.txt" holds text that
+" must not be found.  "skip.bin" is binary and is found by its name.
+func s:FileTree()
+  let dir = tempname()
+  let outside = tempname()
+  call mkdir(dir .. '/sub', 'p')
+  call mkdir(dir .. '/.git', 'p')
+  call mkdir(outside, 'p')
+  call writefile(['nope'], dir .. '/sub/bar.c')
+  call writefile(['nope'], dir .. '/bar-two.txt')
+  call writefile(['ONLYINTEXT'], dir .. '/plain.txt')
+  call writefile(['Case'], dir .. '/CaseName.txt')
+  call writefile(['secret-git'], dir .. '/.git/secret-git')
+  call writefile(['link-secret'], outside .. '/link-secret.txt')
+  " A NL in binary mode is written as a NUL.
+  call writefile(["UNIQUEBIN\nMORE"], dir .. '/skip.bin', 'b')
+  call system('ln -s ' .. shellescape(outside) .. ' ' .. shellescape(dir .. '/linkdir'))
+  exe 'cd ' .. fnameescape(dir)
+  return dir
+endfunc
+
+" The File Search dialog: a path is a hit, text inside a file is not, and
+" Enter and Space open that file.
+func Test_avim_fsearch_dialog()
+  call s:SkipSmallScreen()
+  call s:FileTree()
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  let main = s:Panels().main
+  let mainbuf = winbufnr(main)
+  call assert_match('fsearch#Open', maparg('<Space>o', 'n'))
+
+  call avim#fsearch#Open()
+  call assert_true(avim#fsearch#IsOpen())
+  call assert_match('^Files in ', s:FLines()[0])
+  call assert_equal('Query', s:FLines()[2])
+  call assert_equal('', s:FLines()[3])
+  call assert_equal('Files', s:FLines()[5])
+  call assert_equal('Type to search for a file name', s:FLines()[6])
+  call assert_match('AvimDlgLabelFocus', join(s:FTypes(3), ' '))
+  let pos = popup_getpos(avim#fsearch#Popup())
+  call assert_equal((&columns - pos.width) / 2 + 1, pos.col)
+  call assert_equal((&lines - pos.height) / 2 + 1, pos.line)
+  let shadow = popup_getpos(avim#fsearch#Shadow())
+  call assert_equal([pos.line + 1, pos.col + 2, pos.width, pos.height],
+        \ [shadow.line, shadow.col, shadow.width, shadow.height])
+  call assert_true(popup_getoptions(avim#fsearch#Shadow()).zindex
+        \ < popup_getoptions(avim#fsearch#Popup()).zindex)
+
+  " Esc closes and does not open a file.  Space in the query is text.
+  let curwin = win_getid()
+  call feedkeys('ba ', 'xt')
+  call assert_true(avim#fsearch#IsOpen())
+  call assert_equal(curwin, win_getid())
+  call assert_match('^ba ', getbufline(winbufnr(avim#fsearch#Popup()), 4)[0])
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#fsearch#IsOpen())
+  call assert_equal(mainbuf, winbufnr(main))
+
+  " The last query is restored, then replaced by what is typed.
+  call avim#fsearch#Open()
+  call assert_match('^ba ', getbufline(winbufnr(avim#fsearch#Popup()), 4)[0])
+  call feedkeys("\<C-U>bar", 'xt')
+  call s:WaitFiles('bar-two\.txt')
+  let lines = s:FLines()
+  call assert_equal('bar', lines[3])
+  call assert_equal('Files  (2)', lines[5])
+  let first = index(lines, 'bar-two.txt') + 1
+  let second = index(lines, 'sub/bar.c') + 1
+  call assert_true(first > 1)
+  call assert_equal(first + 1, second)
+  " the matched text is marked, and the row is dim while the query has focus
+  call assert_match('AvimDlgMatch', join(s:FTypes(first), ' '))
+  call assert_match('AvimDlgSelNC', join(s:FTypes(first), ' '))
+  call assert_notmatch('AvimDlgSel\>', join(s:FTypes(first), ' '))
+
+  " Tab, then Down, lands on the second file.  Enter opens it at the top.
+  call feedkeys("\<Tab>\<Down>", 'xt')
+  call assert_equal(curwin, win_getid())
+  call assert_match('AvimDlgLabelFocus', join(s:FTypes(6), ' '))
+  call assert_match('AvimDlgSel\>', join(s:FTypes(second), ' '))
+  call assert_notmatch('AvimDlgSel\>', join(s:FTypes(first), ' '))
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#fsearch#IsOpen())
+  call assert_equal(main, win_getid())
+  call assert_equal('bar.c', fnamemodify(bufname(winbufnr(main)), ':t'))
+  call assert_equal(1, line('.', main))
+
+  " Space on the first file opens that file.
+  call avim#fsearch#Open()
+  call feedkeys("\<C-U>bar", 'xt')
+  call s:WaitFiles('bar-two\.txt')
+  call feedkeys("\<Tab> ", 'xt')
+  call assert_false(avim#fsearch#IsOpen())
+  call assert_equal('bar-two.txt', fnamemodify(bufname(winbufnr(main)), ':t'))
+  call assert_equal(1, line('.', main))
+
+  " Text that exists only inside a file is not a file name.
+  call avim#fsearch#Open()
+  call feedkeys("\<C-U>ONLYINTEXT", 'xt')
+  call s:WaitFiles('Files  (0)')
+  call assert_equal('No matches', s:FLines()[6])
+  call feedkeys("\<Esc>", 'xt')
+
+  " A binary file is found by its name.
+  call avim#fsearch#Open()
+  call feedkeys("\<C-U>skip", 'xt')
+  call s:WaitFiles('skip\.bin')
+  call assert_equal('Files  (1)', s:FLines()[5])
+  call feedkeys("\<Esc>", 'xt')
+
+  " Lower case ignores case.  An upper case character does not.
+  call avim#fsearch#Open()
+  call feedkeys("\<C-U>casename", 'xt')
+  call s:WaitFiles('CaseName\.txt')
+  call assert_equal('Files  (1)', s:FLines()[5])
+  call feedkeys("\<Esc>", 'xt')
+  call avim#fsearch#Open()
+  call feedkeys("\<C-U>casE", 'xt')
+  call s:WaitFiles('Files  (0)')
+  call assert_equal('No matches', s:FLines()[6])
+  call feedkeys("\<Esc>", 'xt')
+
+  " ".git" and a symlink directory are not searched.
+  for hidden in ['secret-git', 'link-secret']
+    call avim#fsearch#Open()
+    call feedkeys("\<C-U>" .. hidden, 'xt')
+    call s:WaitFiles('Files  (0)')
+    call assert_equal('No matches', s:FLines()[6])
+    call feedkeys("\<Esc>", 'xt')
+  endfor
+
+  " :fsearch takes the rest of the line, including a space.
+  execute 'fsearch some name'
+  call assert_true(avim#fsearch#IsOpen())
+  call assert_equal('some name', s:FLines()[3])
+  call feedkeys("\<Esc>", 'xt')
+
+  call feedkeys("\<Space>o", 'xt')
+  call assert_true(avim#fsearch#IsOpen())
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#fsearch#IsOpen())
 endfunc

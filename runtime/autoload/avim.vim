@@ -1347,6 +1347,7 @@ def SetupMappings()
   endfor
   nnoremap <silent> <Space>c <ScriptCmd>avim#commit#Open()<CR>
   nnoremap <silent> <Space>s <ScriptCmd>avim#search#Open()<CR>
+  nnoremap <silent> <Space>o <ScriptCmd>avim#fsearch#Open()<CR>
   nnoremap <silent> <Tab> <ScriptCmd>Cycle()<CR>
   nnoremap <silent> <S-Tab> <ScriptCmd>NextTab()<CR>
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>

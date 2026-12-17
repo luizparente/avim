@@ -2284,6 +2284,7 @@ $quote	eval.txt	/*$quote*
 :TermdebugCommand	terminal.txt	/*:TermdebugCommand*
 :Texplore	pi_netrw.txt	/*:Texplore*
 :ToggleBreak	terminal.txt	/*:ToggleBreak*
+:ToggleTerminal	avim.txt	/*:ToggleTerminal*
 :Tutor	pi_tutor.txt	/*:Tutor*
 :URLOpen	eval.txt	/*:URLOpen*
 :Until	terminal.txt	/*:Until*
@@ -3646,6 +3647,7 @@ $quote	eval.txt	/*$quote*
 :try	eval.txt	/*:try*
 :ts	tagsrch.txt	/*:ts*
 :tselect	tagsrch.txt	/*:tselect*
+:tt	avim.txt	/*:tt*
 :tu	gui.txt	/*:tu*
 :tunma	map.txt	/*:tunma*
 :tunmap	map.txt	/*:tunmap*

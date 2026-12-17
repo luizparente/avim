@@ -88,8 +88,10 @@ The bottom right corner tells the mode you are in, in the color of the mode:
 			the shell.
 	Select Mode	blue.  Visual mode and Select mode.
 
-The label is in the 'statusline' of the Built-In Terminal.  The colors are in
-the highlight groups AvimModeStandard, AvimModeInput and AvimModeSelect.
+The label is in the 'statusline' of the Built-In Terminal.  While that
+terminal is hidden, the label is in the 'statusline' of the Main Panel, which
+is then the bottom right corner.  The colors are in the highlight groups
+AvimModeStandard, AvimModeInput and AvimModeSelect.
 
 The panels cannot be closed, see |avim-no-close|.
 
@@ -104,11 +106,11 @@ starting with `-d` or `--noplugin`, or when |g:avim_disable| is set.
 
 These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 
-	<Tab>		Go to the next panel: Diff Explorer, Main Panel,
-			Built-In Terminal, then the Diff Explorer again.
+	<Tab>		Go to the next panel that is shown: Diff Explorer,
+			Main Panel, Built-In Terminal, then the Diff Explorer
+			again.  A hidden terminal is skipped.
 	<Space>d	Go to the Diff Explorer.
 	<Space>f	Go to the File Explorer.
-	<Space>t	Go to the Built-In Terminal.
 	<Space>m	Go to the Main Panel.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
@@ -116,6 +118,15 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
 moves the cursor right.  All other Vim keys are unchanged.
+
+						       *:ToggleTerminal* *:tt*
+:ToggleTerminal hides the Built-In Terminal when it is on the screen, and
+shows it when it is hidden.  :tt and :toggleTerminal are the same command.
+The shell keeps running.  The Main Panel grows into the freed space, and a
+program running there is resized and redrawn to that height.  When the cursor
+was in the terminal, it moves to the Main Panel.  Showing puts the terminal
+under the Main Panel at the height it last had and moves the cursor there.
+The Main Panel shrinks, and a program running there is resized and redrawn.
 
 When arriving in a terminal panel you are in Terminal-Normal mode.  Use "i" or
 "a" to start typing in the job.  In the Built-In Terminal <Esc> goes back to
@@ -140,7 +151,13 @@ A panel cannot be closed.  Every command that would close a panel fails with
 only panels would be left, CTRL-W c, CTRL-W q, `:tabclose` and `:tabonly` for
 a tab page with panels, and so on.  The same holds for deleting the buffer of
 a panel with `:bdelete`, `:bwipeout` or `:bunload`, this includes the Agent
-when it is not shown.  When a job ends its panel stays, see |avim-job-ends|.
+when it is not shown, and the Built-In Terminal while it is hidden.  When a
+job ends its panel stays, see |avim-job-ends|.
+
+:ToggleTerminal is allowed to hide the Built-In Terminal.  The window
+disappears and the job keeps running.  The buffer remains a panel buffer and
+still cannot be deleted.  `:hide` typed while the terminal is on the screen
+still fails.
 
 A panel is a window with the window variable "w:avim_panel".  Other windows,
 such as a |help| window, can be closed as usual.  `:only` closes those and

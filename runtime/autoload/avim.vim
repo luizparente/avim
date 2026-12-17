@@ -22,6 +22,9 @@ vim9script
 # See ":help avim".
 
 const PANELS = ['diff', 'main', 'term']
+# The mode label lives in the status line of whichever panel is the bottom
+# right corner: the Built-In Terminal, or the Main Panel while that is hidden.
+const TERM_STATUSLINE = '%=%{%avim#ModeLabel()%}'
 
 # Window-ID of each panel, filled in by Layout().
 var win_ids: dict<number> = {}
@@ -169,12 +172,20 @@ enddef
 # need to clean up.
 export def Release()
   Stop()
+  # A hidden terminal has no window.  Drop it here, or the next test keeps
+  # the shell and a buffer that cannot be deleted.
+  DropHiddenTerminal()
   for info in getwininfo()
     win_execute(info.winid, 'unlet! w:avim_panel')
   endfor
   for info in getbufinfo()
     silent! remove(getbufvar(info.bufnr, ''), 'avim_panel')
   endfor
+  silent! delcommand HideTerminal
+  silent! delcommand ShowTerminal
+  silent! delcommand ToggleTerminal
+  # <CR> is the key, not the end of this command.
+  execute 'silent! cunmap <CR>'
 enddef
 
 # Layout {{{1
@@ -189,6 +200,9 @@ def Layout()
   cursor_key = {diff: '', files: ''}
   tabs = []
   picker_buf = 0
+  # A shell left hidden by a previous layout would keep running beside the
+  # new one.
+  DropHiddenTerminal()
 
   var left_width = max([28, min([44, &columns / 4])])
   var term_rows = max([6, &lines / 4])
@@ -211,8 +225,12 @@ def Layout()
   # which a panel does not allow.
   execute 'belowright terminal ++noclose ++rows=' .. term_rows
   win_ids.term = win_getid()
+  term_buf = bufnr()
+  term_hidden = false
+  term_height = winheight(0)
   term_started = reltime()
-  WatchJob(bufnr(), 'term')
+  ProtectTerminalBuffer(term_buf)
+  WatchJob(term_buf, 'term')
   setlocal winfixheight
   # <Esc> leaves Terminal-Job mode, where <Space> and <Tab> go to the shell,
   # to get to Standard Mode and the panel keys.  Not in the Main Panel, an
@@ -259,7 +277,7 @@ def Layout()
   # The border below the left panel also shows the branch.
   setwinvar(win_ids.diff, '&statusline', LEFT_STATUSLINE)
   # The border at the bottom, in the corner, shows the mode.
-  setwinvar(win_ids.term, '&statusline', '%=%{%avim#ModeLabel()%}')
+  setwinvar(win_ids.term, '&statusline', TERM_STATUSLINE)
 
   win_gotoid(win_ids.main)
   RedrawTabs()
@@ -287,7 +305,10 @@ enddef
 # the Built-In Terminal keep updating while the cursor is somewhere else.
 def ResumeTerminal()
   if &buftype == 'terminal' && term_getstatus(bufnr()) =~ 'normal'
-    normal! i
+    # Not :normal.  That reads the typeahead in a way that blocks the next
+    # command-line mapping, so :tt would not toggle the terminal.  "i" here
+    # is Terminal-Normal mode's way back to the job.
+    feedkeys('i', 'nx')
   endif
 enddef
 
@@ -446,8 +467,9 @@ export def StartAgent(cmd: string)
   b:avim_panel = 'main'
   WatchJob(nr, 'main')
   # OnBufWinEnter() did nothing, the border must be the slim one again, not
-  # the default status line with the name and the ruler.
-  setlocal statusline=%=
+  # the default status line with the name and the ruler.  While the terminal
+  # is hidden this border is the bottom right corner, so it keeps the mode.
+  &l:statusline = MainStatusline()
   # <S-Esc> leaves Terminal-Job mode, so that the keys of the panels work
   # again.  The agent keeps <Esc> for itself.
   LeaveJobMapping()
@@ -488,7 +510,12 @@ enddef
 
 def JobEnded(nr: number, panel: string, status: number, waited: number, settled: bool)
   try
-    if !bufexists(nr) || winbufnr(get(win_ids, panel, -1)) != nr && get(tabs, 0, -1) != nr
+    # A hidden Built-In Terminal has no window.  It is still this panel when
+    # the buffer is the one HideTerminal() hid.
+    var on_screen = winbufnr(get(win_ids, panel, -1)) == nr
+    var agent = panel == 'main' && get(tabs, 0, -1) == nr
+    var hidden_shell = panel == 'term' && term_hidden && nr == term_buf
+    if !bufexists(nr) || (!on_screen && !agent && !hidden_shell)
       return
     endif
     # The text of the terminal is in the buffer when it is finished.
@@ -511,6 +538,52 @@ def JobEnded(nr: number, panel: string, status: number, waited: number, settled:
   endtry
 enddef
 
+# The Built-In Terminal can be hidden.  The buffer and the shell stay.
+# term_buf is that buffer, whether or not a window shows it.
+var term_buf = 0
+var term_hidden = false
+var term_height = 0
+
+# The shell of the Built-In Terminal, on every platform: &shell is cmd.exe
+# on Windows and the user's shell on Unix.  No "-c".  That would run one
+# command and exit, instead of leaving a shell to type in.
+def StartShell(hidden: bool): number
+  if hidden
+    return term_start([&shell], {hidden: true})
+  endif
+  return term_start([&shell], {curwin: true})
+enddef
+
+# The buffer cannot be deleted while the terminal is hidden, and :bnext must
+# not pull it into the Main Panel.  bufhidden=hide is what lets :hide keep
+# the job.
+def ProtectTerminalBuffer(nr: number)
+  setbufvar(nr, 'avim_panel', 'term')
+  setbufvar(nr, '&bufhidden', 'hide')
+  setbufvar(nr, '&buflisted', false)
+enddef
+
+def DropHiddenTerminal()
+  var gone = term_hidden || win_id2win(get(win_ids, 'term', 0)) == 0
+  if term_buf != 0 && bufexists(term_buf) && gone
+    silent! remove(getbufvar(term_buf, ''), 'avim_panel')
+    execute 'silent! bwipeout! ' .. term_buf
+  endif
+  term_buf = 0
+  term_hidden = false
+  term_height = 0
+enddef
+
+def TermIsOpen(): bool
+  return !term_hidden && win_id2win(get(win_ids, 'term', 0)) > 0
+enddef
+
+# Status line of the Main Panel.  It is the bottom right corner while the
+# terminal is hidden, and then it carries the mode label.
+def MainStatusline(): string
+  return term_hidden ? TERM_STATUSLINE : '%='
+enddef
+
 # The last line that a terminal shows, to say why a job ended.
 def LastOutputLine(nr: number): string
   # The screen of the terminal: the buffer has no text yet when the job ended.
@@ -531,7 +604,7 @@ def LastOutputLine(nr: number): string
 enddef
 
 def RestartTerminal(nr: number, status: number)
-  if winbufnr(win_ids.term) != nr
+  if nr != term_buf && winbufnr(get(win_ids, 'term', -1)) != nr
     return
   endif
   if reltimefloat(reltime(term_started)) * 1000 < TERM_MIN_LIFETIME
@@ -540,20 +613,546 @@ def RestartTerminal(nr: number, status: number)
     echohl None
     return
   endif
+  # No window to replace while the terminal is hidden.  Start the new shell
+  # in a hidden buffer and show that buffer the next time the panel is opened.
+  if !TermIsOpen()
+    var new = StartShell(true)
+    if new == 0
+      return
+    endif
+    term_started = reltime()
+    term_buf = new
+    term_hidden = true
+    ProtectTerminalBuffer(new)
+    WatchJob(new, 'term')
+    silent! remove(getbufvar(nr, ''), 'avim_panel')
+    execute 'silent! bwipeout! ' .. nr
+    return
+  endif
   var from = win_getid()
   win_gotoid(win_ids.term)
-  var new = term_start([&shell], {curwin: true})
+  var new = StartShell(false)
   if new != 0
     term_started = reltime()
+    term_buf = new
+    term_hidden = false
     setlocal winfixheight
-    setwinvar(win_ids.term, '&statusline', '%=%{%avim#ModeLabel()%}')
+    ProtectTerminalBuffer(new)
+    setwinvar(win_ids.term, '&statusline', TERM_STATUSLINE)
     tnoremap <buffer> <Esc> <C-\><C-N>
     LeaveJobMapping()
     WatchJob(new, 'term')
+    silent! remove(getbufvar(nr, ''), 'avim_panel')
     execute 'silent! bwipeout! ' .. nr
   endif
   if from != win_ids.term
     win_gotoid(from)
+  endif
+enddef
+
+# A running terminal in Terminal-Normal mode shows a snapshot.  Resizing the
+# window does not reach the program, and the rows below that snapshot are "~".
+# Go back to the job first, so the live screen is what receives the new size.
+def ResumePanelTerminal(name: string)
+  var win = get(win_ids, name, 0)
+  if win_id2win(win) <= 0
+    return
+  endif
+  var buf = winbufnr(win)
+  if getbufvar(buf, '&buftype') != 'terminal' || term_getstatus(buf) !~ '^running,normal'
+    return
+  endif
+  var back = win_getid()
+  win_gotoid(win)
+  ResumeTerminal()
+  if win_id2win(back) > 0
+    win_gotoid(back)
+  endif
+enddef
+
+# One picture of the live terminal, so a paint can be told from a quiet screen.
+def TerminalPicture(buf: number): string
+  var size = term_getsize(buf)
+  if len(size) < 2 || size[0] < 1
+    return ''
+  endif
+  var lines: list<string> = [string(size), string(term_getcursor(buf))]
+  for row in range(1, size[0])
+    add(lines, term_getline(buf, row))
+  endfor
+  return join(lines, "\n")
+enddef
+
+# The program has been told the new size.  Wait until it paints, then until it
+# stops writing, so a snapshot taken afterwards is the new screen.  A program
+# that does not paint, such as a shell, waits out the first limit and keeps the
+# new size.  Never wait past the second limit.
+def SettleTerminal(buf: number)
+  var waited = 0
+  var before = TerminalPicture(buf)
+  while waited < 300
+    term_wait(buf, 20)
+    waited += 20
+    if !bufexists(buf) || term_getstatus(buf) !~ '^running'
+      return
+    endif
+    var now = TerminalPicture(buf)
+    if now == before
+      continue
+    endif
+    var quiet = 0
+    before = now
+    while waited < 500 && quiet < 40
+      term_wait(buf, 20)
+      waited += 20
+      if !bufexists(buf) || term_getstatus(buf) !~ '^running'
+        return
+      endif
+      now = TerminalPicture(buf)
+      if now == before
+        quiet += 20
+      else
+        before = now
+        quiet = 0
+      endif
+    endwhile
+    return
+  endwhile
+enddef
+
+# The size the program was last told.  [0, 0] when "buf" is not a running
+# terminal, so a file in the Main Panel is left alone.
+def TermSize(buf: number): list<number>
+  if buf <= 0 || getbufvar(buf, '&buftype') != 'terminal'
+        || term_getstatus(buf) !~ '^running'
+    return [0, 0]
+  endif
+  var size = term_getsize(buf)
+  if len(size) < 2
+    return [0, 0]
+  endif
+  return [0 + size[0], 0 + size[1]]
+enddef
+
+# Make the terminal in "name" match its window.  "previous" is its size from
+# before the window changed: the resize may already have been reported, so the
+# size at this point is not enough to tell.  Redrawing is what reports the
+# size (SIGWINCH on Unix, the ConPTY or winpty size on Windows).  When the
+# cursor is in that window and the size changed, let the program paint first.
+# The next step freezes the screen by entering Terminal-Normal mode.  From any
+# other window the program keeps running, so a paint that arrives later is
+# still shown.
+def FitPanel(name: string, previous: list<number>)
+  var win = get(win_ids, name, 0)
+  if win_id2win(win) <= 0
+    redraw
+    return
+  endif
+  var buf = winbufnr(win)
+  var back = win_getid()
+  if getbufvar(buf, '&buftype') == 'terminal' && term_getstatus(buf) =~ '^running,normal'
+    win_gotoid(win)
+    ResumeTerminal()
+    if win_id2win(back) > 0
+      win_gotoid(back)
+    endif
+  endif
+  redraw
+  if back != win || previous == [0, 0]
+    return
+  endif
+  if getbufvar(buf, '&buftype') != 'terminal' || term_getstatus(buf) !~ '^running'
+    return
+  endif
+  var after = TermSize(buf)
+  if after == [0, 0] || previous == after
+    return
+  endif
+  SettleTerminal(buf)
+  redraw
+enddef
+
+# Enter Terminal-Normal mode now, not on a later key.  A queued key skips the
+# redraw, and the snapshot would be the screen from before the new size.
+def ArriveInTerminalNow()
+  if &buftype != 'terminal' || term_getstatus(bufnr()) =~ 'normal'
+    return
+  endif
+  feedkeys("\<C-\>\<C-N>", 'nx')
+enddef
+
+def FinishPanelResize(previous: list<number>)
+  FitPanel('main', previous)
+  if &buftype == 'terminal'
+    ArriveInTerminalNow()
+  endif
+enddef
+
+# The Agent buffer, when there is one.  Never the Built-In Terminal.
+def AgentBuf(): number
+  return get(tabs, 0, 0)
+enddef
+
+# A bad show used to mark the Agent as the terminal.  Put that mark back.
+def RestoreAgentPanel()
+  var agent = AgentBuf()
+  if agent != 0 && bufexists(agent)
+        && getbufvar(agent, '&buftype') == 'terminal'
+        && getbufvar(agent, 'avim_panel') != 'main'
+    setbufvar(agent, 'avim_panel', 'main')
+  endif
+enddef
+
+# The shell of the Built-In Terminal, not the Agent.  A bad show used to
+# replace term_buf with the Agent and then protect that buffer as the
+# terminal, so the next show put a second Agent at the bottom.
+def RememberShell(): number
+  var main = winbufnr(win_ids.main)
+  var agent = AgentBuf()
+  if term_buf != 0 && term_buf != main && term_buf != agent
+        && bufexists(term_buf)
+        && getbufvar(term_buf, '&buftype') == 'terminal'
+    return term_buf
+  endif
+  for info in getbufinfo()
+    if info.bufnr != main && info.bufnr != agent
+          && getbufvar(info.bufnr, '&buftype') == 'terminal'
+          && getbufvar(info.bufnr, 'avim_panel') == 'term'
+      return info.bufnr
+    endif
+  endfor
+  return 0
+enddef
+
+# Close windows that show "buf" besides "keep".  Leave the buffer first.
+# Closing a second view of a terminal with the buffer still in the window can
+# kill the job, including the Agent, even while the Main Panel shows it.
+def CloseDuplicateViews(buf: number, keep: number)
+  var back = win_getid()
+  for info in getwininfo()
+    if info.bufnr != buf || info.winid == keep || info.tabnr != tabpagenr()
+      continue
+    endif
+    if win_id2win(info.winid) <= 0 || len(win_findbuf(buf)) <= 1
+      continue
+    endif
+    win_gotoid(info.winid)
+    if bufnr() != buf || len(win_findbuf(buf)) <= 1
+      continue
+    endif
+    var panel = get(w:, 'avim_panel', '')
+    unlet! w:avim_panel
+    # Another window still shows this buffer, so leaving it does not abandon
+    # the job.  A failure leaves the window as it is, and puts the panel
+    # mark back.
+    try
+      enew
+    catch
+    endtry
+    if &buftype == 'terminal' || bufnr() == buf
+      if panel != ''
+        w:avim_panel = panel
+      endif
+      continue
+    endif
+    # Only the empty buffer :enew just created.  A named file stays.
+    if bufname() != ''
+      continue
+    endif
+    setlocal bufhidden=wipe noswapfile nobuflisted
+    try
+      close!
+    catch
+    endtry
+  endfor
+  if win_id2win(back) > 0
+    win_gotoid(back)
+  endif
+enddef
+
+# Drop the window just opened for the terminal.  Same rule as above: never
+# close it while it still shows a buffer that must keep running.
+def DiscardNewWindow(split: number, here: number)
+  if win_id2win(split) > 0
+    if win_getid() != split
+      win_gotoid(split)
+    endif
+    if len(win_findbuf(bufnr())) > 1
+      var panel = get(w:, 'avim_panel', '')
+      var was = bufnr()
+      unlet! w:avim_panel
+      try
+        enew
+      catch
+      endtry
+      if bufnr() == was && panel != ''
+        w:avim_panel = panel
+      endif
+    endif
+    if &buftype != 'terminal' && bufnr() != winbufnr(win_ids.main)
+          && get(b:, 'avim_panel', '') == '' && bufname() == ''
+      setlocal bufhidden=wipe noswapfile nobuflisted
+      try
+        close!
+      catch
+      endtry
+    endif
+  endif
+  if win_id2win(here) > 0
+    win_gotoid(here)
+  endif
+enddef
+
+# Hide the Built-In Terminal.  Does nothing when it is already hidden.  :hide
+# keeps the job, on every platform.  The window variable is what makes Vim
+# refuse to close a panel, so it is cleared for this one command and the
+# buffer variable keeps the shell protected.
+export def HideTerminal()
+  if !TermIsOpen()
+    return
+  endif
+  var from = win_getid()
+  var in_term = from == win_ids.term
+  # Taken before the window grows.  FitPanel compares against this, because
+  # the new size may already have been reported by the time it runs.
+  var previous = TermSize(winbufnr(win_ids.main))
+  # The Agent may be showing a snapshot of the old height.  Resume it before
+  # the window grows, or that snapshot is what gets taller.
+  ResumePanelTerminal('main')
+  try
+    if win_getid() != win_ids.term && win_gotoid(win_ids.term) == 0
+      return
+    endif
+    # This window is a second Agent, not the shell.  Close that view and
+    # keep the real shell.  Do not record the Agent as the terminal.
+    var shown = bufnr()
+    var agent = AgentBuf()
+    if &buftype == 'terminal'
+          && (shown == winbufnr(win_ids.main) || (agent != 0 && shown == agent))
+      var dup = win_getid()
+      CloseDuplicateViews(shown, win_ids.main)
+      RestoreAgentPanel()
+      term_buf = RememberShell()
+      if term_buf != 0
+        ProtectTerminalBuffer(term_buf)
+      endif
+      if win_id2win(dup) > 0 && winbufnr(dup) == shown
+        if !in_term
+          win_gotoid(from)
+        endif
+        return
+      endif
+      term_hidden = true
+      win_ids.term = 0
+      setwinvar(win_ids.main, '&statusline', TERM_STATUSLINE)
+      if in_term || !win_gotoid(from)
+        win_gotoid(win_ids.main)
+      endif
+      return
+    endif
+    # A file in this window is not the shell.  Hiding it would record that
+    # file as the terminal and refuse to delete it afterwards.
+    if &buftype != 'terminal'
+      if !in_term && win_id2win(from) > 0
+        win_gotoid(from)
+      endif
+      return
+    endif
+    # Terminal-Normal mode suspends output.  Go back to the job first, so the
+    # shell keeps updating while nobody is looking at it.
+    ResumeTerminal()
+    term_height = winheight(0)
+    term_buf = bufnr()
+    ProtectTerminalBuffer(term_buf)
+    var wid = win_getid()
+    unlet! w:avim_panel
+    try
+      # :hide, not :quit.  A running terminal is a changed buffer, and :hide is
+      # what keeps the job on Unix and on Windows.
+      execute 'hide'
+    catch
+      setwinvar(wid, 'avim_panel', 'term')
+      if !in_term
+        win_gotoid(from)
+      endif
+      return
+    endtry
+    if win_id2win(wid) > 0
+      setwinvar(wid, 'avim_panel', 'term')
+      if !in_term
+        win_gotoid(from)
+      endif
+      return
+    endif
+    term_hidden = true
+    win_ids.term = 0
+    setwinvar(win_ids.main, '&statusline', TERM_STATUSLINE)
+    if in_term || !win_gotoid(from)
+      win_gotoid(win_ids.main)
+    endif
+  finally
+    # Report the new height while the Agent is still a live terminal, then
+    # enter Terminal-Normal mode if the cursor is in it.  Otherwise the next
+    # key would go to the Agent.
+    FinishPanelResize(previous)
+  endtry
+enddef
+
+# How tall the terminal may be without swallowing the Main Panel.  The saved
+# height is from the last time it was shown, which may be taller than the
+# screen is now.  A short console on Windows hits this the same way a resized
+# macOS or Linux terminal does.
+def ClampTermHeight(): number
+  var want = term_height > 0 ? term_height : max([6, &lines / 4])
+  var room = winheight(0)
+  # laststatus 2 gives the new window a status line.  That row comes out of
+  # the Main Panel's text height, so it has to be reserved here.
+  var status = &laststatus == 0 ? 0 : 1
+  var keep = max([&winminheight, 3]) + status
+  if room <= keep
+    keep = max([&winminheight, 1]) + status
+  endif
+  if room <= keep
+    return 1
+  endif
+  return min([want, room - keep])
+enddef
+
+# Show the Built-In Terminal under the Main Panel and move the cursor there.
+# Does nothing when it is already shown.
+export def ShowTerminal()
+  if TermIsOpen()
+    return
+  endif
+  RestoreAgentPanel()
+  term_buf = RememberShell()
+  if term_buf == 0 || !bufexists(term_buf)
+        || getbufvar(term_buf, '&buftype') != 'terminal'
+    return
+  endif
+  var shell = term_buf
+  var main_buf = winbufnr(win_ids.main)
+  var previous = TermSize(main_buf)
+  if win_gotoid(win_ids.main) == 0
+    return
+  endif
+  # Terminal-Normal mode suspends output.  Resume before leaving, or the
+  # Agent stays frozen at the old size when the window shrinks.
+  ResumeTerminal()
+  # A second view of the Agent is not the terminal.  A file open in the Main
+  # Panel may also be open in a split the user made: that split stays.
+  if getbufvar(main_buf, '&buftype') == 'terminal'
+    CloseDuplicateViews(main_buf, win_ids.main)
+  endif
+  var agent = AgentBuf()
+  if agent != 0 && agent != main_buf
+        && getbufvar(agent, '&buftype') == 'terminal'
+    CloseDuplicateViews(agent, win_ids.main)
+  endif
+  if win_gotoid(win_ids.main) == 0
+    FinishPanelResize(previous)
+    return
+  endif
+  var height = ClampTermHeight()
+  var here = win_getid()
+  try
+    # :new, never :split.  :split shows the Main Panel buffer in the new
+    # window.  Leaving that buffer with 'bufhidden' wipe makes close_buffer()
+    # kill the job even while the Main Panel still shows it.  :new starts an
+    # empty buffer.  These are the same Ex commands on Linux, macOS and
+    # Windows.  Vim9 reads "6new" as a range and wants a colon in front of
+    # it.  A height on :new does not equalize the other windows, so the Main
+    # Panel is resized once, to the height it will keep.
+    try
+      execute 'keepalt belowright :' .. height .. 'new'
+    catch
+      if win_getid() != here
+        DiscardNewWindow(win_getid(), here)
+      endif
+      return
+    endtry
+    if win_getid() == here
+      return
+    endif
+    var split = win_getid()
+    if winheight(0) != height
+      try
+        execute 'resize' height
+      catch
+      endtry
+    endif
+    # The shell is already in this window.  Keep it.
+    if !(bufnr() == shell && &buftype == 'terminal')
+      # Anything else that is already a terminal, the Main Panel's buffer, or
+      # a panel buffer is not the scratch.  Do not wipe it, and do not call
+      # it the shell.
+      if &buftype == 'terminal' || bufnr() == main_buf || bufnr() == shell
+            || get(b:, 'avim_panel', '') != ''
+        DiscardNewWindow(split, here)
+        return
+      endif
+      # 'hide', not 'wipe'.  Wiping this scratch while :buffer runs can leave
+      # the window on its alternate buffer, which is the Agent.  The success
+      # check used to accept any terminal, so that window became a second
+      # Agent and the next show repeated it.
+      setlocal nobuflisted noswapfile bufhidden=hide nowinfixbuf
+      var scratch = bufnr()
+      # 'switchbuf' can jump to another window or open a tab instead of
+      # showing the shell here.  Put it back even when the command fails.
+      var save_swb = &switchbuf
+      &switchbuf = ''
+      try
+        # :buffer prints the file info on the command line.  This is not that.
+        execute 'silent keepalt buffer ' .. shell
+        # The shell must not take the Main Panel, on any 'switchbuf' value.
+        if winbufnr(win_ids.main) == shell && main_buf != shell
+              && bufexists(main_buf)
+          win_execute(win_ids.main, 'silent keepalt buffer ' .. main_buf)
+        endif
+      catch
+      finally
+        &switchbuf = save_swb
+      endtry
+      if scratch != bufnr() && scratch != main_buf && scratch != shell
+            && bufexists(scratch) && bufname(scratch) == ''
+            && getbufvar(scratch, '&buftype') != 'terminal'
+            && getbufvar(scratch, 'avim_panel', '') == ''
+        execute 'silent! bwipeout! ' .. scratch
+      endif
+      if win_getid() != split || bufnr() != shell
+        DiscardNewWindow(split, here)
+        return
+      endif
+    endif
+    # The Main Panel keeps its buffer.  Two windows on the shell would make
+    # Vim size the job to the shorter one, on Unix and on Windows.
+    if winbufnr(win_ids.main) == shell && main_buf != shell
+      DiscardNewWindow(split, here)
+      return
+    endif
+    setwinvar(win_ids.main, '&statusline', '%=')
+    setlocal winfixheight
+    &l:statusline = TERM_STATUSLINE
+    w:avim_panel = 'term'
+    win_ids.term = win_getid()
+    term_buf = shell
+    term_hidden = false
+    ProtectTerminalBuffer(shell)
+    RestoreAgentPanel()
+    tnoremap <buffer> <Esc> <C-\><C-N>
+    LeaveJobMapping()
+  finally
+    FinishPanelResize(previous)
+  endtry
+enddef
+
+# Hide the Built-In Terminal when it is on the screen, and show it when it
+# is hidden.
+export def ToggleTerminal()
+  if TermIsOpen()
+    HideTerminal()
+  else
+    ShowTerminal()
   endif
 enddef
 
@@ -603,6 +1202,10 @@ def ArriveInTerminal()
 enddef
 
 export def Goto(name: string)
+  if name == 'term' && !TermIsOpen()
+    ShowTerminal()
+    return
+  endif
   ResumeTerminal()
   win_gotoid(win_ids[name])
   ArriveInTerminal()
@@ -640,21 +1243,28 @@ enddef
 
 # Go to the next (or previous, with a negative "step") panel.
 export def Cycle(step: number = 1)
+  # A hidden terminal is not a place <Tab> can land.
+  var names: list<string> = []
+  for name in PANELS
+    if name != 'term' || TermIsOpen()
+      add(names, name)
+    endif
+  endfor
   var cur = -1
   var curid = win_getid()
-  for i in range(len(PANELS))
-    if get(win_ids, PANELS[i], -1) == curid
+  for i in range(len(names))
+    if get(win_ids, names[i], -1) == curid
       cur = i
       break
     endif
   endfor
-  if cur == -1
+  if cur == -1 || len(names) == 0
     # not in a panel (e.g. a help window): go to the Main Panel
     Goto('main')
     return
   endif
-  var n = len(PANELS)
-  Goto(PANELS[((cur + step) % n + n) % n])
+  var n = len(names)
+  Goto(names[((cur + step) % n + n) % n])
 enddef
 
 # The keys the user chose with a variable, as a list.  The variable is a key
@@ -669,6 +1279,50 @@ def UserKeys(name: string): list<string>
     return []
   endif
   return filter(copy(value), (_, k) => type(k) == v:t_string && k != '')
+enddef
+
+# Whole-command shortcuts.  Checked longest-first.  "|" in here is a literal
+# bar (Vim magic), so :tt|cmd is included and :tab is not.
+const TERM_LINE = [
+  ['toggleterminal', 'ToggleTerminal'],
+  ['tt', 'ToggleTerminal'],
+]
+
+# The command line to run for a typed Ex line.  The short names are only
+# rewritten when they are the whole command.  The text after a bar is kept.
+def TermRewrite(line: string): string
+  var trimmed = trim(line)
+  for spec in TERM_LINE
+    var name: string = spec[0]
+    if trimmed =~? '^' .. name .. '\%(\s*|.*\)\=\s*$'
+      # Same length in either case.  substitute()'s "i" flag does not ignore
+      # case, so the tail is kept by length instead.
+      return spec[1] .. trimmed[strlen(name) :]
+    endif
+  endfor
+  return trimmed
+enddef
+
+# Enter on the command line.  :tt and :toggleTerminal cannot be user commands:
+# a user command has to start with a capital.  This is not an abbreviation.
+# Expanding one leaves the typeahead marked, and a later command is then
+# skipped.
+export def ExpandTermCR(): string
+  if getcmdtype() != ':' || getcmdpos() != strlen(getcmdline()) + 1
+    return "\<CR>"
+  endif
+  var line = getcmdline()
+  var rewritten = TermRewrite(line)
+  if rewritten ==# trim(line)
+    return "\<CR>"
+  endif
+  return "\<C-U>" .. rewritten .. "\<CR>"
+enddef
+
+def SetupTermCommands()
+  command! -bar ToggleTerminal avim#ToggleTerminal()
+  # <CR> is the key, not the end of this command.
+  execute 'cnoremap <expr> <CR> avim#ExpandTermCR()'
 enddef
 
 def SetupMappings()
@@ -695,8 +1349,8 @@ def SetupMappings()
   nnoremap <silent> <S-Tab> <ScriptCmd>NextTab()<CR>
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
-  nnoremap <silent> <Space>t <ScriptCmd>Goto('term')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
+  SetupTermCommands()
 enddef
 
 def SetupAutocmds()
@@ -907,7 +1561,8 @@ def OnBufWinEnter()
     return
   endif
   # Window options are reset when another buffer comes into the window.
-  setlocal statusline=%=
+  # While the terminal is hidden this is the corner that shows the mode.
+  &l:statusline = MainStatusline()
   if &buftype != ''
     RedrawTabs()
     return

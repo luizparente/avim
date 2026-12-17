@@ -34,7 +34,6 @@ func TearDown()
   silent! nunmap <Space>d
   silent! nunmap <Space>f
   silent! nunmap <Space>e
-  silent! nunmap <Space>t
   silent! nunmap <Space>m
   silent! nunmap <Space>c
   silent! nunmap <C-G>
@@ -152,8 +151,6 @@ func Test_avim_space_mappings()
   let panels = s:Panels()
   call win_gotoid(panels.diff)
 
-  call feedkeys(" t", 'xt')
-  call assert_equal(panels.term, win_getid())
   call feedkeys(" m", 'xt')
   call assert_equal(panels.main, win_getid())
   call feedkeys(" d", 'xt')
@@ -176,7 +173,8 @@ func Test_avim_terminals_keep_running()
   call assert_match('normal', term_getstatus(mainbuf))
   call assert_notmatch('normal', term_getstatus(termbuf))
 
-  call feedkeys(" t", 'xt')
+  " <Tab> from the Main Panel lands in the terminal.
+  call feedkeys("\<Tab>", 'xt')
   call assert_notmatch('normal', term_getstatus(mainbuf))
   call assert_match('normal', term_getstatus(termbuf))
 
@@ -962,8 +960,11 @@ func Test_avim_escape_leaves_terminal_job_mode()
   call avim#Setup()
   let panels = s:Panels()
   let termbuf = winbufnr(panels.term)
+  " Two <Tab>s from the Diff Explorer land in the terminal.  They are separate
+  " so the first one can leave Terminal-Job mode before the second is typed.
   call win_gotoid(panels.diff)
-  call feedkeys(' t', 'xt')
+  call feedkeys("\<Tab>", 'xt')
+  call feedkeys("\<Tab>", 'xt')
   call assert_equal(panels.term, win_getid())
   call assert_match('normal', term_getstatus(termbuf))
 
@@ -2094,6 +2095,462 @@ func Test_avim_builtin_terminal_restarts()
   call assert_equal(panels, s:Panels())
   call assert_equal(1, getwinvar(panels.term, '&winfixheight'))
   call assert_match('ModeLabel', getwinvar(panels.term, '&statusline'))
+endfunc
+
+" What Enter would run for "typed", without running it.
+func s:ProbeTermCmd(typed, cmdchar)
+  let s:term_cmdline = 'unset'
+  let s:term_rewritten = 'unset'
+  cnoremap <expr> <F37> s:CaptureTermCmd()
+  try
+    call feedkeys(a:cmdchar .. a:typed .. "\<F37>\<Esc>", 'xt')
+  finally
+    silent! cunmap <F37>
+  endtry
+  return [s:term_cmdline, s:term_rewritten]
+endfunc
+
+func s:CaptureTermCmd()
+  let s:term_cmdline = getcmdline()
+  let raw = avim#ExpandTermCR()
+  if raw == "\<CR>"
+    let s:term_rewritten = ''
+  else
+    " \<C-U> + the command + \<CR>
+    let s:term_rewritten = strpart(raw, 1, len(raw) - 2)
+  endif
+  return ''
+endfunc
+
+" :ToggleTerminal hides the Built-In Terminal and shows it again.
+" The shell keeps running.  There is no key for this.
+func Test_avim_terminal_toggle()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  let height = winheight(panels.term)
+  let agent = winbufnr(panels.main)
+  call win_gotoid(panels.diff)
+
+  call assert_equal(2, exists(':ToggleTerminal'))
+  call assert_equal(0, exists(':HideTerminal'))
+  call assert_equal(0, exists(':ShowTerminal'))
+  call assert_equal('', maparg('<Space>t', 'n'))
+  for key in ['<F27>', '<F28>', '<F29>', '<C-S-T>', '<C-T>']
+    call assert_equal('', maparg(key, 'n'), key)
+    call assert_equal('', maparg(key, 't'), key)
+  endfor
+  " Short names are not abbreviations.  Enter rewrites the whole command.
+  call assert_equal('', maparg('tt', 'c', 1))
+  call assert_equal('', maparg('toggleTerminal', 'c', 1))
+  call assert_match('ExpandTermCR', maparg('<CR>', 'c'))
+  call assert_equal(['tt', 'ToggleTerminal'], s:ProbeTermCmd('tt', ':'))
+  call assert_equal(['TT', 'ToggleTerminal'], s:ProbeTermCmd('TT', ':'))
+  call assert_equal(['toggleTerminal', 'ToggleTerminal'], s:ProbeTermCmd('toggleTerminal', ':'))
+  call assert_equal(['ToggleTerminal', ''], s:ProbeTermCmd('ToggleTerminal', ':'))
+  call assert_equal(['t', ''], s:ProbeTermCmd('t', ':'))
+  call assert_equal(['tab', ''], s:ProbeTermCmd('tab', ':'))
+  call assert_equal(['tag', ''], s:ProbeTermCmd('tag', ':'))
+  call assert_equal(['tcd', ''], s:ProbeTermCmd('tcd', ':'))
+  call assert_equal(['terminal', ''], s:ProbeTermCmd('terminal', ':'))
+  call assert_equal(['stop', ''], s:ProbeTermCmd('stop', ':'))
+  call assert_equal(['echo tt', ''], s:ProbeTermCmd('echo tt', ':'))
+  call assert_equal(['  tt', 'ToggleTerminal'], s:ProbeTermCmd('  tt', ':'))
+  call assert_equal(['tt | echo 1', 'ToggleTerminal | echo 1'], s:ProbeTermCmd('tt | echo 1', ':'))
+  call assert_equal(['tt', ''], s:ProbeTermCmd('tt', '/'))
+
+  " from another panel: hide, and stay there
+  call avim#HideTerminal()
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal(0, win_id2win(panels.term))
+  call assert_equal(2, len(winlayout()[1][1][1]))
+  call assert_match('^running', term_getstatus(termbuf))
+  call assert_equal('run', job_status(term_getjob(termbuf)))
+  call assert_equal('term', getbufvar(termbuf, 'avim_panel'))
+  call assert_fails('bwipeout! ' .. termbuf, 'EA1:')
+  call assert_match('ModeLabel', getwinvar(panels.main, '&statusline'))
+
+  " already hidden: nothing moves
+  let stayed = win_getid()
+  let layout = winlayout()
+  call avim#HideTerminal()
+  call assert_equal(stayed, win_getid())
+  call assert_equal(layout, winlayout())
+
+  " <Tab> skips the hidden terminal: Diff Explorer, Main Panel, and back
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('main', s:Panel())
+  call feedkeys("\<Tab>", 'xt')
+  call assert_equal('diff', s:Panel())
+
+  " the hidden shell still runs the command.  A one-row terminal scrolls the
+  " output off the screen, so the proof is a file the shell writes.
+  call delete('Xavim-hidden')
+  call term_sendkeys(termbuf, "echo AVIM-HIDDEN-OK > Xavim-hidden\<CR>")
+  call WaitForAssert({-> assert_true(filereadable('Xavim-hidden'))})
+  call assert_equal(['AVIM-HIDDEN-OK'], readfile('Xavim-hidden'))
+  call delete('Xavim-hidden')
+
+  " show the same shell, at the same height, and go there
+  call win_gotoid(panels.diff)
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  call assert_equal(height, winheight(0))
+  call assert_equal(1, &winfixheight)
+  call assert_match('ModeLabel', &statusline)
+  call assert_equal('%=', getwinvar(panels.main, '&statusline'))
+  call assert_equal(3, len(winlayout()[1][1][1]))
+  call assert_match('^running', term_getstatus(termbuf))
+  let shown = win_getid()
+
+  " already shown: the cursor stays, this is not "go to the terminal"
+  let stayed = win_getid()
+  let layout = winlayout()
+  call avim#ShowTerminal()
+  call assert_equal(stayed, win_getid())
+  call assert_equal(layout, winlayout())
+
+  " hiding from the terminal returns to the Main Panel, in Terminal-Normal
+  " mode, so the next command is not typed into the Agent
+  call avim#HideTerminal()
+  call assert_equal(panels.main, win_getid())
+  call assert_equal(0, win_id2win(shown))
+  call assert_match('^running', term_getstatus(termbuf))
+  call assert_match('normal', term_getstatus(agent))
+
+  " :tt from another panel hides.  The next :tt shows and moves there.
+  " History keeps the name that ran.  :stopinsert is not this command.
+  call win_gotoid(panels.diff)
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call win_gotoid(panels.diff)
+  call feedkeys(":tt\<CR>", 'xt')
+  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal(2, len(winlayout()[1][1][1]))
+  call feedkeys(":tt\<CR>", 'xt')
+  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  let g:avim_tt_bar = 0
+  call feedkeys(":tt | let g:avim_tt_bar = 1\<CR>", 'xt')
+  call assert_equal(1, g:avim_tt_bar)
+  call assert_equal(panels.main, win_getid())
+  call assert_equal(2, len(winlayout()[1][1][1]))
+  unlet g:avim_tt_bar
+  call feedkeys(":tt\<CR>", 'xt')
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  call feedkeys(":stopinsert\<CR>", 'xt')
+  call assert_equal('stopinsert', histget('cmd', -1))
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+
+  " :toggleTerminal is the same command.  From the terminal, the cursor
+  " returns to the Main Panel.  The next one shows the same shell.
+  call feedkeys(":toggleTerminal\<CR>", 'xt')
+  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal(panels.main, win_getid())
+  call assert_match('^running', term_getstatus(termbuf))
+  call assert_match('normal', term_getstatus(agent))
+  call feedkeys(":toggleTerminal\<CR>", 'xt')
+  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+
+  " Toggling never puts the Agent in a second window, and the bottom window
+  " is always the original shell.
+  let agent_job = term_getjob(agent)
+  for i in range(6)
+    call feedkeys(":tt\<CR>", 'xt')
+    call assert_equal(1, len(win_findbuf(agent)), 'toggle ' .. i)
+    call assert_equal('main', getbufvar(agent, 'avim_panel'), 'toggle ' .. i)
+    call assert_equal(agent_job, term_getjob(agent))
+    call assert_equal('run', job_status(agent_job))
+    call assert_equal('run', job_status(term_getjob(termbuf)))
+    if i % 2 == 0
+      call assert_equal(2, len(winlayout()[1][1][1]))
+      call assert_equal(0, len(win_findbuf(termbuf)))
+    else
+      call assert_equal(3, len(winlayout()[1][1][1]))
+      call assert_equal(termbuf, winbufnr(s:Panels().term))
+      call assert_equal(1, len(win_findbuf(termbuf)))
+      call assert_equal('term', getbufvar(termbuf, 'avim_panel'))
+    endif
+  endfor
+endfunc
+
+" Showing the terminal used to :split the Main Panel.  The new window showed
+" the Agent, then 'bufhidden' wipe killed that job while the Main Panel still
+" displayed it.  The same wipe hit a file open in the Main Panel.
+func Test_avim_terminal_toggle_keeps_the_agent()
+  call avim#Setup()
+  let panels = s:Panels()
+  let agent = winbufnr(panels.main)
+  let termbuf = winbufnr(panels.term)
+  let job = term_getjob(agent)
+  call assert_equal('run', job_status(job))
+  let agent_hidden = getbufvar(agent, '&bufhidden')
+  let agent_listed = getbufvar(agent, '&buflisted')
+  call assert_notequal('wipe', agent_hidden)
+
+  call win_gotoid(panels.diff)
+  call avim#HideTerminal()
+  call assert_equal(0, win_id2win(panels.term))
+  call assert_equal(2, len(winlayout()[1][1][1]))
+  let main = winlayout()[1][1][1][1][1]
+  call assert_equal(agent, winbufnr(main))
+  call assert_equal(1, len(win_findbuf(agent)))
+  call assert_equal(job, term_getjob(agent))
+  call assert_equal('run', job_status(job))
+  call assert_equal(agent_hidden, getbufvar(agent, '&bufhidden'))
+  call assert_equal(agent_listed, getbufvar(agent, '&buflisted'))
+  " The terminal size follows the window on redraw.  That is what the user
+  " sees, and what tells the Agent its new height.
+  redraw
+  call assert_equal(winheight(main), term_getsize(agent)[0])
+
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  let panels = s:Panels()
+  call assert_equal(agent, winbufnr(panels.main))
+  call assert_equal(1, len(win_findbuf(agent)))
+  call assert_equal(1, len(win_findbuf(termbuf)))
+  call assert_equal(job, term_getjob(agent))
+  call assert_equal('run', job_status(job))
+  call assert_match('^running', term_getstatus(agent))
+  call assert_equal(agent_hidden, getbufvar(agent, '&bufhidden'))
+  call assert_equal(agent_listed, getbufvar(agent, '&buflisted'))
+  redraw
+  call assert_equal(winheight(panels.main), term_getsize(agent)[0])
+  call assert_equal(winheight(panels.term), term_getsize(termbuf)[0])
+  call assert_equal('hide', getbufvar(termbuf, '&bufhidden'))
+
+  " Several hides and shows keep a single Agent window and the same shell.
+  for i in range(4)
+    call avim#HideTerminal()
+    call assert_equal(1, len(win_findbuf(agent)))
+    call assert_equal('main', getbufvar(agent, 'avim_panel'))
+    call assert_equal(0, len(win_findbuf(termbuf)))
+    call avim#ShowTerminal()
+    call assert_equal('term', s:Panel())
+    call assert_equal(termbuf, bufnr())
+    call assert_equal(1, len(win_findbuf(agent)))
+    call assert_equal(1, len(win_findbuf(termbuf)))
+    call assert_equal('main', getbufvar(agent, 'avim_panel'))
+    call assert_equal('term', getbufvar(termbuf, 'avim_panel'))
+    call assert_equal('run', job_status(job))
+  endfor
+
+  " Hiding from the terminal lands in the Agent in Terminal-Normal mode, so
+  " the next command is not input to the Agent.
+  call avim#HideTerminal()
+  call assert_equal(panels.main, win_getid())
+  call assert_match('normal', term_getstatus(agent))
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  call assert_equal(job, term_getjob(agent))
+  call assert_equal('run', job_status(job))
+  redraw
+  call assert_equal(winheight(s:Panels().main), term_getsize(agent)[0])
+
+  " a file open in the Main Panel is not wiped, and the hidden Agent keeps
+  " running.  'D' removes the file when this function returns.
+  call writefile(['alpha', 'beta'], 'Xavim-agent-file.txt', 'D')
+  call avim#OpenFile('Xavim-agent-file.txt')
+  let file = bufnr('Xavim-agent-file.txt')
+  call assert_equal(file, winbufnr(s:Panels().main))
+  call assert_equal(['alpha', 'beta'], getbufline(file, 1, '$'))
+  let file_hidden = getbufvar(file, '&bufhidden')
+  call assert_notequal('wipe', file_hidden)
+  call win_gotoid(s:Panels().diff)
+  call avim#HideTerminal()
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  let panels = s:Panels()
+  call assert_equal(file, winbufnr(panels.main))
+  call assert_equal(['alpha', 'beta'], getbufline(file, 1, '$'))
+  call assert_equal(file_hidden, getbufvar(file, '&bufhidden'))
+  call assert_equal(1, getbufvar(file, '&buflisted'))
+  call assert_equal(0, len(win_findbuf(agent)))
+  call assert_equal(job, term_getjob(agent))
+  call assert_equal('run', job_status(job))
+  call assert_equal(agent_hidden, getbufvar(agent, '&bufhidden'))
+  call assert_match('^running', term_getstatus(agent))
+  call assert_true(term_getsize(agent)[0] > 0)
+  call assert_equal('', getbufvar(file, '&buftype'))
+  call assert_equal(1, len(win_findbuf(termbuf)))
+  call assert_equal(winheight(panels.term), term_getsize(termbuf)[0])
+
+  " 'switchbuf' must not open the shell in another window or tab.
+  set switchbuf=usetab,split
+  try
+    call win_gotoid(s:Panels().diff)
+    call avim#HideTerminal()
+    call avim#ShowTerminal()
+    call assert_equal('term', s:Panel())
+    call assert_equal(termbuf, bufnr())
+    call assert_equal(1, len(win_findbuf(termbuf)))
+    call assert_equal(1, tabpagenr('$'))
+    call assert_equal(job, term_getjob(agent))
+  finally
+    set switchbuf&
+  endtry
+endfunc
+
+" A shell that ends while the terminal is hidden is started again, and the
+" new shell is what showing the terminal displays.
+func Test_avim_terminal_restarts_while_hidden()
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  sleep 3200m
+  call win_gotoid(panels.diff)
+  call avim#HideTerminal()
+  call assert_equal(panels.diff, win_getid())
+  call term_sendkeys(termbuf, "exit\<CR>")
+  call WaitForAssert({-> assert_false(bufexists(termbuf))})
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_notequal(termbuf, bufnr())
+  call assert_match('^running', term_getstatus(bufnr()))
+  call assert_equal(1, &winfixheight)
+  call assert_match('ModeLabel', &statusline)
+endfunc
+
+" The visible buffer fills the window: a short snapshot would leave "~" below
+" it.  "row" is the 1-based row the painter writes on that line.
+func s:AssertAgentFills(agent, job)
+  call assert_equal(a:agent, bufnr())
+  call assert_match('normal', term_getstatus(a:agent))
+  call assert_equal(winheight(0), term_getsize(a:agent)[0])
+  call assert_equal(line('w0') + winheight(0) - 1, line('w$'))
+  call assert_match('^R0001', getline(line('w0')))
+  call assert_match('^R' .. printf('%04d', winheight(0)),
+        \ getline(line('w0') + winheight(0) - 1))
+  call assert_equal(a:job, term_getjob(a:agent))
+  call assert_equal('run', job_status(a:job))
+endfunc
+
+" Collapsing the terminal used to grow the Main Panel around a snapshot of the
+" old height, so the rows below it were "~".  The program is resized and
+" redrawn to the new height, on the way down and on the way back up.
+func Test_avim_terminal_redraws_the_agent()
+  CheckExecutable python3
+  let script = 'Xavim-paint.py'
+  call writefile([
+        \ 'import os, signal, sys',
+        \ 'def paint(*_a):',
+        \ '    try:',
+        \ '        size = os.get_terminal_size()',
+        \ '    except OSError:',
+        \ '        return',
+        \ '    rows, cols = size.lines, size.columns',
+        \ '    if rows < 1 or cols < 2:',
+        \ '        return',
+        \ '    width = cols - 1',
+        \ '    parts = []',
+        \ '    for r in range(1, rows + 1):',
+        \ '        text = "R%04d" % r',
+        \ '        if len(text) < width:',
+        \ '            text = text + (" " * (width - len(text)))',
+        \ '        else:',
+        \ '            text = text[:width]',
+        \ '        parts.append("\033[%d;1H%s" % (r, text))',
+        \ '    parts.append("\033[%d;1H" % rows)',
+        \ '    sys.stdout.write("".join(parts))',
+        \ '    sys.stdout.flush()',
+        \ 'signal.signal(signal.SIGWINCH, paint)',
+        \ 'paint()',
+        \ 'while True:',
+        \ '    signal.pause()',
+        \ ], script, 'D')
+  let g:avim_harness = 'python3 -u ' .. shellescape(script)
+  call avim#Setup()
+  let agent = bufnr()
+  call assert_equal('main', s:Panel())
+  call assert_match('^running', term_getstatus(agent))
+  call assert_notmatch('normal', term_getstatus(agent))
+  let job = term_getjob(agent)
+  redraw
+  call WaitForAssert({-> assert_match('^R' .. printf('%04d', winheight(0)), term_getline(bufnr(), winheight(0)))})
+
+  " Freeze on the old height.  That is the state that used to be resized.
+  call feedkeys("\<C-\>\<C-N>", 'xt')
+  call assert_match('normal', term_getstatus(agent))
+  call assert_equal(line('w0') + winheight(0) - 1, line('w$'))
+
+  call avim#HideTerminal()
+  call s:AssertAgentFills(agent, job)
+
+  let main = win_getid()
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_notmatch('normal', term_getstatus(agent))
+  let mainh = winheight(main)
+  call WaitForAssert({-> assert_equal(mainh, term_getsize(agent)[0])})
+  call WaitForAssert({-> assert_match('^R' .. printf('%04d', mainh), term_getline(agent, mainh))})
+
+  " Hiding from the terminal freezes the Agent on the tall screen.
+  call avim#HideTerminal()
+  call assert_equal(main, win_getid())
+  call s:AssertAgentFills(agent, job)
+endfunc
+
+" A split of a file in the Main Panel is the user's window.  Showing the
+" terminal closes a second Agent, and must not close this.
+func Test_avim_terminal_show_keeps_a_file_split()
+  call writefile(['alpha', 'beta'], 'Xavim-split.txt', 'D')
+  call avim#Setup()
+  let panels = s:Panels()
+  let termbuf = winbufnr(panels.term)
+  call avim#OpenFile('Xavim-split.txt')
+  let file = bufnr('Xavim-split.txt')
+  call win_gotoid(panels.main)
+  split
+  let extra = win_getid()
+  call assert_equal(file, winbufnr(extra))
+  call assert_notequal(panels.main, extra)
+  call win_gotoid(panels.diff)
+  call avim#HideTerminal()
+  call avim#ShowTerminal()
+  call assert_equal('term', s:Panel())
+  call assert_equal(termbuf, bufnr())
+  call assert_true(win_id2win(extra) > 0)
+  call assert_equal(file, winbufnr(extra))
+  call assert_equal(file, winbufnr(panels.main))
+  call assert_equal(['alpha', 'beta'], getbufline(file, 1, '$'))
+  call win_gotoid(extra)
+  close
+endfunc
+
+" The height remembered from a tall screen must not reduce the Main Panel to
+" a single line when the window is shorter.  The same limit applies on
+" Linux, macOS and Windows.
+func Test_avim_terminal_height_leaves_the_main_panel()
+  call avim#Setup()
+  let panels = s:Panels()
+  let main = panels.main
+  let term = panels.term
+  call win_gotoid(term)
+  execute 'resize' (winheight(main) + winheight(term) - 1)
+  call assert_true(winheight(main) <= &winminheight + 1)
+  call avim#HideTerminal()
+  let save_lines = &lines
+  try
+    set lines=18
+    let room = winheight(main)
+    call avim#ShowTerminal()
+    call assert_equal('term', s:Panel())
+    call assert_true(winheight(0) >= 1)
+    call assert_true(winheight(main) >= 3 || winheight(main) >= room)
+    call assert_true(winheight(main) + winheight(0) <= room)
+  finally
+    let &lines = save_lines
+  endtry
 endfunc
 
 " Text that is pasted in the message of the commit dialog can come as one key

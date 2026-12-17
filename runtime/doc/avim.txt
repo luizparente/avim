@@ -501,6 +501,8 @@ which are not used for anything else. >
 	 Fix the thing
 	 |
 
+	 [ ] Commit and push
+
 	                       Commit
 <
 The parts, in the order of <Tab>.  <S-Tab> goes back, and after the last part
@@ -520,14 +522,32 @@ every time.
 	   line, <BS> <Del> <Left> <Right> <Up> <Down> <Home> <End>, CTRL-U
 	   (delete before the cursor), CTRL-K (delete after it) and CTRL-W
 	   (delete a word).  The first line is the subject.
-	3. The button.  <CR> or <Space> press it.
+	3. "Commit and push", a check box.  It is off every time the dialog
+	   opens.  <Space>, <CR> or x turns it on and off.  When it is on, the
+	   button says "Commit and push".
+	4. The button.  <CR> or <Space> press it.
 
 <Esc> and CTRL-C close the dialog from every part, nothing is changed: the
 files are not staged or unstaged.  What was typed in the text area is there
 when the dialog is opened again.
 
-The dialog only commits, it does not push.  Use the Built-In Terminal for
-that.
+							*avim-commit-push*
+With the check box on, the button says "Commit and push" and a push follows
+a commit that succeeded.  Only this branch is pushed, never with --force,
+--all, --mirror or --tags.  When the branch has an upstream, the push names
+that remote and HEAD:refs/heads/ plus the upstream branch, without -u.
+When it has no upstream and a remote named origin exists, the push is
+"git push -u origin HEAD".  When there is exactly one remote and it is not
+named origin, that remote is used in the same way.  The push is refused
+before anything is written, so nothing is committed, when HEAD is detached,
+when there is no remote, or when there is no upstream, no remote named
+origin, and more than one remote.  A remote or a branch name that starts
+with "-" or that contains a control character is refused too.
+
+The push sends every commit on this branch that the remote does not have
+yet, not only the commit just made.  A file that was not selected is not in
+the commit, so that change stays unpushed.  <Esc> or CTRL-C during the push
+keeps the commit and does not push.
 
 Selected means staged and committed: when the button is pressed the selected
 files are staged (`git add -A`, so a new file is added and a deleted file is
@@ -536,26 +556,53 @@ file that is not selected is not touched, the dialog never unstages it: if it
 had staged changes they are still staged after the commit, and a file with
 both staged and unstaged changes keeps both.  "Pre-selected" is the same as
 "pre-staged": all the files are selected when the dialog opens, so by default
-everything is committed.  When it fails, for example because there is no
-message, nothing is selected, or a hook of git says no, the reason is shown
-above the button and the dialog stays.
+everything is committed.  When the dialog refuses before git runs, for
+example because there is no message, nothing is selected, or the push is
+not possible, the reason is shown above the button and the dialog stays.
 
 							*avim-commit-run*
 The commit does not block aVim.  While git works the dialog shows a spinner
-and the seconds that went by, and the other panels keep updating.  Keys are
-ignored, except <Esc> and CTRL-C that cancel the commit: the first one is
-CTRL-C for the program that runs, the second one kills it without waiting.
-When cancelled nothing is committed, the files that were selected stay staged.
+and the seconds that went by, and the other panels keep updating.  The
+spinner says "Committing", then "Pushing" when the check box is on and the
+commit has succeeded.  Keys are ignored, except <Esc> and CTRL-C, which
+cancel what is running.  The first one is CTRL-C for the program, the next
+one tells it to stop, and a further one kills it.  Cancelling the commit
+commits nothing, and the files that were selected stay staged.  Cancelling
+the push keeps the commit.
 
-`git commit` runs in a hidden terminal, so the commit is made by git itself:
-its hooks and 'commit.gpgsign' work, and a program that needs to ask
-something has a terminal to do it on (a hook should read from /dev/tty, git
-gives it no standard input; gpg uses the terminal for its passphrase through
-GPG_TTY, which is set).  When git or a hook writes something, the dialog shows
-the screen of that terminal, and the keys you type go to it: answer the
-question and press <CR>.  When the commit fails, what was written stays on the
-screen until a key is typed, then the dialog is back with the last line as the
-status, and the message is still there.
+`git commit` and `git push` run in a hidden terminal, so git itself does the
+work.  Hooks and 'commit.gpgsign' work, and a program that needs to ask
+something has a terminal to do it on.  On Unix, GPG_TTY is set to that
+terminal.  A commit hook is given no standard input, so a hook that asks
+reads /dev/tty.  A pre-push hook is given the list of refs on its standard
+input, so it reads that first and then reads a question from /dev/tty.  On
+Windows there is no /dev/tty: the hidden terminal is the console.  An HTTPS
+prompt uses the same terminal.  GIT_TERMINAL_PROMPT is not changed, so a
+value of 0 already in the environment still disables that prompt.  A
+credential helper or a pinentry that opens its own window never writes here.
+The dialog stays on the spinner until that window finishes, and <Esc> still
+cancels.
+
+When git or a hook writes something while it is still running, the dialog
+shows the screen of that terminal and the keys you type go to it.  Answer
+the question and press <CR>.  When "git add" fails, there is no second
+dialog: the reason is shown above the button and nothing is committed.
+
+							*avim-commit-error*
+When the commit or the push exits with a failure, a dialog opens over this
+one with the output.  The title is "The commit failed." or "The push
+failed."  The text starts with the exit status.  For a push it also says
+that the commit was kept.  When git wrote nothing, the pane says so.  The
+last line of the output is shown in red above the button.
+
+The pane scrolls with j, k, the arrow keys, CTRL-E, CTRL-Y, CTRL-D, CTRL-U,
+CTRL-F, CTRL-B, PageUp, PageDown, g, G, Home, End and the mouse wheel.  A
+click in the scrollbar scrolls one line.  <Esc> and CTRL-C close the error
+dialog.  After a failed commit, the Commit Dialog stays open with the
+message, so it can be corrected and tried again.  After a failed push, both
+dialogs close and a message says that the commit was kept and the push
+failed.  The files are already committed, so the button would not push them
+again.
 
 The colors are the groups AvimDlgNormal (the dialog), AvimDlgBorder,
 AvimDlgShadow, AvimDlgTitle, AvimDlgLabel, AvimDlgLabelFocus, AvimDlgInput (the

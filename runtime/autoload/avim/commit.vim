@@ -3,7 +3,7 @@ vim9script
 # aVim: the Commit Dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 14
+# Last Change:	2026 Dec 16
 #
 # A modal dialog in the middle of the screen with a drop shadow:
 #
@@ -16,19 +16,23 @@ vim9script
 #   Commit message
 #   <text area>
 #
+#   [ ] Commit and push
+#
 #        Commit
 #
 # The dialog is a popup window with a filter, that does all the key handling,
 # also for the text area.  All files start selected.  What is selected is
-# staged and committed when "Commit" is pressed, nothing else is touched: a
+# staged and committed when the button is pressed, nothing else is touched: a
 # file that is not selected keeps whatever state it has in the index.  Until
-# then nothing is changed in the repository.
+# then nothing is changed in the repository.  The check box starts off.  When
+# it is on, the button says "Commit and push" and a push follows the commit.
 #
-# The commit does not block the editor.  "git add" is a job.  "git commit" runs
-# in a hidden terminal, so that its hooks and the gpg program have a terminal
-# to ask a question on.  The dialog shows a spinner, and the screen of that
-# terminal as soon as there is any output, and sends the keys that are typed
-# to it.
+# The commit does not block the editor.  "git add" is a job.  "git commit" and
+# "git push" run in a hidden terminal, so that hooks and the gpg program have a
+# terminal to ask a question on.  The dialog shows a spinner, and the screen of
+# that terminal as soon as there is any output, and sends the keys that are
+# typed to it.  When the commit or the push fails, another dialog opens over
+# this one with the output, and that pane scrolls.
 #
 # See ":help avim-commit".
 
@@ -49,7 +53,7 @@ var shadow = 0
 var files: list<dict<any>> = []
 var branch = ''
 var root = ''
-# What has the focus: 0 files, 1 message, 2 button.
+# What has the focus: 0 files, 1 message, 2 the push check box, 3 the button.
 var focus = 0
 # The cursor in the files, and the first file that is shown.
 var fcur = 0
@@ -61,10 +65,11 @@ var mrow = 0
 var mcol = 0
 var mtop = 0
 # The commit that is being made.  "phase" is "form" (the dialog as it is
-# typed in), "busy" (git is running) or "failed" (the output of git is shown
-# until a key is typed).  "run_id" tells the callbacks of an old run that they
-# are not needed anymore.
+# typed in) or "busy" (git is running).  "run_id" tells the callbacks of an
+# old run that they are not needed anymore.  "run_step" is "commit" during
+# "git add" and "git commit", and "push" during "git push".
 var phase = 'form'
+var run_step = ''
 var run_id = 0
 var run_job: any = null
 var run_buf = 0
@@ -89,6 +94,21 @@ var cw = 0
 var hf = 0
 var ht = 0
 var was_terminal = false
+# Whether the button also pushes.  Off every time the dialog opens.
+var also_push = false
+# The push arguments, without the leading "git", chosen before anything runs.
+var run_push: list<string> = []
+# The error dialog over the commit dialog, and the lines of git output it
+# shows.  "error_kind" is "commit" or "push".
+var error_popup = 0
+var error_shadow = 0
+var error_kind = ''
+var error_lines: list<string> = []
+# The first line last set from here.  When a wheel arrives and the popup is
+# already on another line, something else scrolled it (the Windows GUI and
+# the Windows console do that for a popup under the pointer) and it must not
+# be scrolled again.
+var error_top = 1
 
 # Open the dialog.
 export def Open()
@@ -119,6 +139,7 @@ export def Open()
   mtop = 0
   status = ''
   phase = 'form'
+  also_push = false
   was_terminal = mode() == 't'
 
   Measure()
@@ -129,8 +150,8 @@ export def Open()
     pos: 'topleft',
     minwidth: cw,
     maxwidth: cw,
-    minheight: hf + ht + 7,
-    maxheight: hf + ht + 7,
+    minheight: DialogRows(),
+    maxheight: DialogRows(),
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],
@@ -163,6 +184,9 @@ enddef
 # Close the dialog.  What was typed is kept for the next time, unless it was
 # committed.
 export def Close(committed: bool = false)
+  # Drop the error dialog first, and do not treat that as the user dismissing
+  # a failed push: this close is the commit dialog going away.
+  DismissError()
   if dialog == 0
     return
   endif
@@ -198,12 +222,28 @@ export def Shadow(): number
   return shadow
 enddef
 
+# The window ID of the error dialog, zero when it is closed.
+export def ErrorPopup(): number
+  return error_popup
+enddef
+
+export def ErrorShadow(): number
+  return error_shadow
+enddef
+
 # Forget everything, for the tests.
 export def Reset()
+  DismissError()
   StopRun()
   popup_clear(true)
   dialog = 0
   shadow = 0
+  error_popup = 0
+  error_shadow = 0
+  error_kind = ''
+  error_lines = []
+  error_top = 1
+  also_push = false
   draft = []
   files = []
   augroup avim_commit
@@ -263,11 +303,18 @@ enddef
 
 # Layout {{{1
 
+# Rows that are not the file list or the message: the title, a blank, the
+# files label, a blank, the message label, the push check box, the status and
+# the button.
+const CHROME = 8
+
+def DialogRows(): number
+  return hf + ht + CHROME
+enddef
+
 # Work out the size of the parts of the dialog.
 def Measure()
   cw = max([min([&columns - 12, 86]), 28])
-  # What is not the list or the message: title, empty line, label, empty line,
-  # label, status, button.
   var room = &lines - 12
   ht = room >= 11 ? 5 : 3
   hf = min([14, max([len(files), 3]), max([room - ht, 2])])
@@ -277,7 +324,7 @@ enddef
 # line off.
 def Place()
   var outer_w = cw + 4
-  var outer_h = hf + ht + 7 + 2
+  var outer_h = DialogRows() + 2
   var line = max([1, (&lines - outer_h) / 2 + 1])
   var col = max([1, (&columns - outer_w) / 2 + 1])
   popup_setoptions(dialog, {line: line, col: col, pos: 'topleft'})
@@ -299,12 +346,13 @@ def Resize()
   popup_setoptions(dialog, {
     minwidth: cw,
     maxwidth: cw,
-    minheight: hf + ht + 7,
-    maxheight: hf + ht + 7,
+    minheight: DialogRows(),
+    maxheight: DialogRows(),
   })
   Place()
   KeepVisible()
   Render()
+  MoveError()
 enddef
 
 def SetupHighlight()
@@ -490,11 +538,22 @@ export def Render()
   for i in range(ht)
     add(rows, MsgRow(mtop + i < len(msg) ? mtop + i : -1))
   endfor
+  add(rows, CheckRow())
   var shown = phase == 'busy' ? Progress() : status
   add(rows, shown == '' ? Build([['', '']])
         : Build([[Clip(shown, cw), status_error && phase == 'form' ? 'AvimDlgErr' : 'AvimDlgDim']]))
-  add(rows, Centered([[' Commit ', focus == 2 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']], ''))
+  var label = also_push ? ' Commit and push ' : ' Commit '
+  add(rows, Centered([[label, focus == 3 ? 'AvimDlgBtnFocus' : 'AvimDlgBtn']], ''))
   popup_settext(dialog, rows)
+enddef
+
+# The "Commit and push" check box.  The whole line is lit when it has the
+# focus, the same way a file row is.
+def CheckRow(): dict<any>
+  return Build([
+    [also_push ? '[x]' : '[ ]', 'AvimDlgBox'], [' ', ''],
+    ['Commit and push', 'AvimDlgLabel'],
+  ], focus == 2 ? 'AvimDlgSel' : '')
 enddef
 
 # Keys {{{1
@@ -517,6 +576,13 @@ def KeepVisible()
 enddef
 
 def Filter(id: number, key: string): bool
+  # The error dialog is in front.  Its own filter takes the keys.  This is
+  # only reached when that filter passed a key on, which it does not: a key
+  # must not change the form while the error is open, and it must not reach
+  # the window behind the dialog.
+  if error_popup != 0
+    return true
+  endif
   if phase != 'form'
     RunKey(key)
     return true
@@ -526,13 +592,17 @@ def Filter(id: number, key: string): bool
     return true
   endif
   if key == "\<Tab>"
-    focus = (focus + 1) % 3
+    focus = (focus + 1) % 4
   elseif key == "\<S-Tab>"
-    focus = (focus + 2) % 3
+    focus = (focus + 3) % 4
   elseif focus == 0
     FilesKey(key)
   elseif focus == 1
     MsgKey(key)
+  elseif focus == 2
+    if key == ' ' || key == "\<CR>" || key == "\<NL>" || key == 'x'
+      also_push = !also_push
+    endif
   elseif key == ' ' || key == "\<CR>" || key == "\<NL>"
     Commit()
   endif
@@ -691,9 +761,21 @@ def Commit()
     Fail('A merge or cherry-pick is not done: select all the files.', 0)
     return
   endif
+  # Decide the push before anything is written, so a refusal does not leave a
+  # commit behind.  The arguments are kept and used after the commit succeeds.
+  run_push = []
+  if also_push
+    var plan = PushPlan()
+    if !plan.ok
+      Fail(plan.error, 2)
+      return
+    endif
+    run_push = plan.args
+  endif
   run_id += 1
   var id = run_id
   phase = 'busy'
+  run_step = 'commit'
   run_seen = false
   run_settled = false
   run_cancels = 0
@@ -800,29 +882,9 @@ def AfterAdd(chosen: list<string>, whole: bool, exit: number)
       return
     endif
   endif
-  var args = GitCommand(['commit', '-q', '-F', run_tmp[0]] + (whole ? [] : PathArgs(paths)))
-  if has('unix')
-    # gpg asks for the passphrase on this terminal.
-    args = ['sh', '-c', 'GPG_TTY=$(tty 2>/dev/null); export GPG_TTY; exec "$@"', 'sh'] + args
-  endif
-  run_rows = hf + ht + 7 - 3
-  var id = run_id
-  run_buf = term_start(args, {
-    hidden: true,
-    term_rows: run_rows,
-    term_cols: cw,
-    exit_cb: (_, st) => {
-      if id == run_id
-        run_status = st
-        timer_start(0, (_) => WaitFinished(id, 0))
-      endif
-    },
-  })
-  if run_buf == 0
+  if !StartTerm(['commit', '-q', '-F', run_tmp[0]] + (whole ? [] : PathArgs(paths)))
     EndRun('Cannot run git.')
-    return
   endif
-  run_job = term_getjob(run_buf)
 enddef
 
 # The terminal is finished when it is known what it showed.
@@ -838,15 +900,31 @@ def Finished(id: number, tries: number)
   if id != run_id || phase != 'busy'
     return
   endif
-  if term_getstatus(run_buf) !~ 'finished' && tries < 40
+  if run_buf != 0 && term_getstatus(run_buf) !~ 'finished' && tries < 40
     timer_start(50, (_) => WaitFinished(id, tries + 1))
     return
   endif
   if run_status == 0
-    var n = len(filter(copy(files), (_, f) => f.sel))
-    Close(true)
-    avim#AfterGit()
-    echomsg 'aVim: committed ' .. n .. (n == 1 ? ' file' : ' files')
+    # Esc landed as the commit exited.  The commit is real, so do not say
+    # that nothing was committed, and do not start the push.
+    if run_cancels > 0 && also_push && run_step == 'commit'
+      var n = SelectedCount()
+      Close(true)
+      avim#AfterGit()
+      echomsg 'aVim: committed ' .. FilesWord(n) .. ', the push was cancelled.'
+      return
+    endif
+    if run_step == 'commit' && also_push
+      StartPush()
+      return
+    endif
+    Succeeded()
+    return
+  endif
+  # A cancel is settled by the exit status.  Do not wait to paint a log of a
+  # run the user already stopped.
+  if run_cancels > 0
+    Cancelled()
     return
   endif
   # The job is done, but the terminal may not have taken in the last of its
@@ -856,26 +934,7 @@ def Finished(id: number, tries: number)
     timer_start(150, (_) => WaitFinished(id, tries))
     return
   endif
-  run_lines = ScreenLines()
-  var msg_line = 'git commit failed (exit status ' .. run_status .. ')'
-  for l in reverse(copy(run_lines))
-    if l !~ '^\s*$'
-      msg_line = l
-      break
-    endif
-  endfor
-  if run_cancels > 0
-    EndRun('Cancelled, nothing was committed.')
-  elseif run_seen || len(filter(copy(run_lines), (_, l) => l !~ '^\s*$')) > 0
-    # What git and its hooks wrote stays on the screen until a key is typed.
-    run_seen = true
-    phase = 'failed'
-    status = msg_line
-    StopTimer()
-    Render()
-  else
-    EndRun(msg_line)
-  endif
+  ShowError()
 enddef
 
 # The lines of the screen of the terminal, without trailing white space.
@@ -883,7 +942,573 @@ def ScreenLines(): list<string>
   if run_buf == 0 || !bufexists(run_buf)
     return []
   endif
-  return mapnew(range(1, run_rows), (_, n) => substitute(term_getline(run_buf, n), '\s\+$', '', ''))
+  var size = term_getsize(run_buf)
+  var rows = 0
+  if type(size) == v:t_list && !empty(size)
+    rows = size[0]
+  endif
+  if rows < 1
+    rows = run_rows
+  endif
+  return mapnew(range(1, rows), (_, n) => TermText(n))
+enddef
+
+def TermText(n: number): string
+  var raw = term_getline(run_buf, n)
+  if raw == null
+    return ''
+  endif
+  return CleanLine(raw)
+enddef
+
+# Drop control characters and trailing blanks.  The terminal has already
+# interpreted cursor motion, so what remains is the text the user should read.
+def CleanLine(s: string): string
+  # OSC (a title, a color) ends with BEL or with ST.
+  var t = substitute(s, '\%x1b\][^\x07]*\%x07', '', 'g')
+  t = substitute(t, '\%x1b\][^\x1b]*\%x1b\\', '', 'g')
+  # CSI, which is what a terminal uses for color and cursor motion.
+  t = substitute(t, '\%x1b\[[0-9:;<=>?]*[ -/]*[@-~]', '', 'g')
+  # Any other escape and the character after it.
+  t = substitute(t, '\%x1b.', '', 'g')
+  t = substitute(t, '[\x00-\x08\x0b\x0c\x0e-\x1f]', '', 'g')
+  return substitute(t, '\s\+$', '', '')
+enddef
+
+def TrimEnds(lines: list<string>): list<string>
+  var out = copy(lines)
+  while !empty(out) && out[0] =~ '^\s*$'
+    remove(out, 0)
+  endwhile
+  while !empty(out) && out[-1] =~ '^\s*$'
+    remove(out, -1)
+  endwhile
+  return out
+enddef
+
+# The scrollback is in the buffer once the job has finished.  The visible
+# screen is copied there too; if that copy has not landed yet, append it.
+def CollectOutput(): list<string>
+  var lines: list<string> = []
+  if run_buf != 0 && bufexists(run_buf)
+    lines = mapnew(getbufline(run_buf, 1, '$'), (_, l) => CleanLine(l))
+  endif
+  var screen = TrimEnds(ScreenLines())
+  if !empty(screen) && !SameTail(lines, screen)
+    lines += screen
+  endif
+  lines = TrimEnds(lines)
+  # 'termwinscroll' already limits the terminal.  Cap again so a huge buffer
+  # cannot build a popup that Vim refuses to draw.
+  if len(lines) > 10000
+    lines = lines[-10000 : ]
+  endif
+  return lines
+enddef
+
+def SameTail(lines: list<string>, tail: list<string>): bool
+  if empty(tail) || len(lines) < len(tail)
+    return false
+  endif
+  var i = len(lines) - len(tail)
+  for l in tail
+    if lines[i] != l
+      return false
+    endif
+    i += 1
+  endfor
+  return true
+enddef
+
+def LastText(lines: list<string>, fallback: string): string
+  var i = len(lines) - 1
+  while i >= 0
+    if lines[i] !~ '^\s*$'
+      return lines[i]
+    endif
+    i -= 1
+  endwhile
+  return fallback
+enddef
+
+def SelectedCount(): number
+  return len(filter(copy(files), (_, f) => f.sel))
+enddef
+
+def FilesWord(n: number): string
+  return n .. (n == 1 ? ' file' : ' files')
+enddef
+
+# "git commit" or "git push" in the hidden terminal.  On Unix the terminal is
+# also GPG_TTY, so a passphrase prompt uses it.  GIT_TERMINAL_PROMPT is left
+# alone, so an HTTPS prompt uses it too.
+def StartTerm(args: list<string>): bool
+  var cmd = GitCommand(args)
+  if has('unix')
+    cmd = ['sh', '-c', 'GPG_TTY=$(tty 2>/dev/null); export GPG_TTY; exec "$@"', 'sh'] + cmd
+  endif
+  run_rows = max([2, DialogRows() - 3])
+  var id = run_id
+  run_buf = term_start(cmd, {
+    hidden: true,
+    term_rows: run_rows,
+    term_cols: max([10, cw]),
+    exit_cb: (_, st) => {
+      if id == run_id
+        run_status = st
+        timer_start(0, (_) => WaitFinished(id, 0))
+      endif
+    },
+  })
+  if run_buf == 0
+    return false
+  endif
+  run_job = term_getjob(run_buf)
+  if run_job == null || job_status(run_job) == 'fail'
+    WipeTerm()
+    return false
+  endif
+  return true
+enddef
+
+def Succeeded()
+  var n = SelectedCount()
+  var pushed = run_step == 'push'
+  Close(true)
+  avim#AfterGit()
+  echomsg 'aVim: committed ' .. FilesWord(n) .. (pushed ? ' and pushed' : '')
+enddef
+
+def Cancelled()
+  if run_step == 'push'
+    var n = SelectedCount()
+    Close(true)
+    avim#AfterGit()
+    echomsg 'aVim: committed ' .. FilesWord(n) .. ', the push was cancelled.'
+    return
+  endif
+  EndRun('Cancelled, nothing was committed.')
+enddef
+
+# The commit landed.  Push, using the arguments chosen before it ran.
+def StartPush()
+  # The commit terminal is finished.  A callback that still fires from wiping
+  # it must not be taken for the push.
+  run_id += 1
+  WipeTerm()
+  run_seen = false
+  run_settled = false
+  run_cancels = 0
+  run_status = 0
+  run_step = 'push'
+  run_start = reltime()
+  run_spin = 0
+  phase = 'busy'
+  if empty(run_push) || !StartTerm(run_push)
+    var n = SelectedCount()
+    Close(true)
+    avim#AfterGit()
+    echomsg 'aVim: committed ' .. FilesWord(n) .. '. Could not run git push.'
+    return
+  endif
+  Render()
+enddef
+
+# How this branch is pushed.  Only this branch, never --force, --all or
+# --tags.  Refused before "git add" when there is nothing safe to push to.
+def PushPlan(): dict<any>
+  # symbolic-ref fails when HEAD is detached.  abbrev-ref prints "HEAD" then,
+  # and also for a branch stored with another case, so it is not used.
+  var sym = Git(['symbolic-ref', '--quiet', 'HEAD'])
+  if !sym.ok || empty(sym.out) || stridx(sym.out[0], 'refs/heads/') != 0
+    return {ok: false, error: 'A detached HEAD is not pushed from here.', args: []}
+  endif
+  var bname = sym.out[0][len('refs/heads/') : ]
+  if bname == '' || !SafeName(bname)
+    return {ok: false, error: 'This branch is not pushed from here.', args: []}
+  endif
+  var remotes = Git(['remote'])
+  if !remotes.ok
+    return {ok: false, error: 'git remote failed.', args: []}
+  endif
+  var names = filter(copy(remotes.out), (_, n) => SafeRemote(n))
+  var tracked = Upstream(bname)
+  if get(tracked, 'bad', false)
+    return {ok: false, error: 'The upstream of this branch cannot be pushed from here.', args: []}
+  endif
+  if !empty(tracked)
+    return {ok: true, error: '', args: ['push', tracked.remote,
+          'HEAD:refs/heads/' .. tracked.dst]}
+  endif
+  if index(names, 'origin') >= 0
+    return {ok: true, error: '', args: ['push', '-u', 'origin', 'HEAD']}
+  endif
+  if len(names) == 1
+    return {ok: true, error: '', args: ['push', '-u', names[0], 'HEAD']}
+  endif
+  if empty(names)
+    return {ok: false, error: 'There is no remote.', args: []}
+  endif
+  return {ok: false, error: 'This branch has no upstream, and there is no origin remote.', args: []}
+enddef
+
+# A name that must not be put on a git command line as an option or a refspec.
+# "." is the local repository, which is not a push target.
+def SafeName(name: string): bool
+  return name != '' && name != '.' && name !~ '^-'
+        && name !~ '[[:cntrl:][:space:]:?*~^\[\\]'
+        && name !~ '\.\.' && name !~ '@{'
+enddef
+
+def SafeRemote(name: string): bool
+  return SafeName(name)
+enddef
+
+# The remote and the branch name an upstream points at, or an empty dict.
+# {bad: true} means an upstream is configured and it is not safe to push to.
+def Upstream(bname: string): dict<any>
+  if !SafeName(bname)
+    return {bad: true}
+  endif
+  # The two keys are the upstream.  for-each-ref would treat a branch name as
+  # a pattern, so a name with "*" would match more than this branch.
+  var remote = Git(['config', '--get', 'branch.' .. bname .. '.remote'])
+  var merge = Git(['config', '--get', 'branch.' .. bname .. '.merge'])
+  if !remote.ok || !merge.ok || empty(remote.out) || empty(merge.out)
+    return {}
+  endif
+  var rname = remote.out[0]
+  var m = merge.out[0]
+  if !SafeRemote(rname) || stridx(m, 'refs/heads/') != 0
+    return {bad: true}
+  endif
+  var dst = m[len('refs/heads/') : ]
+  if !SafeName(dst)
+    return {bad: true}
+  endif
+  return {remote: rname, dst: dst}
+enddef
+
+def ShowError()
+  var git_lines = CollectOutput()
+  var kind = run_step == 'push' ? 'push' : 'commit'
+  var fallback = (kind == 'push' ? 'git push failed' : 'git commit failed')
+        .. ' (exit status ' .. run_status .. ')'
+  var text = LastText(git_lines, fallback)
+  var code = run_status
+  # The text is copied.  A callback that fires while the terminal is wiped
+  # must not open a second error.
+  run_id += 1
+  StopTimer()
+  WipeTerm()
+  DeleteTmp()
+  phase = 'form'
+  run_seen = false
+  run_step = ''
+  Fail(text, 1)
+  if !OpenError(kind, git_lines, code) && kind == 'push' && IsOpen()
+    var n = SelectedCount()
+    Close(true)
+    avim#AfterGit()
+    echomsg 'aVim: committed ' .. FilesWord(n) .. ', the push failed.'
+    return
+  endif
+  if IsOpen()
+    Render()
+  endif
+enddef
+
+def ErrorTitle(kind: string): string
+  return kind == 'push' ? 'The push failed.' : 'The commit failed.'
+enddef
+
+def ErrorBody(kind: string, git_lines: list<string>, code: number): list<string>
+  var body = ['exit status ' .. code .. '.']
+  if kind == 'push'
+    body = ['The commit was kept.'] + body
+  endif
+  if empty(git_lines)
+    return body + ['', 'git wrote nothing.']
+  endif
+  return body + [''] + git_lines
+enddef
+
+# A dialog over the commit dialog.  Its buffer is the output, so the popup
+# scrollbar and the mouse wheel scroll it.  Keys are handled in ErrorFilter.
+def OpenError(kind: string, git_lines: list<string>, code: number): bool
+  DismissError()
+  error_kind = kind
+  error_lines = ErrorBody(kind, git_lines, code)
+  var rows = min([18, max([len(error_lines), 4]), max([&lines - 6, 3])])
+  var pos = popup_getpos(dialog)
+  if empty(pos)
+    error_lines = []
+    error_kind = ''
+    return false
+  endif
+  var outer_h = rows + 2
+  var outer_w = cw + 4
+  var line = max([1, pos.line + max([0, (pos.height - outer_h) / 2])])
+  var col = max([1, pos.col + max([0, (pos.width - outer_w) / 2])])
+  var border = &encoding == 'utf-8'
+        ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
+        : ['-', '|', '-', '|', '+', '+', '+', '+']
+  error_popup = popup_create(error_lines, {
+    line: line,
+    col: col,
+    pos: 'topleft',
+    minwidth: cw,
+    maxwidth: cw,
+    minheight: rows,
+    maxheight: rows,
+    wrap: false,
+    padding: [0, 1, 0, 1],
+    border: [1, 1, 1, 1],
+    borderchars: border,
+    borderhighlight: ['AvimDlgErr'],
+    highlight: 'AvimDlgNormal',
+    title: ' ' .. ErrorTitle(kind) .. ' ',
+    scrollbar: 1,
+    mapping: false,
+    drag: false,
+    zindex: 320,
+    filter: ErrorFilter,
+    callback: OnErrorClose,
+  })
+  if error_popup == 0
+    error_lines = []
+    error_kind = ''
+    return false
+  endif
+  # The shadow is placed from the popup's real size: a scrollbar adds a
+  # column that the text width does not include.
+  error_shadow = popup_create([''], {
+    zindex: 319,
+    pos: 'topleft',
+    line: 1,
+    col: 1,
+    highlight: 'AvimDlgShadow',
+    wrap: false,
+  })
+  MoveError()
+  error_top = get(popup_getpos(error_popup), 'firstline', 1)
+  return true
+enddef
+
+# Close the error dialog because the commit dialog is going away, or a new
+# one is opening.  The callback sees error_popup already cleared and does not
+# treat this as the user dismissing a failed push.
+def DismissError()
+  if error_popup == 0 && error_shadow == 0
+    return
+  endif
+  var id = error_popup
+  var sid = error_shadow
+  error_popup = 0
+  error_shadow = 0
+  error_kind = ''
+  error_lines = []
+  error_top = 1
+  if id != 0
+    popup_close(id)
+  endif
+  if sid != 0
+    popup_close(sid)
+  endif
+enddef
+
+def OnErrorClose(id: number, _result: any)
+  # DismissError() clears error_popup before it closes the popup, so this is
+  # the user pressing Esc or CTRL-C.
+  if error_popup == 0 || id != error_popup
+    return
+  endif
+  var kind = error_kind
+  error_popup = 0
+  error_kind = ''
+  error_lines = []
+  error_top = 1
+  if error_shadow != 0
+    var sid = error_shadow
+    error_shadow = 0
+    popup_close(sid)
+  endif
+  if kind == 'push' && IsOpen()
+    var n = SelectedCount()
+    Close(true)
+    avim#AfterGit()
+    echomsg 'aVim: committed ' .. FilesWord(n) .. ', the push failed.'
+    return
+  endif
+  if IsOpen()
+    focus = 1
+    Render()
+  endif
+enddef
+
+# Keep the error dialog over the commit dialog after a resize.  The shadow
+# copies the popup's real width, including the scrollbar.
+def MoveError()
+  if error_popup == 0 || !IsOpen()
+    return
+  endif
+  var pos = popup_getpos(dialog)
+  if empty(pos)
+    return
+  endif
+  var width = min([cw, max([&columns - 4, 10])])
+  popup_setoptions(error_popup, {minwidth: width, maxwidth: width})
+  var epos = popup_getpos(error_popup)
+  if empty(epos)
+    return
+  endif
+  var line = max([1, pos.line + max([0, (pos.height - epos.height) / 2])])
+  var col = max([1, pos.col + max([0, (pos.width - epos.width) / 2])])
+  popup_setoptions(error_popup, {line: line, col: col})
+  if error_shadow != 0
+    popup_setoptions(error_shadow, {
+      line: line + 1,
+      col: col + 2,
+      minwidth: epos.width,
+      maxwidth: epos.width,
+      minheight: epos.height,
+      maxheight: epos.height,
+    })
+  endif
+enddef
+
+def WheelLines(): number
+  # Three lines.  That is mouse_vert_step, and what the tests set it back to.
+  # There is no 'mousescroll' option in this build, so the number is not read
+  # from an option.  On the Windows GUI the system wheel setting can differ;
+  # three lines is the fallback that GUI uses when the setting cannot be read.
+  return 3
+enddef
+
+# Drop one leading modifier.  Shift, Ctrl, Alt and Command, and any mix of
+# them, are a single prefix: K_SPECIAL, KS_MODIFIER, the mask.  The mouse
+# button or the wheel is what follows, on every platform.
+def BareKey(key: string): string
+  if strpart(key, 0, 2) == "\x80\xfc"
+    return strpart(key, 3)
+  endif
+  return key
+enddef
+
+def ErrorDelta(key: string): number
+  var page = 1
+  if error_popup != 0
+    var pos = popup_getpos(error_popup)
+    page = max([1, get(pos, 'core_height', 1) - 1])
+  endif
+  if key == 'j' || key == "\<Down>" || key == "\<C-E>"
+    return 1
+  endif
+  if key == 'k' || key == "\<Up>" || key == "\<C-Y>"
+    return -1
+  endif
+  # K_MOUSEUP arrives as MouseUp: the view moves toward later lines.
+  # The ScrollWheel names are the same keys, accepted in case a terminal
+  # reports the other spelling.  A modifier is ignored, so Shift-wheel does
+  # not become a page.
+  var bare = BareKey(key)
+  if bare == "\<MouseUp>" || bare == "\<ScrollWheelDown>"
+    return WheelLines()
+  endif
+  if bare == "\<MouseDown>" || bare == "\<ScrollWheelUp>"
+    return -WheelLines()
+  endif
+  if key == "\<C-D>" || key == "\<PageDown>" || key == "\<C-F>"
+    return page
+  endif
+  if key == "\<C-U>" || key == "\<PageUp>" || key == "\<C-B>"
+    return -page
+  endif
+  if key == 'g' || key == "\<Home>"
+    return -999999
+  endif
+  if key == 'G' || key == "\<End>"
+    return 999999
+  endif
+  return 0
+enddef
+
+def ScrollError(delta: number, wheel: bool = false)
+  if error_popup == 0 || delta == 0
+    return
+  endif
+  var pos = popup_getpos(error_popup)
+  if empty(pos)
+    return
+  endif
+  var top = get(pos, 'firstline', 1)
+  # The Windows GUI and the Windows console scroll a popup that has a
+  # scrollbar when the pointer is over it, and then deliver the wheel here.
+  # The line has already changed.  Adding the step again would scroll twice.
+  # A wheel whose pointer is somewhere else, and every other platform, still
+  # moves from here.
+  if wheel && top != error_top
+    error_top = top
+    return
+  endif
+  var h = get(pos, 'core_height', 1)
+  if h < 1
+    h = 1
+  endif
+  top += delta
+  var max_top = max([1, len(error_lines) - h + 1])
+  if top < 1
+    top = 1
+  elseif top > max_top
+    top = max_top
+  endif
+  popup_setoptions(error_popup, {firstline: top})
+  var now = popup_getpos(error_popup)
+  error_top = empty(now) ? top : get(now, 'firstline', top)
+enddef
+
+# A click on the scrollbar.  The filter has to take the click: returning
+# false would let it through to the Commit Dialog, which consumes every key,
+# and the scrollbar would never see it.  The same half-and-half rule as
+# popup_handle_scrollbar_click().
+def ScrollbarClick()
+  var m = getmousepos()
+  if get(m, 'winid', 0) != error_popup
+    return
+  endif
+  var pos = popup_getpos(error_popup)
+  if empty(pos) || !get(pos, 'scrollbar', 0)
+    return
+  endif
+  # The scrollbar is the column just inside the right border.
+  if get(m, 'wincol', 0) != pos.width - 1
+    return
+  endif
+  var row = get(m, 'winrow', 0)
+  if row < 2 || row >= pos.height
+    return
+  endif
+  # winrow is 1-based.  The lower half moves toward later lines.
+  ScrollError(row >= pos.height / 2 + 1 ? 1 : -1)
+enddef
+
+def ErrorFilter(id: number, key: string): bool
+  # Mouse buttons and the wheel are KS_EXTRA, the same "\x80\xfd" prefix as
+  # <CursorHold>.  They have to be recognized.  A key this filter does not
+  # scroll on, including those internal events, moves the view by zero.
+  var bare = BareKey(key)
+  if bare == "\<LeftMouse>"
+    ScrollbarClick()
+    return true
+  endif
+  if key == "\<Esc>"
+    popup_close(id)
+    return true
+  endif
+  var delta = ErrorDelta(key)
+  ScrollError(delta, bare == "\<MouseUp>" || bare == "\<ScrollWheelDown>"
+        || bare == "\<MouseDown>" || bare == "\<ScrollWheelUp>")
+  return true
 enddef
 
 # Stop what is running and go back to the form, with {text} as the status.
@@ -906,6 +1531,16 @@ enddef
 def StopRun()
   run_id += 1
   StopTimer()
+  WipeTerm()
+  DeleteTmp()
+  run_step = ''
+  run_push = []
+  phase = 'form'
+  run_seen = false
+enddef
+
+# Forget the hidden terminal without deciding that the run is over.
+def WipeTerm()
   if run_job != null
     if job_status(run_job) == 'run'
       # Not "kill": git removes its lock file when it is told to stop.
@@ -919,12 +1554,13 @@ def StopRun()
     endif
     run_buf = 0
   endif
+enddef
+
+def DeleteTmp()
   for f in run_tmp
     delete(f)
   endfor
   run_tmp = []
-  phase = 'form'
-  run_seen = false
 enddef
 
 def Tick()
@@ -958,25 +1594,21 @@ def Progress(): string
   var frames = &encoding == 'utf-8'
         ? ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] : ['|', '/', '-', '\']
   var secs = float2nr(reltimefloat(reltime(run_start)))
-  return frames[run_spin % len(frames)] .. ' ' .. (run_cancels > 0 ? 'Cancelling' : 'Committing')
+  var word = run_cancels > 0 ? 'Cancelling' : (run_step == 'push' ? 'Pushing' : 'Committing')
+  return frames[run_spin % len(frames)] .. ' ' .. word
         .. ' ... ' .. secs .. 's  (Esc cancels)'
 enddef
 
-# The dialog shows the screen of the terminal.
+# The dialog shows the screen of the terminal while a hook is asking.
 def RenderRun()
   var rows: list<dict<any>> = []
-  var title = phase == 'failed' ? 'The commit failed.' : Progress()
-  add(rows, Build([[Clip(title, cw), phase == 'failed' ? 'AvimDlgErr' : 'AvimDlgTitle']]))
+  add(rows, Build([[Clip(Progress(), cw), 'AvimDlgTitle']]))
   add(rows, Build([['', '']]))
-  var lines = run_lines
-  if phase == 'busy'
-    lines = ScreenLines()
-  endif
+  var lines = ScreenLines()
   for i in range(run_rows)
     add(rows, Build([[i < len(lines) ? Clip(lines[i], cw) : '', '']]))
   endfor
-  add(rows, Build([[phase == 'failed' ? 'Press any key.'
-        : 'Keys go to git.  Ctrl-C or Esc cancels.', 'AvimDlgDim']]))
+  add(rows, Build([['Keys go to git.  Ctrl-C or Esc cancels.', 'AvimDlgDim']]))
   popup_settext(dialog, rows)
 enddef
 
@@ -985,16 +1617,6 @@ def RunKey(key: string)
   # Vim sends keys that are not typed, such as <CursorHold>, as "\x80\xfd" and
   # a number.  They are not for git, and they do not close the output.
   if key =~ "^\x80\xfd"
-    return
-  endif
-  if phase == 'failed'
-    var text = status
-    StopRun()
-    phase = 'form'
-    run_seen = false
-    focus = 1
-    Fail(text, 1)
-    Render()
     return
   endif
   if key == "\<Esc>" || key == "\<C-C>"

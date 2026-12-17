@@ -30,6 +30,7 @@ the aVim version.
 8. Names and environment	|avim-names|
 9. Commit Dialog		|avim-commit|
 10. Updating			|avim-update|
+11. Search			|avim-search|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -114,6 +115,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>m	Go to the Main Panel.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
+	<Space>s	Open the Search dialog, see |avim-search|.
 
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
@@ -669,5 +671,68 @@ The URL of the quick installer that is downloaded and run, used for testing: >
 	raw.githubusercontent.com.  The source that the installer builds can be
 	changed with the environment variables AVIM_REPO, AVIM_REF and
 	AVIM_ARCHIVE_URL, see scripts/quick_install/quick_install.sh.
+
+==============================================================================
+11. Search						*avim-search*
+
+<Space>s in Standard Mode opens a dialog in the middle of the screen, over
+everything else, with a shadow behind it.  |:search| does the same.  The keys
+go to the dialog until it is closed.  It does not open when the window is
+smaller than 40 columns or 18 lines.
+
+							*:search*
+:sea[rch] {text}	Open the dialog and search for {text}.
+:sea[rch]		Open the dialog.  The text from last time is there
+			again.
+
+:se is still |:set|.  :sea is this command.  A '|' in {text} is part of the
+text, so another command cannot follow :search on the same line.
+
+The search looks for a literal string in the files of the current directory,
+the same files as the |avim-file-explorer|: hidden files are included, a
+".git" directory is not, and a directory that is a symbolic link is not
+entered.  It works outside a git repository.  A string in lower case ignores
+case.  A string with an upper case character matches that case.  An empty
+string does not search.
+
+A file that is open is searched as it is in that buffer, so the line in the
+list is the line that will be shown.  A file that is not open is read from
+disk.  A binary file (a NUL in its first 8 Kbyte) is skipped, and so is a
+file larger than one megabyte. >
+
+	 Search in project.
+
+	 Query
+	 foo|
+
+	 Findings  (1)
+	 src/bar.c:12   call foo()
+<
+<Tab> moves from the query to the findings, and <S-Tab> moves back.
+
+The query is one line.  Type the text.  <BS>, <Del>, <Left>, <Right>, <Home>
+and <End> move and delete, CTRL-U deletes before the cursor, CTRL-K deletes
+after it and CTRL-W deletes a word.  <CR> moves to the first finding, when
+there is one.  <Space> inserts a space.
+
+The findings are one list, and it scrolls.  Each line is a file, the line
+number and the text of that line, with the match marked.  The line number is
+drawn in the green of the dialog.  Keys: >
+	j k <Down> <Up>		move
+	<PageDown> <PageUp>	a page
+	g G <Home> <End>	first and last finding
+	<CR> <Space>		open the file at that line
+<
+The mouse wheel moves three lines.  <Esc> and CTRL-C close the dialog from
+either part, and nothing is opened.  <CR> or <Space> on a finding closes the
+dialog and opens that file in the Main Panel, with the cursor on the first
+character of the match.  When the file is no longer there, the dialog stays
+and the reason is shown at the bottom.
+
+The list keeps the first 80 findings and says "showing the first 80" when
+there are more.  While the search is still going, the label says so.
+
+The colors are the groups of the |avim-commit| dialog.  AvimDlgMatch is the
+matched text.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

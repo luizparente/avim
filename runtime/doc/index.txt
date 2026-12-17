@@ -1630,6 +1630,7 @@ tag		command		action ~
 |:scriptencoding| :scripte[ncoding]  encoding used in sourced Vim script
 |:scriptversion|  :scriptv[ersion]   version of Vim script used
 |:scscope|	:scs[cope]	split window and execute cscope command
+|:search|	:sea[rch]	search for text in the files of the current directory
 |:set|		:se[t]		show or set options
 |:setfiletype|	:setf[iletype]	set 'filetype', unless it was set already
 |:setglobal|	:setg[lobal]	show global values of options

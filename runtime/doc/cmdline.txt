@@ -1,4 +1,4 @@
-*cmdline.txt*	For Vim version 9.2.  Last change: 2026 Nov 15
+*cmdline.txt*	For Vim version 9.2.  Last change: 2026 Dec 17
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -658,6 +658,7 @@ followed by another Vim command:
     :registers
     :read !
     :scscope
+    :search
     :sign
     :tabdo
     :tcl

@@ -114,8 +114,10 @@ static void	ex_hide(exarg_T *eap);
 static void	ex_exit(exarg_T *eap);
 #ifdef FEAT_EVAL
 static void	ex_updatefromsource(exarg_T *eap);
+static void	ex_search(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
+# define ex_search		ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6539,6 +6541,29 @@ ex_updatefromsource(exarg_T *eap UNUSED)
 # else
     emsg(_(e_updatefromsource_is_only_available_on_unix));
 # endif
+}
+#endif
+
+/*
+ * ":search": open the Search dialog.  The rest of the line is the query.
+ * ":se" is still ":set", because "set" comes first in the command table.
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_search(exarg_T *eap)
+{
+    typval_T	argv[2];
+    typval_T	rettv;
+    char_u	func[] = "avim#search#Open";
+    char_u	empty[] = "";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_STRING;
+    argv[0].vval.v_string = eap->arg != NULL ? eap->arg : empty;
+    argv[1].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 1, argv, &rettv) == OK)
+	clear_tv(&rettv);
 }
 #endif
 

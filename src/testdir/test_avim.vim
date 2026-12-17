@@ -12,6 +12,7 @@ func SetUp()
   " 'runtimepath' of the test is relative.
   call avim#Stop()
   call avim#commit#Reset()
+  call avim#search#Reset()
   " The same for the color script: the tests below call it after changing
   " directory.
   call avim#colors#TrueColorTerminal({})
@@ -26,6 +27,7 @@ func TearDown()
   " Panels cannot be closed, unless they are no longer panels.  Needed for the
   " test runner to clean up.
   call avim#commit#Reset()
+  call avim#search#Reset()
   call avim#Release()
   set timeoutlen&
   exe 'cd ' .. fnameescape(s:save_cwd)
@@ -36,6 +38,7 @@ func TearDown()
   silent! nunmap <Space>e
   silent! nunmap <Space>m
   silent! nunmap <Space>c
+  silent! nunmap <Space>s
   silent! nunmap <C-G>
   silent! tunmap <C-G>
   silent! tunmap <F9>
@@ -3198,4 +3201,170 @@ func Test_avim_colors_at_startup()
   " the color scheme of the vimrc is kept
   call assert_equal(['1', 'desert', '#333333'], s:StartedColors('COLORTERM=truecolor TERM=xterm-256color',
         \ '--cmd "colorscheme desert"'))
+endfunc
+
+" ":se" stays ":set" because "set" is listed before "search".
+func Test_avim_search_name()
+  call assert_equal('set', fullcommand('se'))
+  call assert_equal('set', fullcommand('set'))
+  call assert_equal('search', fullcommand('sea'))
+  call assert_equal('search', fullcommand('sear'))
+  call assert_equal('search', fullcommand('search'))
+  call assert_equal('setfiletype', fullcommand('setf'))
+  call assert_equal('setglobal', fullcommand('setg'))
+  call assert_equal('setlocal', fullcommand('setl'))
+  call assert_equal('sfind', fullcommand('sf'))
+endfunc
+
+func s:SLines()
+  return map(getbufline(winbufnr(avim#search#Popup()), 1, '$'), {_, l -> trim(l, " \t", 2)})
+endfunc
+
+func s:STypes(lnum)
+  return map(prop_list(a:lnum, {'bufnr': winbufnr(avim#search#Popup())}), {_, p -> p.type})
+endfunc
+
+" Wait until the scan has finished and the dialog text matches "pat".
+func s:WaitSearch(pat)
+  call WaitFor({-> avim#search#IsOpen()
+        \ && join(s:SLines(), "\n") =~# a:pat
+        \ && join(s:SLines(), "\n") !~# 'searching'})
+endfunc
+
+" A directory of files for the Search dialog.  ".git" and a symlink directory
+" hold text that must not be found.  "skip.bin" holds a NUL.
+func s:SearchTree()
+  let dir = tempname()
+  let outside = tempname()
+  call mkdir(dir .. '/sub', 'p')
+  call mkdir(dir .. '/.git', 'p')
+  call mkdir(outside, 'p')
+  call writefile(['one target line', 'TWO', 'target again'], dir .. '/a.txt')
+  call writefile(['nothing here'], dir .. '/sub/b.txt')
+  call writefile(['target-secret-git'], dir .. '/.git/config')
+  call writefile(['link-secret-text'], outside .. '/hidden.txt')
+  " A NL in binary mode is written as a NUL.
+  call writefile(["UNIQUEBIN\nMORE"], dir .. '/skip.bin', 'b')
+  call system('ln -s ' .. shellescape(outside) .. ' ' .. shellescape(dir .. '/linkdir'))
+  exe 'cd ' .. fnameescape(dir)
+  return dir
+endfunc
+
+" The Search dialog: what a finding looks like, Tab and the arrows, and Enter
+" and Space opening the file at the matched line.
+func Test_avim_search_dialog()
+  call s:SkipSmallScreen()
+  call s:SearchTree()
+  call avim#Setup()
+  call win_gotoid(s:Panels().diff)
+  let main = s:Panels().main
+  let mainbuf = winbufnr(main)
+  call assert_match('search#Open', maparg('<Space>s', 'n'))
+
+  call avim#search#Open()
+  call assert_true(avim#search#IsOpen())
+  call assert_match('^Search in ', s:SLines()[0])
+  call assert_equal('Query', s:SLines()[2])
+  call assert_equal('', s:SLines()[3])
+  call assert_equal('Findings', s:SLines()[5])
+  call assert_equal('Type to search in file contents', s:SLines()[6])
+  call assert_match('AvimDlgLabelFocus', join(s:STypes(3), ' '))
+  let pos = popup_getpos(avim#search#Popup())
+  call assert_equal((&columns - pos.width) / 2 + 1, pos.col)
+  call assert_equal((&lines - pos.height) / 2 + 1, pos.line)
+  let shadow = popup_getpos(avim#search#Shadow())
+  call assert_equal([pos.line + 1, pos.col + 2, pos.width, pos.height],
+        \ [shadow.line, shadow.col, shadow.width, shadow.height])
+  call assert_true(popup_getoptions(avim#search#Shadow()).zindex
+        \ < popup_getoptions(avim#search#Popup()).zindex)
+
+  " Esc closes and does not open a file.  Space in the query is text.
+  let curwin = win_getid()
+  call feedkeys('tar ', 'xt')
+  call assert_true(avim#search#IsOpen())
+  call assert_equal(curwin, win_getid())
+  call assert_match('^tar ', getbufline(winbufnr(avim#search#Popup()), 4)[0])
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#search#IsOpen())
+  call assert_equal(mainbuf, winbufnr(main))
+
+  " The last query is restored, then replaced by what is typed.
+  call avim#search#Open()
+  call assert_match('^tar ', getbufline(winbufnr(avim#search#Popup()), 4)[0])
+  call feedkeys("\<C-U>target", 'xt')
+  call s:WaitSearch('a\.txt:1  one target line')
+  let lines = s:SLines()
+  call assert_equal('target', lines[3])
+  call assert_equal('Findings  (2)', lines[5])
+  let first = index(lines, 'a.txt:1  one target line') + 1
+  let second = index(lines, 'a.txt:3  target again') + 1
+  call assert_true(first > 1)
+  call assert_equal(first + 1, second)
+  " the line number and the matched text are marked, and the row is dim
+  " while the query still has the focus
+  call assert_match('AvimDlgBox', join(s:STypes(first), ' '))
+  call assert_match('AvimDlgMatch', join(s:STypes(first), ' '))
+  call assert_match('AvimDlgSelNC', join(s:STypes(first), ' '))
+  call assert_notmatch('AvimDlgSel\>', join(s:STypes(first), ' '))
+
+  " Tab, then Down, lands on the second finding.  Enter opens that line.
+  call feedkeys("\<Tab>\<Down>", 'xt')
+  call assert_equal(curwin, win_getid())
+  call assert_match('AvimDlgLabelFocus', join(s:STypes(6), ' '))
+  call assert_match('AvimDlgSel\>', join(s:STypes(second), ' '))
+  call assert_notmatch('AvimDlgSel\>', join(s:STypes(first), ' '))
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#search#IsOpen())
+  call assert_equal(main, win_getid())
+  call assert_equal('a.txt', fnamemodify(bufname(winbufnr(main)), ':t'))
+  call assert_equal(3, line('.', main))
+  call assert_equal(1, col('.', main))
+
+  " Space on the first finding opens the first match.
+  call avim#search#Open()
+  call feedkeys("\<C-U>target", 'xt')
+  call s:WaitSearch('a\.txt:1  one target line')
+  call feedkeys("\<Tab> ", 'xt')
+  call assert_false(avim#search#IsOpen())
+  call assert_equal(1, line('.', main))
+  call assert_equal(5, col('.', main))
+
+  " An open buffer is searched as it is now, not as it is on disk.
+  call append(3, 'ONLYINBUFFER')
+  call avim#search#Open()
+  call feedkeys("\<C-U>ONLYINBUFFER", 'xt')
+  call s:WaitSearch('a\.txt:4  ONLYINBUFFER')
+  call feedkeys("\<Esc>", 'xt')
+
+  " Lower case ignores case.  An upper case character does not.
+  call avim#search#Open()
+  call feedkeys("\<C-U>two", 'xt')
+  call s:WaitSearch('a\.txt:2  TWO')
+  call assert_equal('Findings  (1)', s:SLines()[5])
+  call feedkeys("\<Esc>", 'xt')
+  call avim#search#Open()
+  call feedkeys("\<C-U>Target", 'xt')
+  call s:WaitSearch('Findings  (0)')
+  call assert_equal('No matches', s:SLines()[6])
+  call feedkeys("\<Esc>", 'xt')
+
+  " ".git", a binary file and a symlink directory are not searched.
+  for hidden in ['target-secret-git', 'UNIQUEBIN', 'link-secret-text']
+    call avim#search#Open()
+    call feedkeys("\<C-U>" .. hidden, 'xt')
+    call s:WaitSearch('Findings  (0)')
+    call assert_equal('No matches', s:SLines()[6])
+    call feedkeys("\<Esc>", 'xt')
+  endfor
+
+  " :search takes the rest of the line, including a space.
+  execute 'search some text'
+  call assert_true(avim#search#IsOpen())
+  call assert_equal('some text', s:SLines()[3])
+  call feedkeys("\<Esc>", 'xt')
+
+  call feedkeys("\<Space>s", 'xt')
+  call assert_true(avim#search#IsOpen())
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#search#IsOpen())
 endfunc

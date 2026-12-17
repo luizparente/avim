@@ -3335,6 +3335,7 @@ $quote	eval.txt	/*$quote*
 :scs	if_cscop.txt	/*:scs*
 :scscope	if_cscop.txt	/*:scscope*
 :se	options.txt	/*:se*
+:search	avim.txt	/*:search*
 :search-args	tagsrch.txt	/*:search-args*
 :set	options.txt	/*:set*
 :set+=	options.txt	/*:set+=*
@@ -6384,6 +6385,7 @@ avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
+avim-search	avim.txt	/*avim-search*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-shortcuts	help.txt	/*avim-shortcuts*
 avim-tabs	avim.txt	/*avim-tabs*

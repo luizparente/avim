@@ -619,15 +619,16 @@ and of the counts are the ones of the Diff Explorer, see |avim-colors|.
 ==============================================================================
 10. Updating						*avim-update*
 
-						*:updateFromSource* *EA2*
+					*:updateFromSource* *:ufs* *EA2*
 :updateF[romSource]	Update aVim from the HEAD of the master branch of its
 			repository, which is the newest source there is, not
 			a release.  Asks first: press Y to go on, N, <Enter>
 			or <Esc> to cancel.  Only on Unix.
+:uf[s]			Same command.
 
 Only the first letter of the name is lower case, it is a command of aVim like
 `:update`, which writes a file.  Typing `:updatefromsource` is an error, and
-the shortest form is `:updateF`.
+the shortest form of that name is `:updateF`.  `:ufs` is the same command.
 
 What happens after Y: aVim exits, like `:qall!` does (the Agent and the
 Built-In Terminal end), and in the same terminal the quick installer of the

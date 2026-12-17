@@ -1,6 +1,38 @@
-*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 13
+*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 17
 
 			aVim (a fork of Vim) - main help file
+
+aVim keys and commands					*avim-shortcuts*
+
+The keys work in Standard Mode (Normal and Terminal-Normal).  They do not
+work in Insert mode or Terminal-Job mode.  CTRL-] leaves a terminal job.
+<S-Esc> and <C-Esc> do the same when the terminal reports the modifier.  See
+|avim-keys|.
+
+	<Tab>		Next panel.  A hidden terminal is skipped.
+	<S-Tab>		Next tab of the Main Panel.  |avim-tabs|
+	<Space>d	Diff Explorer.  |avim-diff-explorer|
+	<Space>f	File Explorer.  |avim-file-explorer|
+	<Space>m	Main Panel.
+	<Space>c	Commit Dialog.  |avim-commit|
+	X		Close the file in the Main Panel.  |avim-close-tab|
+	<S-Down>	Next change in a file.  <S-Right> does the same.
+	<S-Up>		Previous change.  <S-Left> does the same.
+			|avim-changes|
+
+In an explorer, <CR> or <Space> opens the item, l or <Right> opens a
+directory, and h or <Left> closes it.  See |avim-tree-keys|.
+
+	:tt		Hide or show the Built-In Terminal.
+			|:ToggleTerminal|
+	:ufs		Update aVim from the source of master.
+			|:updateFromSource|
+	:qall		Exit aVim.  :wqall and :xall write and then exit.
+	:stop		Suspend aVim.
+
+A panel cannot be closed, see |avim-no-close|.  Everything aVim adds is in
+|avim.txt|.  The Vim help follows.
+
 									 k
       Move around:  Use the cursor keys, or "h" to go left,	       h   l
 		    "j" to go down, "k" to go up, "l" to go right.	 j

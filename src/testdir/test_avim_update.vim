@@ -1,28 +1,54 @@
-" Tests for ":updateFromSource": runtime/autoload/avim/update.vim
+" Tests for ":updateFromSource" and ":ufs": runtime/autoload/avim/update.vim
 
 source util/check.vim
-CheckFeature terminal
-CheckUnix
-CheckExecutable bash
-CheckExecutable tar
-CheckExecutable mktemp
-
 source util/screendump.vim
+
+" A terminal and the installer tools.  The name tests do not need them.
+func s:NeedUpdateTools()
+  CheckFeature terminal
+  CheckUnix
+  CheckExecutable bash
+  CheckExecutable tar
+  CheckExecutable mktemp
+endfunc
 
 func Test_updatefromsource_name()
   call assert_equal('updateFromSource', fullcommand('updateFromSource'))
   call assert_equal('updateFromSource', fullcommand('updateF'))
+  call assert_equal('ufs', fullcommand('ufs'))
+  call assert_equal('ufs', fullcommand('uf'))
   " The name of a built-in command has the case it is written with.
   call assert_equal('', fullcommand('updatefromsource'))
+  call assert_equal('', fullcommand('UFS'))
   call assert_equal('update', fullcommand('update'))
   call assert_equal('update', fullcommand('up'))
   call assert_equal('update', fullcommand('upd'))
+  " ":ufs" follows ":undo" in the command table, so ":u" stays undo.
+  call assert_equal('undo', fullcommand('u'))
+  call assert_equal('undo', fullcommand('un'))
+  call assert_equal('', fullcommand('ufx'))
+endfunc
+
+func Test_ufs_not_unix()
+  if has('unix')
+    throw 'Skipped: :ufs updates aVim on Unix'
+  endif
+  call assert_fails('ufs', 'EA2: :updateFromSource is only available on Unix')
+  call assert_fails('updateFromSource', 'EA2: :updateFromSource is only available on Unix')
 endfunc
 
 " The Vim of the tests was not installed by the aVim installer.
 func Test_updatefromsource_not_installed()
+  call s:NeedUpdateTools()
   messages clear
   call assert_equal('', avim#update#Command())
+  call assert_match('not installed by the aVim installer', execute('messages'))
+  messages clear
+  " :ufs and :uf are the same command.
+  ufs
+  call assert_match('not installed by the aVim installer', execute('messages'))
+  messages clear
+  uf
   call assert_match('not installed by the aVim installer', execute('messages'))
   messages clear
 endfunc
@@ -79,6 +105,7 @@ func s:ScreenText(buf)
 endfunc
 
 func Test_updatefromsource_yes()
+  call s:NeedUpdateTools()
   let d = s:MakeInstall(1)
   let buf = s:StartVim(d)
   " Make the second file the current one, to see that it is opened first.
@@ -101,6 +128,7 @@ func Test_updatefromsource_yes()
 endfunc
 
 func Test_updatefromsource_no()
+  call s:NeedUpdateTools()
   let d = s:MakeInstall(1)
   let buf = s:StartVim(d)
   call term_sendkeys(buf, ":updateFromSource\r")
@@ -128,6 +156,7 @@ endfunc
 
 " A file with changes would be lost.
 func Test_updatefromsource_unsaved_changes()
+  call s:NeedUpdateTools()
   let d = s:MakeInstall(1)
   let buf = s:StartVim(d)
   call term_sendkeys(buf, "ixx\<Esc>")
@@ -145,6 +174,7 @@ endfunc
 " When the installer fails the version that was there is started again, after
 " the message could be read.
 func Test_updatefromsource_failure()
+  call s:NeedUpdateTools()
   let d = s:MakeInstall(0)
   let buf = s:StartVim(d)
   call term_sendkeys(buf, ":updateFromSource\r")
@@ -169,6 +199,7 @@ endfunc
 
 " The update is refused when the directory cannot be written to.
 func Test_updatefromsource_not_writable()
+  call s:NeedUpdateTools()
   CheckNotRoot
   let d = s:MakeInstall(1)
   let buf = s:StartVim(d)

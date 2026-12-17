@@ -3,11 +3,12 @@ vim9script
 # aVim: update from the source on GitHub
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 15
+# Last Change:	2026 Dec 17
 #
-# ":updateFromSource" calls Command() below.  It checks that an update can
-# work, asks to press Y or N, and returns a shell command.  Vim then exits like
-# ":qall!" does and runs that command in the same terminal, in place of itself:
+# ":updateFromSource" and ":ufs" call Command() below.  It checks that an
+# update can work, asks to press Y or N, and returns a shell command.  Vim
+# then exits like ":qall!" does and runs that command in the same terminal,
+# in place of itself:
 #
 #   1. The quick installer of the HEAD of the master branch is downloaded.
 #      It downloads the source, builds it and installs it in the directory
@@ -100,9 +101,9 @@ def OpenFiles(): list<string>
   return files
 enddef
 
-# Called by ":updateFromSource".  Returns the shell command that updates aVim
-# and starts it again, or an empty string when it is not going to happen: an
-# error was given, or the answer was no.
+# Called by ":updateFromSource" and ":ufs".  Returns the shell command that
+# updates aVim and starts it again, or an empty string when it is not going
+# to happen: an error was given, or the answer was no.
 export def Command(): string
   var dir = InstallDir()
   if empty(dir)

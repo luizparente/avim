@@ -6500,10 +6500,10 @@ ex_quit_all(exarg_T *eap)
 }
 
 /*
- * ":updateFromSource": let avim#update#Command() check, ask and prepare the
- * update.  It returns a shell command, or an empty string when there is
- * nothing to do.  Then exit like ":qall!" does, and run that command in this
- * terminal in place of Vim, see mch_exit().
+ * ":updateFromSource" and ":ufs": let avim#update#Command() check, ask and
+ * prepare the update.  It returns a shell command, or an empty string when
+ * there is nothing to do.  Then exit like ":qall!" does, and run that
+ * command in this terminal in place of Vim, see mch_exit().
  */
 #ifdef FEAT_EVAL
     static void

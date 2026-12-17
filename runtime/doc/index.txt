@@ -1,4 +1,4 @@
-*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 15
+*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 17
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -1737,6 +1737,7 @@ tag		command		action ~
 |:tunmap|	:tunma[p]	like ":unmap" but for Terminal-Job mode
 |:tunmenu|	:tu[nmenu]	remove menu tooltip
 |:type|		:type		create a type alias
+|:ufs|		:uf[s]		same as |:updateFromSource|
 |:undo|		:u[ndo]		undo last change(s)
 |:undojoin|	:undoj[oin]	join next change with previous undo block
 |:undolist|	:undol[ist]	list leafs of the undo tree

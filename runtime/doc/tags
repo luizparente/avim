@@ -3654,6 +3654,7 @@ $quote	eval.txt	/*$quote*
 :tunmenu	gui.txt	/*:tunmenu*
 :type	vim9class.txt	/*:type*
 :u	undo.txt	/*:u*
+:ufs	avim.txt	/*:ufs*
 :un	undo.txt	/*:un*
 :una	map.txt	/*:una*
 :unabbreviate	map.txt	/*:unabbreviate*
@@ -6384,6 +6385,7 @@ avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
+avim-shortcuts	help.txt	/*avim-shortcuts*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*
 avim-update	avim.txt	/*avim-update*

@@ -289,4 +289,25 @@ func Test_helpfile_overflow()
   let &helpfile = _helpfile
 endfunc
 
+" :help opens help.txt, which starts with the aVim keys and commands.
+func Test_help_begins_with_avim_shortcuts()
+  help
+  let keys = search('\*avim-shortcuts\*', 'W')
+  let move = search('Move around:', 'W')
+  call assert_true(keys > 1)
+  call assert_true(move > keys)
+  let block = getline(keys, move)->join("\n")
+  call assert_match('<Tab>', block)
+  call assert_match('<Space>d', block)
+  call assert_match('<Space>c', block)
+  call assert_match(':tt', block)
+  call assert_match(':ufs', block)
+  call assert_match(':qall', block)
+  helpclose
+
+  help :ufs
+  call assert_match('\*:ufs\*', getline('.'))
+  helpclose
+endfunc
+
 " vim: shiftwidth=2 sts=2 expandtab

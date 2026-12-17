@@ -2837,9 +2837,12 @@ endfunc
 func Test_getregion_invalid_buf()
   new
   help
-  call cursor(5, 7)
+  " The intro of help.txt starts with aVim keys, so find the line.
+  let lnum = search('Move around:', 'W')
+  call assert_notequal(0, lnum)
+  call cursor(lnum, 7)
   norm! mA
-  call cursor(5, 18)
+  call cursor(lnum, 18)
   norm! mB
   call assert_equal(['Move around:'], getregion(getpos("'A"), getpos("'B")))
   " close the help window

@@ -32,6 +32,7 @@ the aVim version.
 10. Updating			|avim-update|
 11. Search			|avim-search|
 12. File Search			|avim-file-search|
+13. Sessions			|avim-sessions|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -118,6 +119,9 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
 	<Space>o	Open the File Search dialog, see |avim-file-search|.
+	<Space>w	Open the Session dialog, see |avim-sessions|.
+	[w		Show the previous session.
+	]w		Show the next session.
 
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
@@ -793,5 +797,51 @@ are more.  While the search is still going, the label says so.
 
 The colors are the groups of the |avim-commit| dialog.  AvimDlgMatch is the
 matched text.
+
+==============================================================================
+13. Sessions						*avim-sessions*
+
+A session is one aVim.  It has its own panels, its own agent, its own
+Built-In Terminal and its own git worktree.  Several sessions run at the
+same time.  Each one is a separate process.  The other sessions keep
+running when one of them crashes.
+
+Session 1 is the aVim that was started.  Its directory is the directory aVim
+was started in, and its ribbon stays the usual green.  Every later session
+is named Session 2, Session 3 and so on.  Each one gets a different color
+for the ribbon, the borders, the selected row, the Standard mode label, the
+active tab and the dialogs.  The background stays the same.
+
+							*:newsession*
+:news[ession]		Start a session in a new git worktree and show it.
+			The worktree is created next to the repository, on a
+			new branch made from the current HEAD.  No key starts
+			a session.
+
+When the current directory is not a git repository, :newsession prints an
+error and does not start a process.
+
+							*:session*
+:ses[sion]		Open the Session dialog.  <Space>w does the same.
+			:se is still |:set|.  :sea is still |:search|.
+
+The dialog lists every running session.  The current one is marked, and a
+colored cell shows that session's color.  <Up> and <Down> move.  <CR> shows
+the chosen session and closes the dialog.  <Esc> closes the dialog.
+
+							*avim-session-keys*
+[w			Show the previous session.
+]w			Show the next session.
+
+							*:closesession*
+:closes[ession]		Close this session and remove its worktree.
+			Session 1 cannot be closed.  :clo is still
+			|:close|.
+
+Quitting a session does the same.  :qa and :qa! end that session, and so
+does a crash.  The worktree, its branch and the processes that belonged
+to the session are removed.  Session 1 is the directory aVim was started
+in, so that directory stays.  When the last session ends, the terminal
+is restored.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

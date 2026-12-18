@@ -1269,6 +1269,7 @@ tag		command		action ~
 |:clipreset|	:clip[reset]	reset 'clipmethod'
 |:clist|	:cl[ist]	list all errors
 |:close|	:clo[se]	close current window
+|:closesession|	:closes[ession]	close this session and its worktree
 |:cmap|		:cm[ap]		like ":map" but for Command-line mode
 |:cmapclear|	:cmapc[lear]	clear all mappings for Command-line mode
 |:cmenu|	:cme[nu]	add menu for Command-line mode
@@ -1509,6 +1510,7 @@ tag		command		action ~
 |:nbstart|	:nbs[tart]	start a new Netbeans session
 |:next|		:n[ext]		go to next file in the argument list
 |:new|		:new		create a new empty window
+|:newsession|	:news[ession]	start a session in a new git worktree
 |:nmap|		:nm[ap]		like ":map" but for Normal mode
 |:nmapclear|	:nmapc[lear]	clear all mappings for Normal mode
 |:nmenu|	:nme[nu]	add menu for Normal mode
@@ -1632,6 +1634,7 @@ tag		command		action ~
 |:scriptversion|  :scriptv[ersion]   version of Vim script used
 |:scscope|	:scs[cope]	split window and execute cscope command
 |:search|	:sea[rch]	search for text in the files of the current directory
+|:session|	:ses[sion]	list sessions and attach one
 |:set|		:se[t]		show or set options
 |:setfiletype|	:setf[iletype]	set 'filetype', unless it was set already
 |:setglobal|	:setg[lobal]	show global values of options

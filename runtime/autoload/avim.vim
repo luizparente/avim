@@ -88,12 +88,14 @@ export def Start()
   SetupColors()
   Setup()
   OpenArgs(args, first, pos)
+  avim#session#Connect()
 enddef
 
 # The colors that a terminal theme cannot change: 24-bit colors where the
 # terminal is known to draw them, and the "avim" color scheme, unless the
 # vimrc chose a color scheme.  The groups of the panels are made by Setup().
 def SetupColors()
+  avim#colors#UseEnvAccent()
   avim#colors#SetupTrueColor()
   if !exists('g:colors_name')
     silent! colorscheme avim
@@ -1348,6 +1350,9 @@ def SetupMappings()
   nnoremap <silent> <Space>c <ScriptCmd>avim#commit#Open()<CR>
   nnoremap <silent> <Space>s <ScriptCmd>avim#search#Open()<CR>
   nnoremap <silent> <Space>o <ScriptCmd>avim#fsearch#Open()<CR>
+  nnoremap <silent> <Space>w <ScriptCmd>avim#session#Open()<CR>
+  nnoremap <silent> [w <ScriptCmd>avim#session#Cycle(-1)<CR>
+  nnoremap <silent> ]w <ScriptCmd>avim#session#Cycle(1)<CR>
   nnoremap <silent> <Tab> <ScriptCmd>Cycle()<CR>
   nnoremap <silent> <S-Tab> <ScriptCmd>NextTab()<CR>
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
@@ -1749,7 +1754,7 @@ def SetupBorders()
 
   # The ribbon: a tab page line that is always there.
   &showtabline = 2
-  &tabline = '%#AvimRibbon# aVim %#AvimRibbon#%='
+  &tabline = '%#AvimRibbon# ' .. avim#session#Ribbon() .. ' %#AvimRibbon#%='
 
   for type in PROP_TYPES
     if empty(prop_type_get(type))

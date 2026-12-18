@@ -42,6 +42,11 @@ func TearDown()
   silent! nunmap <Space>c
   silent! nunmap <Space>s
   silent! nunmap <Space>o
+  silent! nunmap <Space>w
+  silent! nunmap [w
+  silent! nunmap ]w
+  silent! call avim#session#Reset()
+  silent! call avim#colors#ResetAccent()
   silent! nunmap <C-G>
   silent! tunmap <C-G>
   silent! tunmap <F9>

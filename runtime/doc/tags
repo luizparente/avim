@@ -2494,6 +2494,7 @@ $quote	eval.txt	/*$quote*
 :clist	quickfix.txt	/*:clist*
 :clo	windows.txt	/*:clo*
 :close	windows.txt	/*:close*
+:closesession	avim.txt	/*:closesession*
 :cm	map.txt	/*:cm*
 :cmap	map.txt	/*:cmap*
 :cmap_l	map.txt	/*:cmap_l*
@@ -3072,6 +3073,7 @@ $quote	eval.txt	/*$quote*
 :nbstart	netbeans.txt	/*:nbstart*
 :ne	editing.txt	/*:ne*
 :new	windows.txt	/*:new*
+:newsession	avim.txt	/*:newsession*
 :next	editing.txt	/*:next*
 :next_f	editing.txt	/*:next_f*
 :nm	map.txt	/*:nm*
@@ -3338,6 +3340,7 @@ $quote	eval.txt	/*$quote*
 :se	options.txt	/*:se*
 :search	avim.txt	/*:search*
 :search-args	tagsrch.txt	/*:search-args*
+:session	avim.txt	/*:session*
 :set	options.txt	/*:set*
 :set+=	options.txt	/*:set+=*
 :set-!	options.txt	/*:set-!*
@@ -6388,6 +6391,8 @@ avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
 avim-search	avim.txt	/*avim-search*
+avim-session-keys	avim.txt	/*avim-session-keys*
+avim-sessions	avim.txt	/*avim-sessions*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-shortcuts	help.txt	/*avim-shortcuts*
 avim-tabs	avim.txt	/*avim-tabs*

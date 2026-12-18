@@ -1432,7 +1432,8 @@ ALL_LIBS = \
 	   $(RUBY_LIBS) \
 	   $(PROFILE_LIBS) \
 	   $(SANITIZER_LIBS) \
-	   $(LEAK_LIBS)
+	   $(LEAK_LIBS) \
+	   -pthread
 
 # abbreviations
 DEST_BIN = $(DESTDIR)$(BINDIR)
@@ -1777,6 +1778,7 @@ OBJ_COMMON = \
 	objects/scriptfile.o \
 	objects/search.o \
 	objects/session.o \
+	objects/avimsup.o \
 	objects/sha256.o \
 	objects/sign.o \
 	objects/socketserver.o \
@@ -3648,6 +3650,9 @@ objects/search.o: search.c
 
 objects/session.o: session.c
 	$(CCC) -o $@ session.c
+
+objects/avimsup.o: avimsup.c
+	$(CCC) -pthread -o $@ avimsup.c
 
 objects/sha256.o: sha256.c
 	$(CCC) -o $@ sha256.c

@@ -631,6 +631,7 @@ followed by another Vim command:
     :cdo
     :cfdo
     :change
+    :closesession
     :command
     :cscope
     :debug
@@ -649,6 +650,7 @@ followed by another Vim command:
     :lfdo
     :lhelpgrep
     :make
+    :newsession
     :normal
     :perl
     :perldo
@@ -660,6 +662,7 @@ followed by another Vim command:
     :read !
     :scscope
     :search
+    :session
     :sign
     :tabdo
     :tcl

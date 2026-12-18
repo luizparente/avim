@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>aVim · Agentic Vim, a fork of Vim for AI-first programmers</title>
-<meta name="description" content="aVim is a fork of Vim for programmers who take an AI-first approach: your agent, its diffs and a terminal in one window, built in and working out of the box.">
+<meta name="description" content="aVim is a fork of Vim for programmers who take an AI-first approach: your agent, its diffs and a terminal in one window, and a session for each task in its own git worktree. Built in and working out of the box.">
 <link rel="icon" type="image/png" href="img/logo-256.png">
 <meta name="theme-color" content="#16181d">
 <meta property="og:title" content="aVim · Agentic Vim">
@@ -13,7 +13,7 @@
 <meta property="og:image" content="https://avim.io/img/logo-512.png">
 <meta name="twitter:card" content="summary">
 <link rel="canonical" href="https://avim.io/">
-<meta property="og:description" content="Agents write, you review the diffs. A fork of Vim, built in and working out of the box.">
+<meta property="og:description" content="Agents write, you review the diffs. A fork of Vim with a session and a git worktree for each task, built in and working out of the box.">
 <script>
 /* Runs before first paint: marks JS as available and applies a saved theme pick. Dark is the default. */
 (function(){var d=document.documentElement;d.classList.add('js');var p=null;try{p=localStorage.getItem('bp:theme')}catch(e){}
@@ -411,9 +411,10 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <li><a href="#story" data-go="1"><i>01</i>Ask</a></li>
       <li><a href="#story" data-go="2"><i>02</i>Work</a></li>
       <li><a href="#story" data-go="3"><i>03</i>Review</a></li>
-      <li><a href="#anatomy"><i>04</i>Panels</a></li>
-      <li><a href="#keys"><i>05</i>Keys</a></li>
-      <li><a href="#faq"><i>06</i>FAQ</a></li>
+      <li><a href="#sessions"><i>04</i>Sessions</a></li>
+      <li><a href="#anatomy"><i>05</i>Panels</a></li>
+      <li><a href="#keys"><i>06</i>Keys</a></li>
+      <li><a href="#faq"><i>07</i>FAQ</a></li>
     </ol>
     <ul class="bar-links"><li><a href="https://github.com/luizparente/avim">GitHub</a></li></ul>
   </div>
@@ -437,7 +438,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
         <span class="hl" style="--i:1"><span>you review</span></span>
         <span class="hl" style="--i:2"><span>the diffs.</span></span>
       </h1>
-      <p class="lead">A fork of Vim with your agent, its diffs and a terminal in one window. Everything is built in and works out of the box: no plugins, no configuration, no third-party setup.</p>
+      <p class="lead">A fork of Vim with your agent, its diffs and a terminal in one window. Run a session for each task, each in its own git worktree. Everything is built in and works out of the box: no plugins, no configuration, no third-party setup.</p>
       <div class="who">
         <p class="who-k">If you</p>
         <ol class="who-list">
@@ -480,7 +481,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
     </div>
   </div>
   <div class="hero-foot">
-    <ol aria-hidden="true"><li>01 Ask</li><li>02 Work</li><li>03 Review</li><li>04 Panels</li></ol>
+    <ol aria-hidden="true"><li>01 Ask</li><li>02 Work</li><li>03 Review</li><li>04 Sessions</li><li>05 Panels</li></ol>
     <span class="cue">Scroll</span>
   </div>
 </header>
@@ -515,7 +516,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
           <p class="kicker">02 · Work</p>
           <h2 class="title">One window, no setup.</h2>
           <p class="sub">The Diff Explorer (or the File Explorer) on the left, your agent and your files in the Main Panel, a terminal below. They are always there, and the Agent can keep working while you look at something else.</p>
-          <ul class="checks"><li><span>the panels cannot be closed</span></li><li><span>one key goes to each panel</span></li><li><span>no plugins, no configuration</span></li></ul>
+          <ul class="checks"><li><span>the panels cannot be closed</span></li><li><span>one key goes to each panel</span></li><li><span>a session per task, each with its own worktree</span></li></ul>
         </div>
       </article>
 
@@ -533,9 +534,25 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
   </div>
 </section>
 
+<!-- ============================ SESSIONS ============================ -->
+<section class="anat" id="sessions" data-rail="04 Sessions" aria-labelledby="sessTitle">
+  <p class="kicker" data-reveal>04 · Sessions</p>
+  <h2 class="title" id="sessTitle" data-reveal style="--d:.05s">One session, one worktree.</h2>
+  <p class="sub" data-reveal style="--d:.15s">Every session is its own aVim: panels, agent, terminal and git worktree. A crash in one stays in that process. The color of the ribbon is the session you are in. Session 1 keeps the green.</p>
+  <div class="tree">
+    <div class="trunk"><b class="b">aVim</b> · many sessions</div>
+    <div class="branches">
+      <article class="leaf"><p class="leaf-k">:newsession</p><h3 class="leaf-name">New session</h3><p class="leaf-text">Starts another aVim in a git worktree next to the repository, on its own branch, and shows it. No key creates a session.</p></article>
+      <article class="leaf"><p class="leaf-k">Space w</p><h3 class="leaf-name">Session list</h3><p class="leaf-text">Every running session, with a cell of its color. Arrows move. Enter attaches that session and its worktree.</p></article>
+      <article class="leaf"><p class="leaf-k">[w · ]w</p><h3 class="leaf-name">Switch</h3><p class="leaf-text">Attach the previous or next session without opening the list. The others keep running.</p></article>
+      <article class="leaf"><p class="leaf-k">:closesession</p><h3 class="leaf-name">Close</h3><p class="leaf-text">Session 1 stays. Closing another session, quitting it with :qa!, or a crash removes its worktree, its branch and its processes.</p></article>
+    </div>
+  </div>
+</section>
+
 <!-- ============================ ANATOMY ============================ -->
-<section class="anat" id="anatomy" data-rail="04 Panels" aria-labelledby="anatTitle">
-  <p class="kicker" data-reveal>04 · Panels</p>
+<section class="anat" id="anatomy" data-rail="05 Panels" aria-labelledby="anatTitle">
+  <p class="kicker" data-reveal>05 · Panels</p>
   <h2 class="title" id="anatTitle" data-reveal style="--d:.05s">Four panels.</h2>
   <p class="sub" data-reveal style="--d:.15s">Everything is built in. The panels cannot be closed, and one key takes you to each of them. The two explorers share the left side: one key swaps them.</p>
   <div class="tree">
@@ -550,9 +567,9 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
 </section>
 
 <!-- ============================ KEYS ============================ -->
-<section class="mod keys" id="keys" data-rail="05 Keys" aria-labelledby="keysTitle">
+<section class="mod keys" id="keys" data-rail="06 Keys" aria-labelledby="keysTitle">
   <div class="mod-head">
-    <p class="kicker" data-reveal>05 · Keys</p>
+    <p class="kicker" data-reveal>06 · Keys</p>
     <h2 class="title" id="keysTitle" data-reveal style="--d:.05s">Keys we added.</h2>
     <p class="sub" data-reveal style="--d:.15s">Everything else in Vim is unchanged. These work in Standard Mode, which is everything except typing.</p>
   </div>
@@ -562,6 +579,9 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><kbd>Tab</kbd><kbd>Shift+Tab</kbd></th><td>Next panel, and next tab in the Main Panel.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>d</kbd> <kbd>f</kbd> <kbd>t</kbd> <kbd>m</kbd></th><td>Go to the Diff Explorer, the File Explorer, the Built-In Terminal or the Main Panel.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>c</kbd><kbd>Ctrl+Shift+C</kbd></th><td>Open the Commit Dialog.</td></tr>
+      <tr><th scope="row"><kbd>Space</kbd> <kbd>w</kbd></th><td>Open the Session list. Enter attaches the one you choose.</td></tr>
+      <tr><th scope="row"><kbd>[</kbd><kbd>w</kbd><kbd>]</kbd><kbd>w</kbd></th><td>Attach the previous or the next session.</td></tr>
+      <tr><th scope="row"><code>:newsession</code></th><td>Start another session in a new git worktree.</td></tr>
       <tr><th scope="row"><kbd>Ctrl+]</kbd><kbd>Ctrl+Esc</kbd><kbd>Shift+Esc</kbd></th><td>In a terminal panel: leave the job, so the keys above work again.</td></tr>
       <tr><th scope="row"><kbd>Esc</kbd></th><td>In the Built-In Terminal: stop typing.</td></tr>
       <tr><th scope="row"><kbd>X</kbd></th><td>Close the file tab that is shown (Shift and x).</td></tr>
@@ -585,16 +605,16 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
 </section>
 
 <!-- ============================ FAQ ============================ -->
-<section class="faq" id="faq" data-rail="06 FAQ" aria-labelledby="faqTitle">
+<section class="faq" id="faq" data-rail="07 FAQ" aria-labelledby="faqTitle">
   <div class="faq-head">
-    <p class="kicker" data-reveal>06 · FAQ</p>
+    <p class="kicker" data-reveal>07 · FAQ</p>
     <h2 class="title" id="faqTitle" data-reveal style="--d:.05s">Plain answers.</h2>
     <p class="sub" data-reveal style="--d:.15s">What it is, what it is not yet, and what it needs.</p>
   </div>
   <div class="faq-list" data-reveal>
     <details class="faq-item"><summary>Is it still Vim?</summary><p>Yes. aVim is a fork of Vim 9.2.1514. Every Vim key, command, option and plugin still works, and scripts keep seeing the Vim version. aVim adds the layout and the keys listed above.</p></details>
     <details class="faq-item"><summary>Which agents does it run?</summary><p>Claude, Copilot or any command. The Agent tab asks when aVim starts. Set <code>g:avim_harness</code> to skip the question.</p></details>
-    <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Not yet. Version 0.1.0 runs one agent in the Agent tab. Handling several sessions and worktrees is what aVim is for, and it is not built yet.</p></details>
+    <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Yes. <code>:newsession</code> starts another aVim in its own git worktree, with its own agent and terminal. <code>Space w</code> lists them, and <code>[w</code> and <code>]w</code> move between them. Session 1 keeps the green ribbon. Each later session takes a different color. Closing a session, quitting it, or a crash removes its worktree and its processes.</p></details>
     <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels stay where they are, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
     <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
     <details class="faq-item"><summary>How do I update it?</summary><p>Type <code>:updateFromSource</code> in aVim and press Y. It builds the newest source of the master branch, installs it over the old version and starts aVim again with your files. If the build fails, the old version stays. Linux and macOS only.</p></details>
@@ -609,7 +629,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
     <img class="foot-logo" src="img/logo-512.png" width="200" height="200" alt="aVim logo" loading="lazy">
     <div class="foot-copy">
       <p class="foot-tagline">Agentic Vim. A fork of Vim for those who take an AI-first approach to programming.</p>
-      <p class="foot-parts">diff explorer · main panel · terminal</p>
+      <p class="foot-parts">diff explorer · main panel · terminal · sessions</p>
       <nav class="foot-links" aria-label="Footer">
         <a href="https://github.com/luizparente/avim">GitHub</a>
         <a href="https://github.com/luizparente/avim/blob/master/README.md">README</a>

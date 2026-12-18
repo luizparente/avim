@@ -309,19 +309,12 @@ enddef
 
 def SetupHighlight()
   highlight default AvimDlgNormal ctermfg=252 ctermbg=235 guifg=#abb2bf guibg=#1e2127
-  highlight default AvimDlgBorder ctermfg=149 ctermbg=235 guifg=#b7c83d guibg=#1e2127
   highlight default AvimDlgShadow ctermfg=NONE ctermbg=232 guifg=NONE guibg=#050505
-  highlight default AvimDlgTitle ctermfg=149 guifg=#b7c83d cterm=bold gui=bold
   highlight default AvimDlgLabel ctermfg=250 guifg=#abb2bf cterm=bold gui=bold
-  highlight default AvimDlgLabelFocus ctermfg=149 guifg=#b7c83d cterm=bold gui=bold
-  highlight default AvimDlgBox ctermfg=149 guifg=#b7c83d
   highlight default AvimDlgDim ctermfg=244 guifg=#7f848e
   highlight default AvimDlgErr ctermfg=204 guifg=#e06c75 cterm=bold gui=bold
   highlight default AvimDlgInput ctermbg=238 guibg=#2c313a
-  highlight default AvimDlgSel ctermfg=16 ctermbg=149 guifg=#04200a guibg=#b7c83d cterm=bold gui=bold
-  highlight default AvimDlgSelNC ctermbg=22 guibg=#14501a
-  highlight default AvimDlgCursor ctermfg=16 ctermbg=149 guifg=#04200a guibg=#b7c83d
-  highlight default AvimDlgMatch ctermfg=149 guifg=#b7c83d cterm=bold gui=bold
+  avim#colors#DefineDialog()
   for type in PROP_TYPES
     if empty(prop_type_get(type))
       prop_type_add(type, {highlight: type})

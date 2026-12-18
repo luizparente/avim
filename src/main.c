@@ -8,6 +8,7 @@
 
 #define EXTERN
 #include "vim.h"
+#include "avimsup.h"
 
 #ifdef __CYGWIN__
 # include <cygwin/version.h>
@@ -113,6 +114,14 @@ main
      */
     argc = get_cmd_argsW(&argv);
 #  endif
+
+    /*
+     * When stdin and stdout are a terminal, this process becomes the
+     * session parent before Vim takes the tty.  A child, a pipe, Ex mode
+     * and --not-a-term stay one editor.
+     */
+    avimsup_maybe_run(argc, argv);
+    avimsup_strip(&argc, &argv);
 
     // Many variables are in "params" so that we can pass them to invoked
     // functions without a lot of arguments.  "argc" and "argv" are also

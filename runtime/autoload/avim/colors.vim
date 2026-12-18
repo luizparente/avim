@@ -3,7 +3,7 @@ vim9script
 # aVim: the colors
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 16
+# Last Change:	2026 Dec 17
 #
 # The palette of the "avim" color scheme (runtime/colors/avim.vim) and of the
 # aVim highlight groups, in one place.  Every color is a pair: the RGB value,
@@ -61,6 +61,26 @@ const PALETTE: dict<list<any>> = {
   diff_text_bg: ['#2f4a6b', 24],
   error_bg: ['#5a1d22', 52],
 }
+
+# Accents for Session 2 and later.  The hex values are the same list as
+# sup_accents[] in src/avimsup.c.  The parent sends only the hex.  cterm is a
+# 256-color index of 16 or more.  dim is a dark cell for the unfocused row.
+# Text drawn on an accent is #04200a, cterm 16.
+const ACCENTS: dict<dict<any>> = {
+  '#61afef': {cterm: 75, dim: '#0d3352', dimct: 24},
+  '#e5c07b': {cterm: 180, dim: '#3d3014', dimct: 94},
+  '#c678dd': {cterm: 176, dim: '#3a1844', dimct: 53},
+  '#56b6c2': {cterm: 73, dim: '#0e3336', dimct: 23},
+  '#e06c75': {cterm: 204, dim: '#3d1418', dimct: 52},
+  '#d19a66': {cterm: 173, dim: '#3a2410', dimct: 58},
+  '#98c379': {cterm: 114, dim: '#143018', dimct: 22},
+  '#8174d8': {cterm: 104, dim: '#241848', dimct: 54},
+}
+
+var accent_hex = ''
+var accent_cterm = 0
+var accent_dim = ''
+var accent_dim_cterm = 0
 
 # The 16 colors of the Built-In Terminal, for 'termguicolors'.
 const ANSI_COLORS = [
@@ -231,6 +251,111 @@ export def DefineUI()
   for group in ['TabLine', 'TabLineSel', 'TabLineFill']
     Hl(group, 'on_brand', 'brand', 'bold')
   endfor
+  if accent_hex != ''
+    ApplyAccentUI()
+  endif
+enddef
+
+def Paint(group: string, fg: string, fg_ct: number, bg: string, bg_ct: number, attr: string)
+  execute 'highlight ' .. group
+        .. ' ctermfg=' .. (fg == '' ? 'NONE' : string(fg_ct))
+        .. ' ctermbg=' .. (bg == '' ? 'NONE' : string(bg_ct))
+        .. ' cterm=' .. attr
+        .. ' guifg=' .. (fg == '' ? 'NONE' : fg)
+        .. ' guibg=' .. (bg == '' ? 'NONE' : bg)
+        .. ' gui=' .. attr
+enddef
+
+# Ribbon, borders, Standard mode, the selected row, the active tab and the
+# tab line.  Only when a session accent is set, so Session 1 stays the brand.
+def ApplyAccentUI()
+  var on = '#04200a'
+  Paint('AvimRibbon', on, 16, accent_hex, accent_cterm, 'bold')
+  for group in ['StatusLine', 'StatusLineTerm', 'StatusLineNC', 'StatusLineTermNC', 'VertSplit']
+    Paint(group, accent_hex, accent_cterm, '', 0, 'NONE')
+  endfor
+  Paint('AvimModeStandard', accent_hex, accent_cterm, '', 0, 'bold')
+  Paint('AvimSelected', on, 16, accent_hex, accent_cterm, 'bold')
+  Paint('AvimSelectedNC', '', 0, accent_dim, accent_dim_cterm, 'NONE')
+  Paint('AvimTabActive', accent_hex, accent_cterm, '#303030', 238, 'bold')
+  for group in ['TabLine', 'TabLineSel', 'TabLineFill']
+    Paint(group, on, 16, accent_hex, accent_cterm, 'bold')
+  endfor
+enddef
+
+def DialogColors(force: bool)
+  var plain = !force && accent_hex == ''
+  var word = plain ? 'highlight default ' : 'highlight '
+  var fg = accent_hex == '' ? '#b7c83d' : accent_hex
+  var fgct = accent_hex == '' ? 149 : accent_cterm
+  var dim = accent_hex == '' ? '#14501a' : accent_dim
+  var dimct = accent_hex == '' ? 22 : accent_dim_cterm
+  execute 'highlight default AvimDlgNormal ctermfg=252 ctermbg=235 guifg=#abb2bf guibg=#1e2127'
+  execute word .. 'AvimDlgBorder ctermfg=' .. fgct .. ' ctermbg=235 guifg=' .. fg .. ' guibg=#1e2127'
+  execute word .. 'AvimDlgTitle ctermfg=' .. fgct .. ' guifg=' .. fg .. ' cterm=bold gui=bold'
+  execute word .. 'AvimDlgLabelFocus ctermfg=' .. fgct .. ' guifg=' .. fg .. ' cterm=bold gui=bold'
+  execute word .. 'AvimDlgBox ctermfg=' .. fgct .. ' guifg=' .. fg
+  execute word .. 'AvimDlgSel ctermfg=16 ctermbg=' .. fgct .. ' guifg=#04200a guibg=' .. fg .. ' cterm=bold gui=bold'
+  execute word .. 'AvimDlgSelNC ctermbg=' .. dimct .. ' guibg=' .. dim
+  execute word .. 'AvimDlgCursor ctermfg=16 ctermbg=' .. fgct .. ' guifg=#04200a guibg=' .. fg
+  execute word .. 'AvimDlgMatch ctermfg=' .. fgct .. ' guifg=' .. fg .. ' cterm=bold gui=bold'
+  execute word .. 'AvimDlgBtn ctermfg=' .. fgct .. ' ctermbg=' .. dimct .. ' guifg=' .. fg .. ' guibg=' .. dim .. ' cterm=bold gui=bold'
+  execute word .. 'link AvimDlgBtnFocus AvimDlgSel'
+enddef
+
+# The accent of the dialogs.  "default" on Session 1, so a color scheme can
+# set the group first.  A session accent is forced, so a later dialog cannot
+# put the brand green back.
+export def DefineDialog()
+  DialogColors(false)
+enddef
+
+export def UseAccent(hex: string)
+  if !has_key(ACCENTS, hex)
+    accent_hex = ''
+    return
+  endif
+  accent_hex = hex
+  accent_cterm = ACCENTS[hex].cterm
+  accent_dim = ACCENTS[hex].dim
+  accent_dim_cterm = ACCENTS[hex].dimct
+enddef
+
+export def UseEnvAccent()
+  var hex = getenv('AVIM_SESSION_ACCENT')
+  if type(hex) != v:t_string || hex == ''
+    return
+  endif
+  UseAccent(hex)
+enddef
+
+export def AccentCterm(hex: string): string
+  if hex == '' || !has_key(ACCENTS, hex)
+    return '149'
+  endif
+  return string(ACCENTS[hex].cterm)
+enddef
+
+export def AccentList(): list<string>
+  return keys(ACCENTS)
+enddef
+
+# Put the brand colors back.  DefineUI() uses "highlight default", which does
+# not replace a group an accent already set.
+export def ResetAccent()
+  accent_hex = ''
+  Hl('AvimRibbon', 'on_brand', 'brand', 'bold', false)
+  for group in ['StatusLine', 'StatusLineTerm', 'StatusLineNC', 'StatusLineTermNC', 'VertSplit']
+    Hl(group, 'brand', '', 'NONE', false)
+  endfor
+  Hl('AvimModeStandard', 'brand', '', 'bold', false)
+  Hl('AvimSelected', 'on_brand', 'brand', 'bold', false)
+  Hl('AvimSelectedNC', '', 'brand_dim', 'NONE', false)
+  Hl('AvimTabActive', 'brand', 'tab_active_bg', 'bold', false)
+  for group in ['TabLine', 'TabLineSel', 'TabLineFill']
+    Hl(group, 'on_brand', 'brand', 'bold', false)
+  endfor
+  DialogColors(true)
 enddef
 
 # The environment variables that tell which terminal this is.

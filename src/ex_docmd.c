@@ -116,10 +116,16 @@ static void	ex_exit(exarg_T *eap);
 static void	ex_updatefromsource(exarg_T *eap);
 static void	ex_search(exarg_T *eap);
 static void	ex_fsearch(exarg_T *eap);
+static void	ex_newsession(exarg_T *eap);
+static void	ex_session(exarg_T *eap);
+static void	ex_closesession(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
 # define ex_search		ex_ni
 # define ex_fsearch		ex_ni
+# define ex_newsession		ex_ni
+# define ex_session		ex_ni
+# define ex_closesession	ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6588,6 +6594,66 @@ ex_fsearch(exarg_T *eap)
     argv[0].vval.v_string = eap->arg != NULL ? eap->arg : empty;
     argv[1].v_type = VAR_UNKNOWN;
     if (call_vim_function(func, 1, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":newsession": ask the session parent for another worktree and process.
+ * ":news" is this command.  ":new" stays ":new".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_newsession(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#session#New";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":session": open the Session dialog.  ":ses" is this command.
+ * ":se" stays ":set" and ":sea" stays ":search".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_session(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#session#Open";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":closesession": close this session and remove its worktree.
+ * ":closes" is this command.  ":clo" stays ":close".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_closesession(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#session#Close";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
 	clear_tv(&rettv);
 }
 #endif

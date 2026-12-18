@@ -303,6 +303,72 @@ html:not(.js) .chap:first-child{opacity:1;visibility:visible}
 }
 
 /* ==========================================================================
+   SESSIONS GRAPH
+   Rectangles are sessions. Colors are the product palette: Session 1 is
+   the green, and later sessions use the accents from src/avimsup.c.
+   Slot positions are shared with the no-JS lines in the markup.
+   ========================================================================== */
+.sess-split{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(280px,.95fr);gap:clamp(36px,5vw,88px);align-items:center}
+.sess-copy{min-width:0}
+.sess-copy .title{font-size:clamp(46px,5vw,84px)}
+html.no-display .sess-copy .title{font-size:clamp(36px,4.2vw,64px)}
+.sess-copy .sub{max-width:36em}
+.sess-more{margin-top:14px}
+.sess-keys{list-style:none;margin:28px 0 0;padding:0;border-top:1px solid var(--line)}
+.sess-keys li{display:grid;grid-template-columns:11.2em minmax(0,1fr);gap:10px 16px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--line)}
+.sess-keys .sess-k{font:500 12.5px/1.7 var(--mono);color:var(--ink)}
+.sess-keys p{margin:0;color:var(--mute);font-size:14.5px;line-height:1.45}
+.sess-keys kbd{display:inline-block;margin:0 4px 0 0;padding:2px 6px;border:1px solid var(--line-2);border-bottom-width:2px;border-radius:5px;background:var(--panel-2);font:500 11.5px/1.3 var(--mono);color:var(--ink)}
+.sess-graph{margin:0;min-width:0;width:min(100%,540px);justify-self:end;border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow-lg);border-radius:12px;overflow:hidden}
+.sess-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--line);font:500 10.5px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.sess-live{display:inline-flex;align-items:center;gap:8px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.sess-live i{--c:var(--accent);width:6px;height:6px;border-radius:50%;background:var(--accent);animation:sess-ping 2.2s ease-out infinite}
+.sess-live b{color:var(--ink);font-weight:600}
+.sess-live b.is-tick{animation:sess-tick .4s var(--snap)}
+.sess-field{position:relative;aspect-ratio:1;background:#16181d;overflow:hidden;container-type:size}
+.sess-field::before{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;background:radial-gradient(circle at 42% 50%,rgba(183,200,61,.09),transparent 34%),radial-gradient(circle,rgba(220,222,227,.16) 1px,transparent 1.35px) 0 0/22px 22px}
+.sess-edges{position:absolute;inset:0;z-index:1;width:100%;height:100%;max-width:none;overflow:visible;pointer-events:none}
+.sess-edges line,.sess-edges path{fill:none;stroke:rgba(220,222,227,.42);stroke-width:1.35;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.sess-edges circle{vector-effect:non-scaling-stroke}
+.snode{position:absolute;z-index:2;left:var(--x);top:var(--y);width:28%;height:16%;transform:translate(-50%,-50%);display:flex;flex-direction:column;justify-content:center;min-height:0;padding:0 1.3cqw 0 1.7cqw;overflow:hidden;border:1px solid color-mix(in srgb,var(--c) 48%,transparent);border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--c) 13%,transparent),transparent 62%),#1c1f24;box-shadow:inset 3px 0 0 var(--c),inset 0 1px 0 rgba(255,255,255,.06),0 16px 32px -20px rgba(0,0,0,.9);color:#dcdee3;animation:sess-float var(--dur,8s) ease-in-out infinite;animation-delay:var(--lag,0s)}
+.snode[data-slot="0"]{--x:46%;--y:56%;--c:#b7c83d;--m:3.2s;--md:-.45s;--lag:-.3s;--dur:9.2s}
+.snode[data-slot="1"]{--x:80%;--y:36%;--c:#61afef;--m:4.7s;--md:-2.4s;--lag:-1.8s;--dur:7.4s}
+.snode[data-slot="2"]{--x:76%;--y:78%;--c:#e5c07b;--m:2.8s;--md:-.9s;--lag:-.6s;--dur:8.1s}
+.snode[data-slot="3"]{--x:22%;--y:78%;--c:#c678dd;--m:3.9s;--md:-3.1s;--lag:-2.4s;--dur:10s}
+.snode[data-slot="4"]{--x:18%;--y:36%;--c:#56b6c2;--m:5.2s;--md:-1.6s;--lag:-1.1s;--dur:7.8s}
+.snode[data-slot="5"]{--x:50%;--y:15%;--c:#b7c83d;--m:3.5s;--md:-.2s;--lag:-3s;--dur:8.6s}
+.js .sess-static{display:none}
+.snode-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.snode-name{min-width:0;font:600 clamp(9px,2.3cqw,12.5px)/1.2 var(--mono);letter-spacing:.01em;color:var(--c);white-space:nowrap}
+.snode-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--c);box-shadow:0 0 0 0 color-mix(in srgb,var(--c) 55%,transparent);animation:sess-ping 2.6s ease-out infinite;animation-delay:var(--lag,0s)}
+.snode-task{display:block;margin-top:.55cqh;font:400 clamp(9px,2.4cqw,13px)/1.3 var(--ui);color:#b9bdc5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.snode-meter{display:block;height:max(2px,.55cqh);margin-top:.8cqh;border-radius:2px;background:rgba(220,222,227,.1);overflow:hidden}
+.snode-meter i{display:block;height:100%;width:100%;background:var(--c);transform-origin:0 50%;animation:sess-meter var(--m,3.4s) ease-in-out infinite;animation-delay:var(--md,0s)}
+.snode.is-ghost{background:transparent;border-style:dashed;border-color:rgba(183,200,61,.5);box-shadow:none;animation:sess-float var(--dur,8.6s) ease-in-out infinite,sess-ghost 2.8s ease-in-out infinite;animation-delay:var(--lag,0s),0s}
+.snode.is-ghost .snode-task{color:#7f8591}
+.snode.is-ghost .snode-dot,.snode.is-ghost .snode-meter{display:none}
+.snode.is-done .snode-meter i{animation:none;transform:scaleX(1)}
+.snode.is-done .snode-dot{animation:none;opacity:.45}
+.js .snode.is-new{opacity:0;transform:translate(-50%,-50%) scale(.94);transition:opacity .55s var(--snap),transform .65s var(--snap)}
+.js .snode.is-new.is-on{opacity:1;transform:translate(-50%,-50%) scale(1)}
+.snode.is-out{opacity:0;transform:translate(-50%,-50%) scale(.94);transition:opacity .5s var(--ease),transform .5s var(--ease)}
+.snode.is-pop{animation:sess-pop .55s var(--snap)}
+@keyframes sess-float{0%,100%{translate:0 0}50%{translate:0 -4px}}
+@keyframes sess-meter{0%,100%{transform:scaleX(.16)}50%{transform:scaleX(1)}}
+@keyframes sess-ping{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--c,#b7c83d) 50%,transparent)}70%,100%{box-shadow:0 0 0 7px transparent}}
+@keyframes sess-ghost{0%,100%{border-color:rgba(183,200,61,.28)}50%{border-color:rgba(183,200,61,.9)}}
+@keyframes sess-pop{from{transform:translate(-50%,-50%) scale(.9)}to{transform:translate(-50%,-50%) scale(1)}}
+@keyframes sess-tick{from{opacity:.15;translate:0 4px}to{opacity:1;translate:none}}
+@media (max-width:959px){
+  .sess-split{grid-template-columns:minmax(0,1fr)}
+  .sess-graph{justify-self:center;margin-inline:auto}
+  .sess-keys li{grid-template-columns:minmax(0,1fr);gap:5px}
+}
+@media (prefers-reduced-motion:reduce){
+  .snode-meter i{transform:scaleX(.66)}
+}
+
+/* ==========================================================================
    FAQ
    ========================================================================== */
 .faq{position:relative;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:28px clamp(32px,6vw,112px);align-items:start;padding:clamp(72px,9vw,136px) var(--gutter);border-top:1px solid var(--line);interpolate-size:allow-keywords}
@@ -535,18 +601,43 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
 </section>
 
 <!-- ============================ SESSIONS ============================ -->
-<section class="anat" id="sessions" data-rail="04 Sessions" aria-labelledby="sessTitle">
-  <p class="kicker" data-reveal>04 · Sessions</p>
-  <h2 class="title" id="sessTitle" data-reveal style="--d:.05s">One session, one worktree.</h2>
-  <p class="sub" data-reveal style="--d:.15s">Every session is its own aVim: panels, agent, terminal and git worktree. A crash in one stays in that process, and its worktree stays on disk. If a later session is still on disk when aVim starts, you are asked whether to restore it. Session 1 is the directory you started in, and it is never removed. The color of the ribbon is the session you are in. Session 1 keeps the green.</p>
-  <div class="tree">
-    <div class="trunk"><b class="b">aVim</b> · many sessions</div>
-    <div class="branches">
-      <article class="leaf"><p class="leaf-k">:newsession</p><h3 class="leaf-name">New session</h3><p class="leaf-text">Starts another aVim in a git worktree next to the repository, on its own branch, and shows it. No key creates a session.</p></article>
-      <article class="leaf"><p class="leaf-k">Space w</p><h3 class="leaf-name">Session list</h3><p class="leaf-text">Every running session, with a cell of its color. Arrows move. Enter attaches that session and its worktree.</p></article>
-      <article class="leaf"><p class="leaf-k">[w · ]w</p><h3 class="leaf-name">Switch</h3><p class="leaf-text">Attach the previous or next session without opening the list. The others keep running.</p></article>
-      <article class="leaf"><p class="leaf-k">:closesession</p><h3 class="leaf-name">Close</h3><p class="leaf-text">Session 1 stays. Closing another session or quitting it asks first, because that worktree's diffs will be discarded. Yes removes the worktree, its branch and its processes. A crash, a closed terminal, or a killed process leaves that session on disk. The next start asks whether to restore it. No then removes it.</p></article>
+<section class="anat sess" id="sessions" data-rail="04 Sessions" aria-labelledby="sessTitle">
+  <div class="sess-split">
+    <div class="sess-copy">
+      <p class="kicker" data-reveal>04 · Sessions</p>
+      <h2 class="title" id="sessTitle" data-reveal style="--d:.05s">As many as you need.</h2>
+      <p class="sub" data-reveal style="--d:.12s">One session for each task you want an agent working on, and as many as you need running at once. Every session is its own aVim: panels, agent, terminal and a git worktree. You are in one of them. The others keep working.</p>
+      <p class="sub sess-more" data-reveal style="--d:.18s">The ribbon takes the color of the session on screen. Session 1 keeps the green. It is the directory you started in, and it is never removed. A crash stays in that process, and the worktree stays on disk.</p>
+      <ul class="sess-keys" data-reveal style="--d:.24s">
+        <li><span class="sess-k"><code>:newsession</code></span><p>The next session, on its own branch and worktree. No key creates one.</p></li>
+        <li><span class="sess-k"><kbd>Space</kbd><kbd>w</kbd></span><p>Every running session, with a cell of its color. Enter attaches it.</p></li>
+        <li><span class="sess-k"><kbd>[</kbd><kbd>w</kbd><kbd>]</kbd><kbd>w</kbd></span><p>The previous or the next. The ones you leave keep running.</p></li>
+        <li><span class="sess-k"><code>:closesession</code></span><p>Asks first. Yes removes that worktree. A crash or a closed terminal leaves it on disk, and the next start asks whether to restore it. Session 1 stays.</p></li>
+      </ul>
     </div>
+    <figure class="sess-graph" data-reveal style="--d:.16s">
+      <div class="sess-bar" aria-hidden="true"><span>sessions</span><span class="sess-live"><i></i><b id="sessCount">5</b> running</span></div>
+      <div class="sess-field" id="sessField" aria-hidden="true">
+        <svg class="sess-edges" id="sessEdges" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <g class="sess-static">
+            <line x1="18" y1="36" x2="46" y2="56"/>
+            <line x1="80" y1="36" x2="46" y2="56"/>
+            <line x1="46" y1="56" x2="22" y2="78"/>
+            <line x1="46" y1="56" x2="76" y2="78"/>
+            <line x1="22" y1="78" x2="76" y2="78"/>
+            <line x1="18" y1="36" x2="22" y2="78"/>
+            <line x1="80" y1="36" x2="76" y2="78"/>
+          </g>
+        </svg>
+        <div class="snode" data-slot="0" data-n="1" data-task="review the diffs"><span class="snode-top"><b class="snode-name">Session 1</b><i class="snode-dot"></i></span><span class="snode-task">review the diffs</span><span class="snode-meter"><i></i></span></div>
+        <div class="snode" data-slot="1" data-n="2" data-task="rewrite auth"><span class="snode-top"><b class="snode-name">Session 2</b><i class="snode-dot"></i></span><span class="snode-task">rewrite auth</span><span class="snode-meter"><i></i></span></div>
+        <div class="snode" data-slot="2" data-n="3" data-task="fix the race"><span class="snode-top"><b class="snode-name">Session 3</b><i class="snode-dot"></i></span><span class="snode-task">fix the race</span><span class="snode-meter"><i></i></span></div>
+        <div class="snode" data-slot="3" data-n="4" data-task="split the parser"><span class="snode-top"><b class="snode-name">Session 4</b><i class="snode-dot"></i></span><span class="snode-task">split the parser</span><span class="snode-meter"><i></i></span></div>
+        <div class="snode" data-slot="4" data-n="5" data-task="tighten tests"><span class="snode-top"><b class="snode-name">Session 5</b><i class="snode-dot"></i></span><span class="snode-task">tighten tests</span><span class="snode-meter"><i></i></span></div>
+        <div class="snode is-ghost" data-slot="5"><span class="snode-top"><b class="snode-name">+ session</b></span><span class="snode-task">another task</span></div>
+      </div>
+      <figcaption class="shot-cap">Each rectangle is a session. They run at the same time.</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -822,12 +913,152 @@ safe('reveal',()=>{
 });
 
 /* ==========================================================================
+   SESSIONS: a graph of rectangles. Each one is a session at work.
+   A dashed card is the next session. When the field is full, one task
+   finishes and another session takes its place. Session 1 never leaves.
+   ========================================================================== */
+let sessUpdate=()=>{};
+safe('sessions',()=>{
+  const field=$('#sessField'),svg=$('#sessEdges'),countEl=$('#sessCount');
+  if(!field||!svg)return;
+  const COLORS=['#61afef','#e5c07b','#c678dd','#56b6c2','#e06c75','#d19a66','#98c379','#8174d8'];
+  const TASKS=['review the diffs','rewrite auth','fix the race','split the parser','tighten tests','rename the api','cover the edge','update the docs','extract logger','speed up search'];
+  const LINKS=[[4,0],[1,0],[0,3],[0,2],[3,2],[4,3],[1,2],[5,4],[5,1],[5,0]];
+  const slotOf=new Array(6).fill(null);
+  const now0=performance.now();
+  $$('.snode',field).forEach(el=>{
+    const slot=+el.dataset.slot;
+    const n=+(el.dataset.n||0);
+    slotOf[slot]={el,slot,n,ghost:el.classList.contains('is-ghost'),task:el.dataset.task||'',color:(getComputedStyle(el).getPropertyValue('--c')||'#b7c83d').trim()||'#b7c83d',born:now0-(n? (100-n)*1000:0),dying:false};
+  });
+  let nextN=6,nextC=4,acc=0,wait=2600,last=0,visible=false,busy=false;
+  const edges=LINKS.map(([a,b])=>{
+    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('pathLength','1');
+    const dot=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    dot.setAttribute('r','3');
+    const trail=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    trail.setAttribute('r','2.2');
+    return {a,b,path,dot,trail,since:0,period:2200+((a*5+b*3)%7)*320,shift:(a*17+b*11)%100/100};
+  });
+  svg.replaceChildren(...edges.flatMap(e=>[e.path,e.trail,e.dot]));
+  const shown=s=>!!(s&&!s.ghost&&s.el.isConnected&&!s.el.classList.contains('is-out')&&!(s.el.classList.contains('is-new')&&!s.el.classList.contains('is-on')));
+  const qPoint=(a,c,b,t)=>{const u=1-t;return {x:u*u*a.x+2*u*t*c.x+t*t*b.x,y:u*u*a.y+2*u*t*c.y+t*t*b.y}};
+  const bend=(a,b)=>{
+    const mx=(a.x+b.x)/2,my=(a.y+b.y)/2,dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)||1,k=len*.07;
+    return {x:mx+(-dy/len)*k,y:my+(dx/len)*k};
+  };
+  function updateCount(){
+    const n=slotOf.filter(shown).length;
+    if(!countEl||countEl.textContent===String(n))return;
+    countEl.textContent=String(n);
+    countEl.classList.remove('is-tick');void countEl.offsetWidth;countEl.classList.add('is-tick');
+  }
+  function fillNode(el,n,task){
+    el.dataset.n=n;el.dataset.task=task;
+    el.innerHTML='<span class="snode-top"><b class="snode-name">Session '+n+'</b><i class="snode-dot"></i></span><span class="snode-task">'+task+'</span><span class="snode-meter"><i></i></span>';
+  }
+  function pickTask(){
+    const used=new Set(slotOf.filter(s=>s&&!s.ghost).map(s=>s.task));
+    return TASKS.find(t=>!used.has(t))||TASKS[nextN%TASKS.length];
+  }
+  function spawnGhost(slot){
+    const el=document.createElement('div');
+    el.className='snode is-ghost is-new';el.dataset.slot=String(slot);
+    el.innerHTML='<span class="snode-top"><b class="snode-name">+ session</b></span><span class="snode-task">another task</span>';
+    field.appendChild(el);
+    slotOf[slot]={el,slot,n:0,ghost:true,task:'',color:'#b7c83d',born:performance.now(),dying:false};
+    requestAnimationFrame(()=>requestAnimationFrame(()=>el.classList.add('is-on')));
+  }
+  function materialize(s){
+    const n=nextN++,task=pickTask(),color=COLORS[nextC];
+    nextC=(nextC+1)%COLORS.length;
+    s.ghost=false;s.n=n;s.task=task;s.color=color;s.born=performance.now();s.dying=false;
+    s.el.classList.remove('is-ghost');
+    s.el.style.setProperty('--c',color);
+    fillNode(s.el,n,task);
+    s.el.classList.add('is-pop');
+    s.el.addEventListener('animationend',()=>s.el.classList.remove('is-pop'),{once:true});
+  }
+  function retire(){
+    const live=slotOf.filter(s=>s&&!s.ghost&&s.n!==1&&!s.dying);
+    if(live.length<4)return false;
+    live.sort((a,b)=>a.born-b.born);
+    const v=live[0];
+    v.dying=true;busy=true;
+    v.el.classList.add('is-done');
+    const taskEl=$('.snode-task',v.el);if(taskEl)taskEl.textContent=v.task+'  ·  done';
+    setTimeout(()=>{
+      v.el.classList.remove('is-on','is-new','is-pop');
+      v.el.classList.add('is-out');
+      setTimeout(()=>{
+        const slot=v.slot;
+        v.el.remove();slotOf[slot]=null;
+        spawnGhost(slot);
+        busy=false;acc=0;wait=1500;
+      },520);
+    },880);
+    return true;
+  }
+  function step(){
+    const ghost=slotOf.find(s=>s&&s.ghost&&!s.dying);
+    if(ghost){
+      materialize(ghost);
+      const free=slotOf.findIndex(s=>!s);
+      if(free>=0)spawnGhost(free);
+      wait=free>=0?2800:3400;
+      return;
+    }
+    if(!retire())wait=2400;
+  }
+  const io=new IntersectionObserver(es=>{visible=es.some(e=>e.isIntersecting)},{rootMargin:'120px'});
+  io.observe(field);
+  sessUpdate=()=>{
+    const now=performance.now();
+    if(!last)last=now;
+    const dt=Math.min(80,now-last);last=now;
+    if(!visible)return;
+    const fr=field.getBoundingClientRect();
+    if(fr.width>2&&fr.height>2){
+      svg.setAttribute('preserveAspectRatio','xMinYMin meet');
+      svg.setAttribute('viewBox','0 0 '+fr.width+' '+fr.height);
+      const pos=slotOf.map(s=>{
+        if(!s||!s.el.isConnected)return null;
+        const b=s.el.getBoundingClientRect();
+        return {x:b.left+b.width/2-fr.left,y:b.top+b.height/2-fr.top,on:shown(s),c:s.color||'#b7c83d'};
+      });
+      edges.forEach(e=>{
+        const A=pos[e.a],B=pos[e.b],live=!!(A&&B&&A.on&&B.on);
+        if(!live){e.since=0;e.path.style.opacity='0';e.dot.style.opacity='0';e.trail.style.opacity='0';return}
+        if(!e.since)e.since=now;
+        const c=bend(A,B),draw=Math.min(1,(now-e.since)/680);
+        e.path.setAttribute('d','M '+A.x+' '+A.y+' Q '+c.x+' '+c.y+' '+B.x+' '+B.y);
+        e.path.setAttribute('stroke-dasharray','1');
+        e.path.setAttribute('stroke-dashoffset',(1-draw).toFixed(4));
+        e.path.style.opacity=String(Math.min(1,draw*1.4));
+        const u=((now/e.period)+e.shift)%1;
+        const p=qPoint(A,c,B,u),t=qPoint(A,c,B,(u+.9)%1);
+        const along=u<draw?Math.sin((u/Math.max(draw,.001))*Math.PI):0;
+        const fade=along*Math.max(0,Math.min(1,draw));
+        e.dot.setAttribute('cx',p.x);e.dot.setAttribute('cy',p.y);e.dot.setAttribute('fill',A.c);e.dot.style.opacity=fade.toFixed(3);
+        e.trail.setAttribute('cx',t.x);e.trail.setAttribute('cy',t.y);e.trail.setAttribute('fill',A.c);e.trail.style.opacity=(fade*.4).toFixed(3);
+      });
+      updateCount();
+    }
+    if(RM||document.hidden||busy)return;
+    acc+=dt;
+    if(acc>=wait){acc=0;step()}
+  };
+});
+
+/* ==========================================================================
    MAIN LOOP + READY
    ========================================================================== */
 let dirty=true;addEventListener('scroll',()=>{dirty=true},{passive:true});addEventListener('resize',()=>{dirty=true});
 function frame(){
   if(dirty){dirty=false;safe('nav',navUpdate);safe('rail',railUpdate)}
   safe('story',storyUpdate);
+  safe('sessions',sessUpdate);
   requestAnimationFrame(frame);
 }
 safe('start',()=>requestAnimationFrame(frame));

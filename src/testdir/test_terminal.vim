@@ -2549,6 +2549,34 @@ func s:StepAgentCmd()
   return ['sh', '-c', 'printf "FIRST\n"; sleep 2; printf "SECOND\n"; sleep 30']
 endfunc
 
+" More than one 4096-byte channel read, so the burst arrives in several pieces.
+" "delay" prints FIRST and waits, so a test can enter Terminal-Normal first.
+func s:BurstAgentCmd(delay)
+  let pad = repeat('x', 64)
+  if has('win32')
+    let body = 'for /l %I in (1,1,90) do @echo LINE%I ' .. pad
+          \ .. '& echo BURST-END& ping -n 30 127.0.0.1 >nul'
+    if a:delay
+      let body = 'echo FIRST& ping -n 3 127.0.0.1 >nul & ' .. body
+    endif
+    return ['cmd.exe', '/d', '/c', body]
+  endif
+  let body = 'i=0; while [ "$i" -lt 90 ]; do printf "LINE%03d ' .. pad
+        \ .. '\n" "$i"; i=$((i+1)); done; printf "BURST-END\n"; sleep 30'
+  if a:delay
+    let body = 'printf "FIRST\n"; sleep 2; ' .. body
+  endif
+  return ['sh', '-c', body]
+endfunc
+
+func s:TermText(buf)
+  let parts = []
+  for i in range(1, term_getsize(a:buf)[0])
+    call add(parts, term_getline(a:buf, i))
+  endfor
+  return join(parts, "\n")
+endfunc
+
 " Enough lines to scroll off the top of an 8-row terminal, then stay running.
 func s:LongAgentCmd()
   if has('win32')
@@ -2718,6 +2746,44 @@ func Test_terminal_agent_updates_in_normal_mode()
     call assert_notmatch('SECOND', join(getbufline(plain, 1, '$'), "\n"))
     call assert_match('normal', term_getstatus(plain))
   finally
+    call s:WipeTerm(agent)
+    call s:WipeTerm(plain)
+  endtry
+endfunc
+
+" A burst larger than one channel read still shows its final line.  In
+" Terminal-Normal the Agent buffer is that screen.  A terminal that is not the
+" Agent keeps the snapshot from when Terminal-Normal was entered.
+func Test_terminal_agent_burst()
+  let live = 0
+  let agent = 0
+  let plain = 0
+  try
+    let live = s:StartAgentTerm(s:BurstAgentCmd(0), 'main')
+    call WaitForAssert({-> assert_match('BURST-END', s:TermText(live))}, 8000)
+
+    let agent = s:StartAgentTerm(s:BurstAgentCmd(1), 'main')
+    call WaitForAssert({-> assert_match('FIRST', term_getline(agent, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    let win = win_getid()
+    call assert_match('normal', term_getstatus(agent))
+    call WaitForAssert({-> assert_match('BURST-END',
+          \ join(getbufline(agent, 1, '$'), "\n"))}, 8000)
+    call assert_equal(win, win_getid())
+    call assert_match('normal', term_getstatus(agent))
+    call assert_match('FIRST', join(getbufline(agent, 1, '$'), "\n"))
+    call assert_true(line('$', win) > 20)
+
+    let plain = s:StartAgentTerm(s:BurstAgentCmd(1), '')
+    call WaitForAssert({-> assert_match('FIRST', term_getline(plain, 1))})
+    call feedkeys("\<C-W>N", 'xt')
+    call assert_match('normal', term_getstatus(plain))
+    call assert_match('FIRST', join(getbufline(plain, 1, '$'), "\n"))
+    call WaitForAssert({-> assert_match('BURST-END', s:TermText(plain))}, 8000)
+    call assert_notmatch('BURST-END', join(getbufline(plain, 1, '$'), "\n"))
+    call assert_match('normal', term_getstatus(plain))
+  finally
+    call s:WipeTerm(live)
     call s:WipeTerm(agent)
     call s:WipeTerm(plain)
   endtry

@@ -29,8 +29,9 @@
  *
  * If the job produces output, it is written to the terminal emulator.  The
  * terminal emulator invokes callbacks when its screen content changes.  The
- * line range is stored in tl_dirty_row_start and tl_dirty_row_end.  Once in a
- * while, if the terminal window is visible, the screen contents is drawn.
+ * line range is stored in tl_dirty_row_start and tl_dirty_row_end.  Bytes that
+ * arrive in one burst are applied first, and the visible screen is drawn once
+ * for that burst.
  *
  * When the job ends the text is put in a buffer.  Redrawing then happens from
  * that buffer, attributes come from the scrollback buffer tl_scrollback.
@@ -86,6 +87,8 @@ typedef struct _DYN_STARTUPINFOEXW
 #endif
 
 // typedef term_T in structs.h
+typedef struct agent_view_S agent_view_T;
+
 struct terminal_S {
     term_T	*tl_next;
 
@@ -170,6 +173,14 @@ struct terminal_S {
 			     // be NULL
     int		tl_using_altscreen;
     garray_T	tl_osc_buf;	    // incomplete OSC string
+
+    // Set while a burst of job output is applied.  The screen is drawn once
+    // for the burst.  For the Agent in Terminal-Normal mode the snapshot is
+    // copied once, from the view remembered on the first chunk.
+    int		tl_defer_redraw;
+    int		tl_defer_snapshot;
+    int		tl_defer_view_count;
+    agent_view_T *tl_defer_views;
 };
 
 #define TMODE_ONCE 1	    // CTRL-\ CTRL-N used
@@ -208,7 +219,7 @@ static void update_system_term(term_T *term);
 static void handle_postponed_scrollback(term_T *term);
 
 // A window that was showing the Agent when new output arrived.
-typedef struct {
+struct agent_view_S {
     win_T	*wp;
     linenr_T	topline;
     linenr_T	lnum;
@@ -216,10 +227,19 @@ typedef struct {
     int		follow;		// topline was on the live screen
     linenr_T	rel_top;	// topline relative to that screen
     linenr_T	rel_lnum;	// cursor relative to that screen
-} agent_view_T;
+};
 
 static agent_view_T *agent_remember_view(term_T *term, int *count);
 static void agent_restore_view(term_T *term, agent_view_T *views, int count);
+static void term_flush_deferred_redraw(void);
+
+// Nested count of term_output_batch().  While it is positive, terminal output
+// is applied to the emulator and drawn once, when the outermost batch ends.
+static int term_write_batch = 0;
+
+// TRUE while the deferred screen update is running, so a write from that
+// update is kept for the next pass instead of painting mid-draw.
+static int term_flushing = FALSE;
 
 // The character that we know (or assume) that the terminal expects for the
 // backspace key.
@@ -1276,6 +1296,7 @@ free_unused_terminals(void)
 	vim_free(term->tl_highlight_name);
 	vim_free(term->tl_cursor_color);
 	vim_free(term->tl_palette);
+	vim_free(term->tl_defer_views);
 	vim_free(term);
     }
 }
@@ -1526,12 +1547,16 @@ bufline_pos_in_scrollback(term_T *term, linenr_T lnum, int col, int *row, int *w
 /*
  * Invoked when "msg" output from a job was received.  Write it to the terminal
  * of "buffer".
+ * Inside a term_output_batch() the bytes are applied now and the screen is
+ * drawn once for the whole burst.  The Agent in Terminal-Normal mode remembers
+ * its window view on the first chunk and copies the screen once at the end.
  */
     void
 write_to_term(buf_T *buffer, char_u *msg, channel_T *channel)
 {
     size_t	len = STRLEN(msg);
     term_T	*term = buffer->b_term;
+    int		defer;
 
 #ifdef MSWIN
     // Win32: Cannot redirect output of the job, intercept it here and write to
@@ -1551,19 +1576,30 @@ write_to_term(buf_T *buffer, char_u *msg, channel_T *channel)
     }
     ch_log(channel, "writing %d bytes to terminal", (int)len);
     cursor_off();
+    defer = term_write_batch > 0 || term_flushing;
     // Remember the view first.  Writing the output scrolls lines into the
     // buffer while the Agent is in Terminal-Normal mode, and that moves the
-    // cursor before the screen can be put back.
+    // cursor before the screen can be put back.  A burst keeps the view from
+    // its first chunk, taken before tl_buffer_scrolled moves.
     {
 	int		refresh_agent = term->tl_normal_mode
 					    && buf_is_avim_agent(buffer);
 	int		view_count = 0;
 	agent_view_T	*views = NULL;
 
-	if (refresh_agent)
+	if (refresh_agent && defer)
+	{
+	    if (!term->tl_defer_snapshot)
+	    {
+		term->tl_defer_views = agent_remember_view(term,
+						 &term->tl_defer_view_count);
+		term->tl_defer_snapshot = TRUE;
+	    }
+	}
+	else if (refresh_agent)
 	    views = agent_remember_view(term, &view_count);
 	term_write_job_output(term, msg, len);
-	if (refresh_agent)
+	if (refresh_agent && !defer)
 	{
 	    // Terminal-Normal shows the buffer, not the vterm.  Copy the
 	    // screen the harness just drew into that buffer.  A window that
@@ -1586,29 +1622,48 @@ write_to_term(buf_T *buffer, char_u *msg, channel_T *channel)
 #endif
     // In Terminal-Normal mode the buffer is what is shown, so a terminal keeps
     // the snapshot from when that mode was entered.  The Agent is the
-    // exception: its snapshot was just brought up to date, and it is drawn
-    // whether or not the cursor is in that window.
+    // exception: its snapshot is brought up to date, and it is drawn whether
+    // or not the cursor is in that window.
     if (!term->tl_normal_mode || buf_is_avim_agent(buffer))
     {
 	// Don't use update_screen() when editing the command line, it gets
-	// cleared.
-	// TODO: only update once in a while.
-	ch_log(term->tl_job->jv_channel, "updating screen");
-	if (buffer == curbuf && (State & MODE_CMDLINE) == 0)
-	{
-	    update_screen(UPD_VALID_NO_UPDATE);
-#if defined(FEAT_TABPANEL)
-	    if (redraw_tabpanel)
-		draw_tabpanel();
-#endif
-	    // update_screen() can be slow, check the terminal wasn't closed
-	    // already
-	    if (buffer == curbuf && curbuf->b_term != NULL)
-		update_cursor(curbuf->b_term, TRUE);
-	}
+	// cleared.  A batch draws once at the end, after every queued chunk
+	// has been applied.
+	if (defer)
+	    term->tl_defer_redraw = TRUE;
 	else
-	    redraw_after_callback(TRUE, FALSE);
+	{
+	    ch_log(term->tl_job->jv_channel, "updating screen");
+	    if (buffer == curbuf && (State & MODE_CMDLINE) == 0)
+	    {
+		update_screen(UPD_VALID_NO_UPDATE);
+#if defined(FEAT_TABPANEL)
+		if (redraw_tabpanel)
+		    draw_tabpanel();
+#endif
+		// update_screen() can be slow, check the terminal wasn't closed
+		// already
+		if (buffer == curbuf && curbuf->b_term != NULL)
+		    update_cursor(curbuf->b_term, TRUE);
+	    }
+	    else
+		redraw_after_callback(TRUE, FALSE);
+	}
     }
+}
+
+/*
+ * Start or finish a burst of terminal output.  "start" TRUE nests a burst.
+ * FALSE ends one, and the outermost end draws every terminal that received
+ * output in the burst.
+ */
+    void
+term_output_batch(int start)
+{
+    if (start)
+	++term_write_batch;
+    else if (term_write_batch > 0 && --term_write_batch == 0)
+	term_flush_deferred_redraw();
 }
 
 /*
@@ -2562,6 +2617,91 @@ may_move_terminal_to_buffer(term_T *term, int redraw)
 	    }
 	}
     }
+}
+
+/*
+ * Draw every terminal that deferred its screen update.  Returns TRUE when a
+ * draw ran.  Snapshot copies are taken before the draw.  A write that arrives
+ * while drawing sets the defer flags again for another pass.
+ */
+    static int
+term_flush_once(void)
+{
+    term_T	*term;
+    int		any = FALSE;
+    buf_T	*cursor_buf = NULL;
+
+    FOR_ALL_TERMS(term)
+    {
+	int		do_snapshot;
+	int		do_redraw;
+	int		view_count;
+	agent_view_T	*views;
+
+	if (!term->tl_defer_redraw && !term->tl_defer_snapshot)
+	    continue;
+	any = TRUE;
+	do_snapshot = term->tl_defer_snapshot;
+	do_redraw = term->tl_defer_redraw;
+	views = term->tl_defer_views;
+	view_count = term->tl_defer_view_count;
+	// Drop the flags before copying.  Output that arrives from an autocmd
+	// during the copy is a new burst and keeps its own view.
+	term->tl_defer_snapshot = FALSE;
+	term->tl_defer_redraw = FALSE;
+	term->tl_defer_views = NULL;
+	term->tl_defer_view_count = 0;
+
+	if (do_snapshot)
+	{
+	    if (term->tl_vterm != NULL)
+		may_move_terminal_to_buffer(term, FALSE);
+	    agent_restore_view(term, views, view_count);
+	    vim_free(views);
+	    if (term->tl_buffer != NULL)
+		redraw_buf_later(term->tl_buffer, UPD_NOT_VALID);
+	}
+	if (do_redraw && term->tl_buffer == curbuf && term->tl_vterm != NULL
+		&& !term->tl_normal_mode)
+	    cursor_buf = term->tl_buffer;
+    }
+    if (!any)
+	return FALSE;
+
+    ch_log(NULL, "updating terminal screen");
+    // A focused Terminal-Job keeps the terminal cursor.  The command line and
+    // other prompts use the path that leaves them in place.
+    if (cursor_buf != NULL && cursor_buf == curbuf
+	    && State != MODE_HITRETURN && State != MODE_ASKMORE
+	    && State != MODE_SETWSIZE && State != MODE_EXTERNCMD
+	    && State != MODE_CONFIRM && !exmode_active
+	    && (State & MODE_CMDLINE) == 0)
+    {
+	update_screen(UPD_VALID_NO_UPDATE);
+#if defined(FEAT_TABPANEL)
+	if (redraw_tabpanel)
+	    draw_tabpanel();
+#endif
+	if (cursor_buf == curbuf && curbuf->b_term != NULL)
+	    update_cursor(curbuf->b_term, TRUE);
+    }
+    else
+	redraw_after_callback(TRUE, FALSE);
+    return TRUE;
+}
+
+    static void
+term_flush_deferred_redraw(void)
+{
+    int pass;
+
+    if (term_flushing)
+	return;
+    term_flushing = TRUE;
+    for (pass = 0; pass < 3; ++pass)
+	if (!term_flush_once())
+	    break;
+    term_flushing = FALSE;
 }
 
 #if defined(FEAT_TIMERS)

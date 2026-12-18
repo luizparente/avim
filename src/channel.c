@@ -4011,6 +4011,9 @@ channel_close(channel_T *channel, int invoke_close_cb)
 	if (channel->ch_close_cb.cb_name != NULL)
 	    ch_log(channel,
 		     "Invoking callbacks and flushing buffers before closing");
+#ifdef FEAT_TERMINAL
+	term_output_batch(TRUE);
+#endif
 	for (part = PART_SOCK; part < PART_IN; ++part)
 	{
 	    if (channel->ch_close_cb.cb_name != NULL
@@ -4027,6 +4030,9 @@ channel_close(channel_T *channel, int invoke_close_cb)
 		--channel->ch_refcount;
 	    }
 	}
+#ifdef FEAT_TERMINAL
+	term_output_batch(FALSE);
+#endif
 
 	if (channel->ch_close_cb.cb_name != NULL)
 	{
@@ -5784,6 +5790,10 @@ channel_parse_messages(void)
     // In a recursive call channels will not be closed.
     ++recursive;
     ++safe_to_invoke_callback;
+#ifdef FEAT_TERMINAL
+    // Apply every queued terminal chunk, then draw once.
+    term_output_batch(TRUE);
+#endif
 
 #ifdef ELAPSED_FUNC
     ELAPSED_INIT(start_tv);
@@ -5878,6 +5888,9 @@ channel_parse_messages(void)
 	}
     }
 
+#ifdef FEAT_TERMINAL
+    term_output_batch(FALSE);
+#endif
     if (channel_need_redraw)
     {
 	channel_need_redraw = FALSE;

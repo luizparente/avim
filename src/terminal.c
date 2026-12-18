@@ -1406,8 +1406,11 @@ update_cursor(term_T *term, int redraw)
 	setcursor();
     else
     {
-	// do not use the window cursor position
-	position_cursor(curwin, &curbuf->b_term->tl_cursor_pos);
+	// The window cursor is the terminal cursor.  A stale buffer
+	// position, such as the last padded row of the Agent snapshot,
+	// must not be what is drawn or what Vim keeps.
+	if (!term_sync_job_cursor(FALSE))
+	    position_cursor(curwin, &curbuf->b_term->tl_cursor_pos);
 	windgoto(W_WINROW(curwin) + curwin->w_wrow,
 		 curwin->w_wincol + curwin->w_wcol);
     }
@@ -1493,6 +1496,78 @@ scrollbackline_pos_in_buf(term_T *term, int row, linenr_T *lnum, int *start_col,
 	*start_col = calc_col;
     if (start_pos)
 	*start_pos = calc_pos;
+}
+
+/*
+ * The current window is showing a running terminal in Terminal-Job mode.
+ * Move its cursor to the terminal's cursor and remember that screen cell.
+ * Returns TRUE when this window is that terminal, so callers draw this
+ * cursor instead of the buffer cursor.
+ *
+ * "refresh" copies the screen into the buffer first.  The Agent snapshot
+ * keeps blank rows under the harness, and a cursor left on the last of
+ * those rows is not where typed text goes.  Clamping to that row is how
+ * the cursor jumps downward, so a line the buffer does not have yet is
+ * left alone and only the screen cell is updated.
+ */
+    int
+term_sync_job_cursor(int refresh)
+{
+    static int	syncing = FALSE;
+    term_T	*term;
+    linenr_T	lnum;
+    linenr_T	base;
+    int		col;
+
+    if (syncing)
+	return TRUE;
+    if (curbuf == NULL)
+	return FALSE;
+    term = curbuf->b_term;
+    if (term == NULL || term->tl_vterm == NULL || term->tl_normal_mode
+	    || term->tl_buffer != curbuf || !term_job_running(term))
+	return FALSE;
+#ifdef FEAT_GUI
+    if (term->tl_system)
+	return FALSE;
+#endif
+
+    syncing = TRUE;
+    if (refresh && !updating_screen)
+	may_move_terminal_to_buffer(term, FALSE);
+
+    lnum = term->tl_buffer_scrolled + 1 + term->tl_cursor_pos.row;
+    col = term->tl_cursor_pos.col;
+    scrollbackline_pos_in_buf(term,
+	    term->tl_cursor_pos.row + term->tl_scrollback_scrolled,
+	    &lnum, &col, NULL);
+    if (lnum >= 1 && lnum <= curbuf->b_ml.ml_line_count)
+    {
+	base = term->tl_buffer_scrolled + 1;
+	if (base < 1)
+	    base = 1;
+	if (base > curbuf->b_ml.ml_line_count)
+	    base = 1;
+	curwin->w_topline = base;
+	curwin->w_skipcol = 0;
+	curwin->w_cursor.lnum = lnum;
+	curwin->w_cursor.col = 0;
+	curwin->w_cursor.coladd = 0;
+	curwin->w_valid &= ~(VALID_TOPLINE | VALID_BOTLINE | VALID_BOTLINE_AP
+		| VALID_WROW | VALID_WCOL | VALID_CROW | VALID_CHEIGHT
+		| VALID_VIRTCOL);
+	if (coladvance(col) == FAIL)
+	    coladvance(MAXCOL);
+	curwin->w_set_curswant = true;
+    }
+    // Keep this screen cell across validate_cursor().  Matching
+    // w_valid_cursor means a stale buffer line does not replace it.
+    curwin->w_valid_cursor = curwin->w_cursor;
+    curwin->w_valid_leftcol = curwin->w_leftcol;
+    curwin->w_valid_skipcol = curwin->w_skipcol;
+    position_cursor(curwin, &term->tl_cursor_pos);
+    syncing = FALSE;
+    return TRUE;
 }
 
 /*

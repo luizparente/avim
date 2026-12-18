@@ -3323,8 +3323,18 @@ redraw_after_callback(int call_update_screen, int do_message)
     }
     else if (State & (MODE_NORMAL | MODE_INSERT | MODE_TERMINAL))
     {
-	update_topline();
-	validate_cursor();
+	int	    job_cursor = FALSE;
+
+#ifdef FEAT_TERMINAL
+	// Put the window cursor on the terminal cursor before anything
+	// scrolls to a stale buffer line.
+	job_cursor = term_sync_job_cursor(TRUE);
+#endif
+	if (!job_cursor)
+	{
+	    update_topline();
+	    validate_cursor();
+	}
 
 	// keep the command line if possible
 	update_screen(UPD_VALID_NO_UPDATE);

@@ -2789,4 +2789,37 @@ func Test_terminal_agent_burst()
   endtry
 endfunc
 
+" Typing in Terminal-Job mode keeps Vim's cursor on the terminal cursor.
+" A redraw must not leave it on the last padded row of an Agent snapshot,
+" below the line the job is using.
+func Test_terminal_job_cursor_stays_on_terminal()
+  let buf = 0
+  try
+    let buf = s:StartAgentTerm(s:ShortAgentCmd(), 'main')
+    call WaitForAssert({-> assert_match('TOP-LINE', term_getline(buf, 1))})
+    let rows = term_getsize(buf)[0]
+    call assert_true(rows >= 8, 'terminal rows ' .. rows)
+    " The snapshot pads blank rows to the bottom of the panel.
+    call WaitForAssert({-> assert_equal(rows, line('$'))})
+    call assert_notmatch('normal', term_getstatus(buf))
+
+    " The stale cursor is the blank row under the harness.
+    call cursor(line('$'), 1)
+    call assert_equal(rows, line('.'))
+    let trow = term_getcursor(buf)[0]
+    call assert_true(trow >= 1 && trow < rows, 'terminal cursor row ' .. trow)
+
+    " A timer redraw is the path that used to paint and keep that blank row.
+    " :sleep is what runs that redraw; term_wait() does not.
+    call timer_start(1, {-> 0})
+    sleep 50m
+    call assert_equal(trow, line('.'))
+    call assert_equal(trow, winline())
+    call assert_true(line('.') < line('$'))
+    call assert_notmatch('normal', term_getstatus(buf))
+  finally
+    call s:WipeTerm(buf)
+  endtry
+endfunc
+
 " vim: shiftwidth=2 sts=2 expandtab

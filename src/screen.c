@@ -4083,7 +4083,13 @@ setcursor_mayforce(int force)
 {
     if (force || redrawing())
     {
-	validate_cursor();
+#ifdef FEAT_TERMINAL
+	// A running terminal job draws its own cursor.  validate_cursor()
+	// would put it on the buffer line instead, which for the Agent is
+	// the blank row under the harness.
+	if (!term_sync_job_cursor(FALSE))
+#endif
+	    validate_cursor();
 	windgoto(W_WINROW(curwin) + curwin->w_wrow,
 		curwin->w_wincol + (
 #ifdef FEAT_RIGHTLEFT

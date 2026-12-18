@@ -1327,7 +1327,8 @@ endfunc
 func Test_cmdline_complete_user_cmd()
   command! -complete=color -nargs=1 Foo :
   call feedkeys(":Foo \<Tab>\<Home>\"\<cr>", 'tx')
-  call assert_equal('"Foo blue', @:)
+  " "avim" is the first color scheme, the one of aVim.
+  call assert_equal('"Foo avim', @:)
   call feedkeys(":Foo b\<Tab>\<Home>\"\<cr>", 'tx')
   call assert_equal('"Foo blue', @:)
   call feedkeys(":Foo a b\<Tab>\<Home>\"\<cr>", 'tx')
@@ -1612,7 +1613,8 @@ func Test_cmdline_complete_various()
 
   " completion for a command with a command modifier
   call feedkeys(":topleft new\<C-A>\<C-B>\"\<CR>", 'xt')
-  call assert_equal("\"topleft new", @:)
+  " ":newsession" is a command of aVim.
+  call assert_equal("\"topleft new newsession", @:)
 
   " completion for vim9 and legacy commands
   call feedkeys(":vim9 call strle\<C-A>\<C-B>\"\<CR>", 'xt')

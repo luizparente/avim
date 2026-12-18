@@ -1152,7 +1152,7 @@ EXTERN int	exiting INIT(= FALSE);
 EXTERN int	really_exiting INIT(= FALSE);
 #ifdef UNIX
 // Shell command to run in this terminal in place of Vim when it has exited,
-// set by ":updateFromSource".
+// set by ":updatefromsource".
 EXTERN char_u	*exit_exec_cmd INIT(= NULL);
 #endif
 				// TRUE when we are sure to exit, e.g., after

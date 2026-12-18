@@ -127,9 +127,13 @@ Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
 moves the cursor right.  All other Vim keys are unchanged.
 
-						       *:ToggleTerminal* *:tt*
-:ToggleTerminal hides the Built-In Terminal when it is on the screen, and
-shows it when it is hidden.  :tt and :toggleTerminal are the same command.
+						       *:toggleterminal* *:tt*
+:tog[gleterminal]	Hide the Built-In Terminal when it is on the screen,
+			and show it when it is hidden.
+:tt			Same command.
+
+:toggleterminal is a command of aVim, written in lower case, like `:topleft`
+(`:to` is still `:topleft`).  Without the panels it gives an error.
 The shell keeps running.  The Main Panel grows into the freed space, and a
 program running there is resized and redrawn to that height.  When the cursor
 was in the terminal, it moves to the Main Panel.  Showing puts the terminal
@@ -174,7 +178,7 @@ a panel with `:bdelete`, `:bwipeout` or `:bunload`, this includes the Agent
 when it is not shown, and the Built-In Terminal while it is hidden.  When a
 job ends its panel stays, see |avim-job-ends|.
 
-:ToggleTerminal is allowed to hide the Built-In Terminal.  The window
+:toggleterminal is allowed to hide the Built-In Terminal.  The window
 disappears and the job keeps running.  The buffer remains a panel buffer and
 still cannot be deleted.  `:hide` typed while the terminal is on the screen
 still fails.
@@ -627,16 +631,16 @@ and of the counts are the ones of the Diff Explorer, see |avim-colors|.
 ==============================================================================
 10. Updating						*avim-update*
 
-					*:updateFromSource* *:ufs* *EA2*
-:updateF[romSource]	Update aVim from the HEAD of the master branch of its
+					*:updatefromsource* *:ufs* *EA2*
+:updatef[romsource]	Update aVim from the HEAD of the master branch of its
 			repository, which is the newest source there is, not
 			a release.  Asks first: press Y to go on, N, <Enter>
 			or <Esc> to cancel.  Only on Unix.
 :uf[s]			Same command.
 
-Only the first letter of the name is lower case, it is a command of aVim like
-`:update`, which writes a file.  Typing `:updatefromsource` is an error, and
-the shortest form of that name is `:updateF`.  `:ufs` is the same command.
+The name is all lower case, like `:update`, which writes a file.  The
+shortest form of that name is `:updatef`, `:upd` is `:update`.  `:ufs` is the
+same command.
 
 What happens after Y: aVim exits, like `:qall!` does (the Agent and the
 Built-In Terminal end), and in the same terminal the quick installer of the
@@ -647,6 +651,11 @@ it needs to install the build tools.  That the editor is gone while this runs
 means nothing that is in use gets replaced.  Then aVim starts again with the
 files that were open, the current one first, opened as tabs of the Main Panel
 (see |avim-tabs|).
+
+In a session (see |avim-sessions|) the other sessions end as well, and the
+installer runs once the session that you typed the command in is gone.  This
+is done by the program that runs the sessions, the one that is in the terminal
+when you start aVim, because it is the program that the update replaces.
 
 When the update fails, for example because there is no network or the build
 fails, the version that was installed before is put back, a message tells so,
@@ -662,7 +671,7 @@ The update is refused, with a message and nothing changed, when:
 - a file has changes that were not written, they would be lost;
 - bash, tar, mktemp, and curl or wget are not found;
 - there is no permission to write in the install directory.
-On other systems than Unix the error "EA2: :updateFromSource is only
+On other systems than Unix the error "EA2: :updatefromsource is only
 available on Unix" is given.
 
 There is no check whether there is something new: the update always builds
@@ -845,6 +854,17 @@ the worktree, its branch and the processes that belonged to the
 session.  Session 1 is the directory aVim was started in.  That
 directory is never removed.  When the last session ends, the terminal
 is restored.
+
+A program that is started from the shell of a session, such as the editor
+that "git commit" runs, is an ordinary aVim.  It is not a session, it does not
+ask to discard anything and it is not listed.
+
+The worktree is next to the repository even when aVim was started in a
+subdirectory of it.  When another aVim in the same repository already uses a
+number, the new session takes the next free one.
+
+aVim exits with the status of Session 1.  So ":cq" still stops a program that
+started aVim as its editor.
 
 Anything other than that Yes leaves a later session on disk.  A crash,
 a closed terminal, or the process being killed stops the processes and

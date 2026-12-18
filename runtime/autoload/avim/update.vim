@@ -5,7 +5,7 @@ vim9script
 # Maintainer:	Luiz Parente
 # Last Change:	2026 Dec 17
 #
-# ":updateFromSource" and ":ufs" call Command() below.  It checks that an
+# ":updatefromsource" and ":ufs" call Command() below.  It checks that an
 # update can work, asks to press Y or N, and returns a shell command.  Vim
 # then exits like ":qall!" does and runs that command in the same terminal,
 # in place of itself:
@@ -21,7 +21,7 @@ vim9script
 # the installer, such as the one for the password of sudo, work in the terminal
 # as usual, and nothing replaces files that a running Vim uses.
 #
-# See ":help :updateFromSource".
+# See ":help :updatefromsource".
 
 # Where the quick installer is, see 'g:avim_update_url'.
 const DEFAULT_URL = 'https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_install/quick_install.sh'
@@ -101,7 +101,7 @@ def OpenFiles(): list<string>
   return files
 enddef
 
-# Called by ":updateFromSource" and ":ufs".  Returns the shell command that
+# Called by ":updatefromsource" and ":ufs".  Returns the shell command that
 # updates aVim and starts it again, or an empty string when it is not going
 # to happen: an error was given, or the answer was no.
 export def Command(): string

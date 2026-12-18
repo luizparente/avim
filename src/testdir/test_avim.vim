@@ -14,6 +14,7 @@ func SetUp()
   call avim#commit#Reset()
   call avim#search#Reset()
   call avim#fsearch#Reset()
+  call avim#session#Ribbon()
   " The same for the color script: the tests below call it after changing
   " directory.
   call avim#colors#TrueColorTerminal({})
@@ -2484,32 +2485,19 @@ func Test_avim_builtin_terminal_restarts()
   call assert_match('ModeLabel', getwinvar(panels.term, '&statusline'))
 endfunc
 
-" What Enter would run for "typed", without running it.
-func s:ProbeTermCmd(typed, cmdchar)
-  let s:term_cmdline = 'unset'
-  let s:term_rewritten = 'unset'
-  cnoremap <expr> <F37> s:CaptureTermCmd()
-  try
-    call feedkeys(a:cmdchar .. a:typed .. "\<F37>\<Esc>", 'xt')
-  finally
-    silent! cunmap <F37>
-  endtry
-  return [s:term_cmdline, s:term_rewritten]
+" Without the panels there is nothing to toggle.
+func Test_avim_terminal_toggle_no_panels()
+  let out = 'Xtoggle_out'
+  call system([GetVimProg(), '-u', 'NONE', '-U', 'NONE', '-i', 'NONE', '-es',
+        \ '-c', 'toggleterminal', '-c', 'tt',
+        \ '-c', 'call writefile(split(execute("messages"), "\n"), "' .. out .. '")',
+        \ '-c', 'qa!'])
+  call assert_equal(['aVim: there are no panels', 'aVim: there are no panels'],
+        \ filter(readfile(out), 'v:val =~ "aVim"'))
+  call delete(out)
 endfunc
 
-func s:CaptureTermCmd()
-  let s:term_cmdline = getcmdline()
-  let raw = avim#ExpandTermCR()
-  if raw == "\<CR>"
-    let s:term_rewritten = ''
-  else
-    " \<C-U> + the command + \<CR>
-    let s:term_rewritten = strpart(raw, 1, len(raw) - 2)
-  endif
-  return ''
-endfunc
-
-" :ToggleTerminal hides the Built-In Terminal and shows it again.
+" :toggleterminal hides the Built-In Terminal and shows it again.
 " The shell keeps running.  There is no key for this.
 func Test_avim_terminal_toggle()
   call avim#Setup()
@@ -2519,32 +2507,34 @@ func Test_avim_terminal_toggle()
   let agent = winbufnr(panels.main)
   call win_gotoid(panels.diff)
 
-  call assert_equal(2, exists(':ToggleTerminal'))
+  " A command of Vim, with no capitals.  There are no others.
+  call assert_equal(2, exists(':toggleterminal'))
+  call assert_equal(2, exists(':tt'))
+  call assert_equal('toggleterminal', fullcommand('tog'))
+  call assert_equal('toggleterminal', fullcommand('toggleterminal'))
+  call assert_equal('tt', fullcommand('tt'))
+  call assert_equal('topleft', fullcommand('to'))
+  call assert_equal('topleft', fullcommand('topleft'))
+  call assert_equal('t', fullcommand('t'))
+  call assert_equal('tab', fullcommand('tab'))
+  call assert_equal('tag', fullcommand('tag'))
+  call assert_equal('tcd', fullcommand('tcd'))
+  call assert_equal('terminal', fullcommand('terminal'))
+  call assert_equal('', fullcommand('ToggleTerminal'))
+  call assert_equal('', fullcommand('toggleTerminal'))
+  call assert_equal('', fullcommand('TT'))
+  call assert_equal(0, exists(':ToggleTerminal'))
   call assert_equal(0, exists(':HideTerminal'))
   call assert_equal(0, exists(':ShowTerminal'))
+  call assert_fails('ToggleTerminal', 'E492:')
   call assert_equal('', maparg('<Space>t', 'n'))
   for key in ['<F27>', '<F28>', '<F29>', '<C-S-T>', '<C-T>']
     call assert_equal('', maparg(key, 'n'), key)
     call assert_equal('', maparg(key, 't'), key)
   endfor
-  " Short names are not abbreviations.  Enter rewrites the whole command.
+  " Enter is not mapped, the command is not rewritten.
+  call assert_equal('', maparg('<CR>', 'c'))
   call assert_equal('', maparg('tt', 'c', 1))
-  call assert_equal('', maparg('toggleTerminal', 'c', 1))
-  call assert_match('ExpandTermCR', maparg('<CR>', 'c'))
-  call assert_equal(['tt', 'ToggleTerminal'], s:ProbeTermCmd('tt', ':'))
-  call assert_equal(['TT', 'ToggleTerminal'], s:ProbeTermCmd('TT', ':'))
-  call assert_equal(['toggleTerminal', 'ToggleTerminal'], s:ProbeTermCmd('toggleTerminal', ':'))
-  call assert_equal(['ToggleTerminal', ''], s:ProbeTermCmd('ToggleTerminal', ':'))
-  call assert_equal(['t', ''], s:ProbeTermCmd('t', ':'))
-  call assert_equal(['tab', ''], s:ProbeTermCmd('tab', ':'))
-  call assert_equal(['tag', ''], s:ProbeTermCmd('tag', ':'))
-  call assert_equal(['tcd', ''], s:ProbeTermCmd('tcd', ':'))
-  call assert_equal(['terminal', ''], s:ProbeTermCmd('terminal', ':'))
-  call assert_equal(['stop', ''], s:ProbeTermCmd('stop', ':'))
-  call assert_equal(['echo tt', ''], s:ProbeTermCmd('echo tt', ':'))
-  call assert_equal(['  tt', 'ToggleTerminal'], s:ProbeTermCmd('  tt', ':'))
-  call assert_equal(['tt | echo 1', 'ToggleTerminal | echo 1'], s:ProbeTermCmd('tt | echo 1', ':'))
-  call assert_equal(['tt', ''], s:ProbeTermCmd('tt', '/'))
 
   " from another panel: hide, and stay there
   call avim#HideTerminal()
@@ -2607,17 +2597,17 @@ func Test_avim_terminal_toggle()
   call assert_match('normal', term_getstatus(agent))
 
   " :tt from another panel hides.  The next :tt shows and moves there.
-  " History keeps the name that ran.  :stopinsert is not this command.
+  " History keeps what was typed.  :stopinsert is not this command.
   call win_gotoid(panels.diff)
   call avim#ShowTerminal()
   call assert_equal('term', s:Panel())
   call win_gotoid(panels.diff)
   call feedkeys(":tt\<CR>", 'xt')
-  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal('tt', histget('cmd', -1))
   call assert_equal(panels.diff, win_getid())
   call assert_equal(2, len(winlayout()[1][1][1]))
   call feedkeys(":tt\<CR>", 'xt')
-  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call assert_equal('tt', histget('cmd', -1))
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
   let g:avim_tt_bar = 0
@@ -2634,15 +2624,15 @@ func Test_avim_terminal_toggle()
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
 
-  " :toggleTerminal is the same command.  From the terminal, the cursor
+  " :toggleterminal is the same command.  From the terminal, the cursor
   " returns to the Main Panel.  The next one shows the same shell.
-  call feedkeys(":toggleTerminal\<CR>", 'xt')
-  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call feedkeys(":toggleterminal\<CR>", 'xt')
+  call assert_equal('toggleterminal', histget('cmd', -1))
   call assert_equal(panels.main, win_getid())
   call assert_match('^running', term_getstatus(termbuf))
   call assert_match('normal', term_getstatus(agent))
-  call feedkeys(":toggleTerminal\<CR>", 'xt')
-  call assert_equal('ToggleTerminal', histget('cmd', -1))
+  call feedkeys(":toggleterminal\<CR>", 'xt')
+  call assert_equal('toggleterminal', histget('cmd', -1))
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
 

@@ -51,6 +51,23 @@
 # ifdef _MSC_VER
 #  pragma comment(lib, "ws2_32.lib")
 # endif
+/* An older SDK does not know the pseudo console.  Same fallbacks as
+ * terminal.c and os_win32.c. */
+# ifndef HPCON
+#  define HPCON VOID*
+# endif
+# ifndef EXTENDED_STARTUPINFO_PRESENT
+#  define EXTENDED_STARTUPINFO_PRESENT 0x00080000
+# endif
+# ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+#  define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+# endif
+# ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#  define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+# endif
+# ifndef ENABLE_VIRTUAL_TERMINAL_INPUT
+#  define ENABLE_VIRTUAL_TERMINAL_INPUT 0x0200
+# endif
 typedef SOCKET		sup_fd_T;
 typedef HANDLE		sup_thr_T;
 typedef LONG		sup_atom_T;
@@ -62,11 +79,14 @@ typedef LONG		sup_atom_T;
 # include <signal.h>
 # ifdef __APPLE__
 #  include <stdint.h>
+#  include <libproc.h>
 #  include <mach-o/dyld.h>
 # endif
 # include <sys/ioctl.h>
+# include <sys/select.h>
 # include <sys/socket.h>
 # include <sys/stat.h>
+# include <sys/time.h>
 # include <sys/wait.h>
 # include <termios.h>
 # include <unistd.h>
@@ -77,6 +97,12 @@ typedef int		sup_fd_T;
 typedef pthread_t	sup_thr_T;
 typedef int		sup_atom_T;
 # define SUP_FD_NONE	(-1)
+/* macOS has no MSG_NOSIGNAL.  SIGPIPE is ignored in the parent, and
+ * SO_NOSIGPIPE is set on every link there. */
+# ifndef MSG_NOSIGNAL
+#  define MSG_NOSIGNAL	0
+# endif
+extern char **environ;
 #endif
 
 #define SUP_MAX		32
@@ -85,6 +111,8 @@ typedef int		sup_atom_T;
 #define SUP_PATH	4096
 #define SUP_TABLE	(256 * 1024)
 #define SUP_LINK	(SUP_MAX + 4)
+#define SUP_LINE	(64 * 1024)	/* longest line from a session */
+#define SUP_EXEC	(60 * 1024)	/* longest command to run on exit */
 
 /* Light colors that stay readable on #16181d.  The same list is in
  * runtime/autoload/avim/colors.vim.  Session 1 is not given one. */
@@ -117,6 +145,8 @@ typedef struct {
     pthread_cond_t	space;
     pid_t	pid;
     int		master;
+    int		stop_rd;		/* the reader selects on this and master */
+    int		stop_wr;
     sup_thr_T	thread;
 } sup_plat_T;
 #endif
@@ -142,7 +172,7 @@ typedef struct {
     sup_fd_T	fd;
     int		idx;			/* session slot, -1 until HELLO */
     int		used;
-    char	in[2048];
+    char	in[SUP_LINE];
     size_t	in_len;
     char	*out;
     size_t	out_off;
@@ -201,6 +231,13 @@ static int		host_rows = 24;
 static int		host_cols = 80;
 static int		sup_port;
 static int		stop_loop;
+static int		exit_status;	/* what Session 1 exited with */
+/* ":updatefromsource": a session asks the parent to run a command in the
+ * terminal in place of the parent once that session has ended.  The editor
+ * cannot do it itself: the parent would still be running the program the
+ * command replaces. */
+static char		exec_cmd[SUP_EXEC + 1];
+static int		exec_session;
 static int		g_argc;
 static char		**g_argv;
 static char		exe_path[SUP_PATH];
@@ -229,7 +266,9 @@ static struct termios	raw_orig;
 static int		fl_in = -1, fl_out = -1;
 #else
 static HANDLE		wake_event;
-static HANDLE		listen_event;
+static HANDLE		sock_event;	/* every socket is selected on this */
+static HANDLE		exit_event;	/* the parent finished its cleanup */
+static UINT		con_in_cp, con_out_cp;
 static sup_fd_T		listen_fd = SUP_FD_NONE;
 static HANDLE		con_in;
 static DWORD		con_in_mode, con_out_mode;
@@ -251,6 +290,7 @@ static int sup_spawn(sup_sess_T *s);
 static void link_consume(sup_link_T *L);
 #ifndef _WIN32
 static void kill_pid(pid_t pid, int sig);
+static int make_pipe(int *rd, int *wr);
 #endif
 static void host_write_all(const char *s, size_t n);
 static void drain_jobs(void);
@@ -692,14 +732,24 @@ build_table(void)
     {
 	sup_sess_T	*s = sup_find(ids[i]);
 	const char	*accent;
+	char		wt[SUP_PATH];
+	int		w;
 
 	if (s == NULL)
 	    continue;
 	accent = s->accent[0] != '\0' ? s->accent : "-";
-	u += (size_t)snprintf(table_buf + u, SUP_TABLE - u,
+	/* A tab or a newline in a path would break the row. */
+	snprintf(wt, sizeof wt, "%s", s->worktree);
+	one_line(wt);
+	w = snprintf(table_buf + u, SUP_TABLE - u,
 		"%d\t%s\t%s\t%d\t%s\n",
-		s->id, s->name, accent, s->id == attached_id ? 1 : 0,
-		s->worktree);
+		s->id, s->name, accent, s->id == attached_id ? 1 : 0, wt);
+	if (w < 0 || (size_t)w >= SUP_TABLE - u)
+	{
+	    table_buf[u] = '\0';	// that row did not fit
+	    break;
+	}
+	u += (size_t)w;
     }
     if (u + 5 < SUP_TABLE)
 	snprintf(table_buf + u, SUP_TABLE - u, "END\n");
@@ -800,7 +850,13 @@ link_try_send(sup_link_T *L)
     }
     if (L->need_table && table_buf != NULL)
     {
-	size_t	n = strlen(table_buf);
+	size_t	n;
+
+	/* Built now, so what is sent is the table as it is when it goes out.
+	 * It was never built before the first HELLO, and the memory was not
+	 * cleared: the first answer was empty by luck. */
+	build_table();
+	n = strlen(table_buf);
 
 	if (n >= SUP_TABLE)
 	    n = SUP_TABLE - 1;
@@ -858,7 +914,6 @@ sup_broadcast(void)
 {
     int		i;
 
-    build_table();
     for (i = 0; i < SUP_LINK; ++i)
 	if (links[i].used && links[i].idx >= 0)
 	    link_want_table(&links[i]);
@@ -920,71 +975,130 @@ find_git(void)
 }
 
 #ifndef _WIN32
+/* A write whose result does not matter, such as a wake byte. */
     static void
-child_closefds(void)
+sup_write_ignore(int fd, const void *buf, size_t n)
+{
+    ssize_t	r = write(fd, buf, n);
+
+    (void)r;
+}
+
+/* Every descriptor of the parent is close-on-exec.  This closes what a
+ * library may have left open, except "keep".  The limit is read once, before
+ * any fork: sysconf() is not async-signal-safe. */
+static int	close_lim = 1024;
+
+    static void
+child_closefds(int keep)
 {
     int		fd;
-    int		lim = 1024;
 
-    for (fd = 3; fd < lim; ++fd)
-	close(fd);
+    for (fd = 3; fd < close_lim; ++fd)
+	if (fd != keep)
+	    close(fd);
 }
 
 /*
  * Forked while other threads exist.  Only async-signal-safe calls run here,
- * then execv.  argv and envp were built by the parent before the fork.
+ * then execve.  argv and envp were built by the parent before the fork.
+ * The parent ignores SIGPIPE; an ignored signal survives exec, so every
+ * disposition goes back to the default.  When the exec fails, errno is
+ * written to "err_fd" (close-on-exec, so a good exec closes it unread).
  */
     static void
 exec_child(const char *cwd, int stdin_fd, int stdout_fd, int stderr_fd,
-	const char *file, char *const argv[], char *const envp[])
+	const char *file, char *const argv[], char *const envp[], int err_fd)
 {
-    sigset_t	set;
+    sigset_t		set;
+    struct sigaction	dfl;
+    int			sigs[] = {SIGCHLD, SIGWINCH, SIGTERM, SIGHUP, SIGINT,
+				    SIGQUIT, SIGPIPE, SIGUSR1};
+    size_t		i;
+    int			e;
 
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    for (i = 0; i < sizeof sigs / sizeof sigs[0]; ++i)
+	sigaction(sigs[i], &dfl, NULL);
     sigemptyset(&set);
     sigprocmask(SIG_SETMASK, &set, NULL);
     if (cwd != NULL && cwd[0] != '\0' && chdir(cwd) != 0)
+    {
+	e = errno;
+	if (err_fd >= 0)
+	    sup_write_ignore(err_fd, &e, sizeof e);
 	_exit(127);
+    }
     if (stdin_fd >= 0)
 	(void)dup2(stdin_fd, 0);
     if (stdout_fd >= 0)
 	(void)dup2(stdout_fd, 1);
     if (stderr_fd >= 0)
 	(void)dup2(stderr_fd, 2);
-    child_closefds();
+    child_closefds(err_fd);
     execve(file, argv, envp);
+    e = errno;
+    if (err_fd >= 0)
+	sup_write_ignore(err_fd, &e, sizeof e);
     _exit(127);
 }
 
+/*
+ * Run argv and wait.  Returns the exit status, or -1 when the program could
+ * not run or was killed.  stdin is /dev/null.  What the program writes to
+ * stdout is read into "out" (NUL terminated, cut when too long).  With
+ * "merge" its stderr goes to the same pipe, otherwise it is dropped.  One
+ * pipe, so a program that writes a lot cannot deadlock against a second one.
+ */
     static int
-run_capture(char *const argv[], const char *cwd, char *err, size_t errlen)
+run_capture(char *const argv[], const char *cwd, char *out, size_t outlen,
+	int merge)
 {
-    int		outp[2], errp[2], devnull, st = 0;
+    int		p[2], errp[2], devnull, st = 0;
     pid_t	pid;
+    size_t	got = 0;
     char	sink[512];
+    int		e = 0;
+    ssize_t	r;
 
-    if (pipe(outp) < 0 || pipe(errp) < 0)
+    if (out != NULL && outlen > 0)
+	out[0] = '\0';
+    devnull = open("/dev/null", O_RDWR);
+    if (devnull < 0)
 	return -1;
-    devnull = open("/dev/null", O_RDONLY);
+    if (pipe(p) < 0)
+    {
+	close(devnull);
+	return -1;
+    }
+    if (pipe(errp) < 0)
+    {
+	close(devnull);
+	close(p[0]); close(p[1]);
+	return -1;
+    }
+    set_cloexec(devnull);
+    set_cloexec(p[0]); set_cloexec(p[1]);
+    set_cloexec(errp[0]); set_cloexec(errp[1]);
     pid = fork();
     if (pid < 0)
     {
-	close(outp[0]); close(outp[1]);
+	close(devnull);
+	close(p[0]); close(p[1]);
 	close(errp[0]); close(errp[1]);
-	if (devnull >= 0)
-	    close(devnull);
 	return -1;
     }
     if (pid == 0)
-	exec_child(cwd, devnull, outp[1], errp[1], argv[0], argv, environ);
-    if (devnull >= 0)
-	close(devnull);
-    close(outp[1]);
+	exec_child(cwd, devnull, p[1], merge ? p[1] : devnull, argv[0], argv,
+							environ, errp[1]);
+    close(devnull);
+    close(p[1]);
     close(errp[1]);
-    if (err != NULL && errlen > 0)
-	err[0] = '\0';
     for (;;)
     {
-	ssize_t	n = read(errp[0], sink, sizeof sink);
+	ssize_t	n = read(p[0], sink, sizeof sink);
 
 	if (n < 0)
 	{
@@ -994,121 +1108,167 @@ run_capture(char *const argv[], const char *cwd, char *err, size_t errlen)
 	}
 	if (n == 0)
 	    break;
-	if (err != NULL && errlen > 1)
+	if (out != NULL && got + 1 < outlen)
 	{
-	    size_t	have = strlen(err);
+	    size_t	take = (size_t)n;
 
-	    if (have + 1 < errlen)
-	    {
-		size_t	take = (size_t)n;
-
-		if (take > errlen - have - 1)
-		    take = errlen - have - 1;
-		memcpy(err + have, sink, take);
-		err[have + take] = '\0';
-	    }
+	    if (take > outlen - 1 - got)
+		take = outlen - 1 - got;
+	    memcpy(out + got, sink, take);
+	    got += take;
 	}
     }
-    while (read(outp[0], sink, sizeof sink) > 0)
-	;
-    close(outp[0]);
+    if (out != NULL && outlen > 0)
+	out[got] = '\0';
+    close(p[0]);
+    do
+	r = read(errp[0], &e, sizeof e);
+    while (r < 0 && errno == EINTR);
     close(errp[0]);
     while (waitpid(pid, &st, 0) < 0)
     {
 	if (errno != EINTR)
 	    return -1;
     }
+    if (r > 0)
+	return -1;		// the program could not be started
     if (WIFEXITED(st))
 	return WEXITSTATUS(st);
     return -1;
 }
 #else
+/*
+ * Append one argument to a command line the way CommandLineToArgvW and the C
+ * runtime read it back: quote when it holds a space, tab or quote, double the
+ * backslashes in front of a quote, escape each quote.  Returns 0 when it does
+ * not fit.  "*up" is the length used so far.
+ */
     static int
-run_capture(char *const argv[], const char *cwd, char *err, size_t errlen)
+win_add_arg(char *cmd, size_t cap, size_t *up, const char *a)
+{
+    size_t	u = *up;
+    size_t	k, bs;
+    int		quote = a[0] == '\0' || strpbrk(a, " \t\n\v\"") != NULL;
+
+#define WIN_PUT(c) do { if (u + 1 >= cap) return 0; cmd[u++] = (c); } while (0)
+    if (u > 0)
+	WIN_PUT(' ');
+    if (!quote)
+    {
+	while (*a != '\0')
+	    WIN_PUT(*a++);
+    }
+    else
+    {
+	WIN_PUT('"');
+	for (;;)
+	{
+	    bs = 0;
+	    while (*a == '\\')
+	    {
+		++a;
+		++bs;
+	    }
+	    if (*a == '\0')
+	    {
+		for (k = 0; k < bs * 2; ++k)
+		    WIN_PUT('\\');
+		break;
+	    }
+	    if (*a == '"')
+	    {
+		for (k = 0; k < bs * 2 + 1; ++k)
+		    WIN_PUT('\\');
+		WIN_PUT('"');
+		++a;
+	    }
+	    else
+	    {
+		for (k = 0; k < bs; ++k)
+		    WIN_PUT('\\');
+		WIN_PUT(*a++);
+	    }
+	}
+	WIN_PUT('"');
+    }
+#undef WIN_PUT
+    cmd[u] = '\0';
+    *up = u;
+    return 1;
+}
+
+/* See the other run_capture().  Same contract. */
+    static int
+run_capture(char *const argv[], const char *cwd, char *out, size_t outlen,
+	int merge)
 {
     SECURITY_ATTRIBUTES sa;
-    HANDLE		out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
+    HANDLE		rd = NULL, wr = NULL, nul;
     STARTUPINFOA	si;
     PROCESS_INFORMATION pi;
     char		cmd[SUP_PATH * 2];
-    size_t		u = 0;
+    char		sink[512];
+    size_t		u = 0, got = 0;
     int			i, code = -1;
-    DWORD		got;
+    DWORD		n = 0, ec = 0;
 
+    if (out != NULL && outlen > 0)
+	out[0] = '\0';
+    cmd[0] = '\0';
+    for (i = 0; argv[i] != NULL; ++i)
+	if (!win_add_arg(cmd, sizeof cmd, &u, argv[i]))
+	    return -1;
     memset(&sa, 0, sizeof sa);
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
-    if (!CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&err_r, &err_w, &sa, 0))
+    nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+	    FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    if (nul == INVALID_HANDLE_VALUE)
 	return -1;
-    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
-    cmd[0] = '\0';
-    for (i = 0; argv[i] != NULL && u + 3 < sizeof cmd; ++i)
+    if (!CreatePipe(&rd, &wr, &sa, 0))
     {
-	const char	*a = argv[i];
-	int		quote = strchr(a, ' ') != NULL || a[0] == '\0';
-
-	if (u > 0 && u + 1 < sizeof cmd)
-	    cmd[u++] = ' ';
-	if (quote && u + 1 < sizeof cmd)
-	    cmd[u++] = '"';
-	while (*a != '\0' && u + 2 < sizeof cmd)
-	{
-	    if (*a == '"')
-		cmd[u++] = '\\';
-	    cmd[u++] = *a++;
-	}
-	if (quote && u + 1 < sizeof cmd)
-	    cmd[u++] = '"';
-	cmd[u] = '\0';
+	CloseHandle(nul);
+	return -1;
     }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = out_w;
-    si.hStdError = err_w;
+    si.hStdInput = nul;
+    si.hStdOutput = wr;
+    si.hStdError = merge ? wr : nul;
     memset(&pi, 0, sizeof pi);
     if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
 			NULL, cwd, &si, &pi))
     {
-	CloseHandle(out_r); CloseHandle(out_w);
-	CloseHandle(err_r); CloseHandle(err_w);
+	CloseHandle(rd);
+	CloseHandle(wr);
+	CloseHandle(nul);
 	return -1;
     }
-    CloseHandle(out_w);
-    CloseHandle(err_w);
-    if (err != NULL && errlen > 0)
-	err[0] = '\0';
+    CloseHandle(wr);
+    CloseHandle(nul);
+    CloseHandle(pi.hThread);
     for (;;)
     {
-	char	sink[512];
-
-	if (!ReadFile(err_r, sink, sizeof sink, &got, NULL) || got == 0)
+	if (!ReadFile(rd, sink, sizeof sink, &n, NULL) || n == 0)
 	    break;
-	if (err != NULL && errlen > 1)
+	if (out != NULL && got + 1 < outlen)
 	{
-	    size_t	have = strlen(err);
+	    size_t	take = n;
 
-	    if (have + 1 < errlen)
-	    {
-		size_t	take = got;
-
-		if (take > errlen - have - 1)
-		    take = errlen - have - 1;
-		memcpy(err + have, sink, take);
-		err[have + take] = '\0';
-	    }
+	    if (take > outlen - 1 - got)
+		take = outlen - 1 - got;
+	    memcpy(out + got, sink, take);
+	    got += take;
 	}
     }
-    CloseHandle(err_r);
-    while (ReadFile(out_r, cmd, 256, &got, NULL) && got > 0)
-	;
-    CloseHandle(out_r);
+    if (out != NULL && outlen > 0)
+	out[got] = '\0';
+    CloseHandle(rd);
     WaitForSingleObject(pi.hProcess, INFINITE);
-    if (GetExitCodeProcess(pi.hProcess, &got))
-	code = (int)got;
-    CloseHandle(pi.hThread);
+    if (GetExitCodeProcess(pi.hProcess, &ec))
+	code = (int)ec;
     CloseHandle(pi.hProcess);
     return code;
 }
@@ -1151,11 +1311,67 @@ basename_of(const char *path, char *out, size_t n)
 }
 
     static int
-resolve_main(const char *cwd, char *out, size_t outlen, char *err, size_t errlen)
+path_exists(const char *path)
+{
+#ifdef _WIN32
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path, F_OK) == 0;
+#endif
+}
+
+/* "..", "." and links resolved, so the sessions directory is never put
+ * inside the repository when aVim starts in a subdirectory of it. */
+    static void
+path_canon(const char *in, char *out, size_t outlen)
+{
+#ifdef _WIN32
+    DWORD	n = GetFullPathNameA(in, (DWORD)outlen, out, NULL);
+
+    if (n == 0 || n >= outlen)
+	snprintf(out, outlen, "%s", in);
+#else
+    char	*rp = outlen >= SUP_PATH ? realpath(in, out) : NULL;
+
+    if (rp == NULL)
+	snprintf(out, outlen, "%s", in);
+#endif
+}
+
+/* Cut the trailing blanks and newlines of a program's message. */
+    static void
+trim_end(char *s)
+{
+    size_t	n = strlen(s);
+
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r'
+				    || s[n - 1] == ' ' || s[n - 1] == '\t'))
+	s[--n] = '\0';
+}
+
+    static int
+is_abs_path(const char *p)
+{
+    return p[0] == '/' || p[0] == '\\'
+	|| (isalpha((unsigned char)p[0]) && p[1] == ':');
+}
+
+/*
+ * The main repository of "cwd": "out" is its working directory, "common" the
+ * git directory shared by every worktree.  A linked worktree, a subdirectory
+ * and a repository whose git directory is elsewhere all give the main one.
+ */
+    static int
+resolve_main(const char *cwd, char *out, size_t outlen, char *common,
+	size_t commonlen, char *err, size_t errlen)
 {
     char	*argv[6];
     char	buf[SUP_PATH];
-    char	combined[SUP_PATH];
+    char	joined[SUP_PATH * 2];
+    char	cdir[SUP_PATH];
+    char	base[256];
+    char	*nl;
+
     if (!find_git())
     {
 	snprintf(err, errlen, "aVim: git was not found");
@@ -1167,108 +1383,71 @@ resolve_main(const char *cwd, char *out, size_t outlen, char *err, size_t errlen
     argv[3] = "rev-parse";
     argv[4] = "--git-common-dir";
     argv[5] = NULL;
-    /* run_capture keeps stderr.  stdout is drained.  Ask git to print into
-     * the error buffer by swapping: --git-common-dir is one line on stdout.
-     * Spawn with stdout and stderr joined by a second argv style: use
-     * "git rev-parse" and read a file.  A pipe is in run_capture; extend it
-     * by running and parsing stderr empty.  Fall through to a local reader. */
+    if (run_capture(argv, cwd, buf, sizeof buf, 0) != 0)
     {
-#ifndef _WIN32
-	int	p[2];
-	pid_t	pid;
-	size_t	got = 0;
-	int	st = 0;
-
-	if (pipe(p) < 0)
-	    return -1;
-	pid = fork();
-	if (pid < 0)
-	{
-	    close(p[0]);
-	    close(p[1]);
-	    return -1;
-	}
-	if (pid == 0)
-	{
-	    int	devnull = open("/dev/null", O_RDONLY);
-
-	    exec_child(cwd, devnull, p[1], devnull, git_exe, argv, environ);
-	}
-	close(p[1]);
-	while (got + 1 < sizeof buf)
-	{
-	    ssize_t	r = read(p[0], buf + got, sizeof buf - 1 - got);
-
-	    if (r < 0)
-	    {
-		if (errno == EINTR)
-		    continue;
-		break;
-	    }
-	    if (r == 0)
-		break;
-	    got += (size_t)r;
-	}
-	buf[got] = '\0';
-	close(p[0]);
-	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-	    ;
-	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
-	{
-	    snprintf(err, errlen, "aVim: not a git repository");
-	    return -1;
-	}
-#else
-	/* Windows: git -C cwd rev-parse writes the path.  Reuse run_capture
-	 * by pointing --git-common-dir at a message we can see on stderr with
-	 * a wrapper.  Call git and read the pipe inside run_capture is not
-	 * available, so run CreateProcess here is already in run_capture.
-	 * Duplicate the stdout read by invoking run_capture is insufficient.
-	 * Use _popen which is fine on the worker thread (it is the only
-	 * thread that calls it, and it does not fork). */
-	char	cmd[SUP_PATH + 128];
-	FILE	*pp;
-	int	code;
-
-	snprintf(cmd, sizeof cmd, "\"%s\" -C \"%s\" rev-parse --git-common-dir",
-		git_exe, cwd);
-	pp = _popen(cmd, "r");
-	if (pp == NULL)
-	{
-	    snprintf(err, errlen, "aVim: not a git repository");
-	    return -1;
-	}
-	if (fgets(buf, sizeof buf, pp) == NULL)
-	    buf[0] = '\0';
-	code = _pclose(pp);
-	if (code != 0 || buf[0] == '\0')
-	{
-	    snprintf(err, errlen, "aVim: not a git repository");
-	    return -1;
-	}
-#endif
+	snprintf(err, errlen, "aVim: not a git repository");
+	return -1;
     }
-    {
-	char	*nl = strchr(buf, '\n');
-
-	if (nl != NULL)
-	    *nl = '\0';
-	nl = strchr(buf, '\r');
-	if (nl != NULL)
-	    *nl = '\0';
-    }
+    nl = strpbrk(buf, "\r\n");
+    if (nl != NULL)
+	*nl = '\0';
     if (buf[0] == '\0')
     {
 	snprintf(err, errlen, "aVim: not a git repository");
 	return -1;
     }
-    if (buf[0] != '/' && !(isalpha((unsigned char)buf[0]) && buf[1] == ':'))
+    if (!is_abs_path(buf))
     {
-	snprintf(combined, sizeof combined, "%s/%s", cwd, buf);
-	snprintf(buf, sizeof buf, "%s", combined);
+	snprintf(joined, sizeof joined, "%s/%s", cwd, buf);
+	path_canon(joined, cdir, sizeof cdir);
     }
-    dirname_of(buf, out, outlen);
+    else
+	path_canon(buf, cdir, sizeof cdir);
+    if (common != NULL)
+	snprintf(common, commonlen, "%s", cdir);
+    basename_of(cdir, base, sizeof base);
+    if (strcmp(base, ".git") == 0)
+	dirname_of(cdir, out, outlen);
+    else
+    {
+	/* A git directory with another name (a submodule, a separate git
+	 * directory): the working directory is what the user is in. */
+	argv[4] = "--show-toplevel";
+	if (run_capture(argv, cwd, buf, sizeof buf, 0) != 0)
+	{
+	    snprintf(err, errlen, "aVim: not a git repository");
+	    return -1;
+	}
+	nl = strpbrk(buf, "\r\n");
+	if (nl != NULL)
+	    *nl = '\0';
+	if (buf[0] == '\0')
+	{
+	    snprintf(err, errlen, "aVim: not a git repository");
+	    return -1;
+	}
+	path_canon(buf, out, outlen);
+    }
     return 0;
+}
+
+/* True when the branch exists.  A branch left by another parent counts. */
+    static int
+branch_exists(const char *cwd, const char *branch)
+{
+    char	*argv[8];
+    char	ref[128];
+
+    snprintf(ref, sizeof ref, "refs/heads/%s", branch);
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)cwd;
+    argv[3] = "show-ref";
+    argv[4] = "--verify";
+    argv[5] = "--quiet";
+    argv[6] = ref;
+    argv[7] = NULL;
+    return run_capture(argv, cwd, NULL, 0, 1) == 0;
 }
 
     static void
@@ -1278,12 +1457,15 @@ job_add(sup_job_T *j)
     char	parent[SUP_PATH];
     char	base[256];
     char	dir[SUP_PATH];
+    char	owner[SUP_PATH + 8];
     char	err[512];
     int		code;
+    int		tries;
 
     j->ok = 0;
     j->err[0] = '\0';
-    if (resolve_main(j->cwd, j->main_root, sizeof j->main_root, err, sizeof err) != 0)
+    if (resolve_main(j->cwd, j->main_root, sizeof j->main_root, NULL, 0,
+						    err, sizeof err) != 0)
     {
 	snprintf(j->err, sizeof j->err, "%s", err[0] != '\0' ? err
 						: "aVim: not a git repository");
@@ -1292,39 +1474,23 @@ job_add(sup_job_T *j)
     dirname_of(j->main_root, parent, sizeof parent);
     basename_of(j->main_root, base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
-    snprintf(j->path, sizeof j->path, "%s/session-%d", dir, j->new_id);
-    snprintf(j->branch, sizeof j->branch, "avim/session-%d", j->new_id);
-#ifdef _WIN32
-    if (GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES)
-#else
-    if (access(j->path, F_OK) == 0)
-#endif
+    /* Another aVim in the same repository may own this number: its worktree
+     * or branch is there.  Take the next free one instead of failing. */
+    for (tries = 0; ; ++tries)
     {
-	snprintf(j->err, sizeof j->err,
-		"aVim: path already exists: %s", j->path);
-	return;
-    }
-    argv[0] = git_exe;
-    argv[1] = "-C";
-    argv[2] = j->cwd;
-    argv[3] = "show-ref";
-    argv[4] = "--verify";
-    argv[5] = "--quiet";
-    argv[6] = malloc(128);
-    if (argv[6] == NULL)
-    {
-	snprintf(j->err, sizeof j->err, "aVim: out of memory");
-	return;
-    }
-    snprintf(argv[6], 128, "refs/heads/%s", j->branch);
-    argv[7] = NULL;
-    code = run_capture(argv, j->cwd, err, sizeof err);
-    free(argv[6]);
-    if (code == 0)
-    {
-	snprintf(j->err, sizeof j->err,
-		"aVim: branch already exists: %s at %s", j->branch, j->path);
-	return;
+	snprintf(j->path, sizeof j->path, "%s/session-%d", dir, j->new_id);
+	snprintf(j->branch, sizeof j->branch, "avim/session-%d", j->new_id);
+	snprintf(owner, sizeof owner, "%s.owner", j->path);
+	if (!path_exists(j->path) && !path_exists(owner)
+				&& !branch_exists(j->cwd, j->branch))
+	    break;
+	if (tries >= 64 || j->new_id >= 100000)
+	{
+	    snprintf(j->err, sizeof j->err,
+		    "aVim: no free session number in %s", dir);
+	    return;
+	}
+	++j->new_id;
     }
 #ifdef _WIN32
     CreateDirectoryA(dir, NULL);
@@ -1342,10 +1508,11 @@ job_add(sup_job_T *j)
     argv[8] = "HEAD";
     argv[9] = NULL;
     err[0] = '\0';
-    code = run_capture(argv, j->cwd, err, sizeof err);
+    code = run_capture(argv, j->cwd, err, sizeof err, 1);
     if (code != 0)
     {
 	one_line(err);
+	trim_end(err);
 	if (err[0] == '\0')
 	    snprintf(j->err, sizeof j->err,
 		    "aVim: could not create %s", j->path);
@@ -1363,9 +1530,8 @@ job_remove(sup_job_T *j)
     char	err[512];
     char	dir[SUP_PATH];
     const char	*cwd;
-
     int		exists;
-    char	owner[SUP_PATH];
+    char	owner[SUP_PATH + 8];
 
     j->ok = 0;
     cwd = main_root[0] != '\0' ? main_root : j->cwd;
@@ -1374,11 +1540,7 @@ job_remove(sup_job_T *j)
 	snprintf(j->err, sizeof j->err, "aVim: git was not found");
 	return;
     }
-#ifdef _WIN32
-    exists = GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES;
-#else
-    exists = access(j->path, F_OK) == 0;
-#endif
+    exists = path_exists(j->path);
     argv[0] = git_exe;
     argv[1] = "-C";
     argv[2] = (char *)cwd;
@@ -1388,18 +1550,24 @@ job_remove(sup_job_T *j)
     argv[6] = j->path;
     argv[7] = NULL;
     err[0] = '\0';
-    if (exists && run_capture(argv, cwd, err, sizeof err) != 0)
+    if (exists && run_capture(argv, cwd, err, sizeof err, 1) != 0)
     {
 	one_line(err);
+	trim_end(err);
 	snprintf(j->err, sizeof j->err, "aVim: could not remove %s%s%s",
 		j->path, err[0] != '\0' ? ": " : "", err);
 	return;
     }
+    /* A worktree whose directory is gone still has its record. */
+    argv[3] = "worktree";
+    argv[4] = "prune";
+    argv[5] = NULL;
+    (void)run_capture(argv, cwd, NULL, 0, 1);
     argv[3] = "branch";
     argv[4] = "-D";
     argv[5] = j->branch;
     argv[6] = NULL;
-    (void)run_capture(argv, cwd, err, sizeof err);
+    (void)run_capture(argv, cwd, NULL, 0, 1);
     snprintf(owner, sizeof owner, "%s.owner", j->path);
     remove(owner);
     dirname_of(j->path, dir, sizeof dir);
@@ -1421,7 +1589,6 @@ job_adopt(sup_job_T *j)
     char	err[512];
     char	dir[SUP_PATH];
     const char	*cwd;
-    int		exists;
 
     j->ok = 0;
     cwd = main_root[0] != '\0' ? main_root : j->cwd;
@@ -1430,12 +1597,7 @@ job_adopt(sup_job_T *j)
 	snprintf(j->err, sizeof j->err, "aVim: git was not found");
 	return;
     }
-#ifdef _WIN32
-    exists = GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES;
-#else
-    exists = access(j->path, F_OK) == 0;
-#endif
-    if (exists)
+    if (path_exists(j->path))
     {
 	j->ok = 1;
 	return;
@@ -1446,18 +1608,24 @@ job_adopt(sup_job_T *j)
 #else
     mkdir(dir, 0755);
 #endif
+    /* The record of the old directory would make "add" refuse. */
     argv[0] = git_exe;
     argv[1] = "-C";
     argv[2] = (char *)cwd;
+    argv[3] = "worktree";
+    argv[4] = "prune";
+    argv[5] = NULL;
+    (void)run_capture(argv, cwd, NULL, 0, 1);
     argv[3] = "worktree";
     argv[4] = "add";
     argv[5] = j->path;
     argv[6] = j->branch;
     argv[7] = NULL;
     err[0] = '\0';
-    if (run_capture(argv, cwd, err, sizeof err) != 0)
+    if (run_capture(argv, cwd, err, sizeof err, 1) != 0)
     {
 	one_line(err);
+	trim_end(err);
 	if (err[0] == '\0')
 	    snprintf(j->err, sizeof j->err, "aVim: could not restore %s", j->path);
 	else
@@ -1587,7 +1755,20 @@ finish_job(void)
 		snprintf(main_root, sizeof main_root, "%s", done.main_root);
 	    s = sup_slot();
 	    if (s == NULL)
+	    {
+		sup_job_T	rm;
+
 		err_to(done.req_id, "aVim: too many sessions");
+		/* The worktree exists and nothing will run in it. */
+		memset(&rm, 0, sizeof rm);
+		rm.kind = JOB_REMOVE;
+		rm.req_id = done.req_id;
+		rm.new_id = done.new_id;
+		snprintf(rm.path, sizeof rm.path, "%s", done.path);
+		snprintf(rm.branch, sizeof rm.branch, "%s", done.branch);
+		snprintf(rm.cwd, sizeof rm.cwd, "%s", done.cwd);
+		enqueue_job(&rm);
+	    }
 	    else
 	    {
 		memset(s, 0, sizeof *s);
@@ -1628,7 +1809,10 @@ finish_job(void)
 		    if (done.kind == JOB_ADD)
 			sup_attach(s->id, 1);
 		    else
+		    {
+			stale_drop(s->id);
 			sup_broadcast();
+		    }
 		}
 	    }
 	}
@@ -1662,15 +1846,6 @@ drain_jobs(void)
 
 #ifndef _WIN32
     static void
-sup_usr1(int sig)
-{
-    int		saved = errno;
-
-    (void)sig;
-    errno = saved;
-}
-
-    static void
 sup_signal(int sig)
 {
     char	b;
@@ -1703,8 +1878,6 @@ sup_signals(void)
     sigaction(SIGHUP, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGQUIT, &sa, NULL);
-    sa.sa_handler = sup_usr1;
-    sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 }
 
@@ -1762,32 +1935,42 @@ reader_fn(void *arg)
     char	buf[SUP_READ];
     sigset_t	set;
 
-    /* The main thread owns SIGCHLD and SIGWINCH.  This thread only drains. */
+    /* The main thread owns the signals.  This thread only drains. */
     sigemptyset(&set);
     sigaddset(&set, SIGCHLD);
     sigaddset(&set, SIGWINCH);
     sigaddset(&set, SIGTERM);
     sigaddset(&set, SIGHUP);
     sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGQUIT);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
     for (;;)
     {
-	struct pollfd	pfd;
+	fd_set		rf;
 	int		pr;
 	ssize_t		n;
+	int		maxfd = s->p.master > s->p.stop_rd
+					? s->p.master : s->p.stop_rd;
 
 	if (flag_get(&s->p.stop))
 	    break;
-	pfd.fd = s->p.master;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
-	pr = poll(&pfd, 1, -1);
+	/* select(), not poll(): poll() does not work on a tty on macOS.  The
+	 * stop pipe is written once to end the wait, so there is no window
+	 * between the flag test and the wait in which the wake is lost. */
+	FD_ZERO(&rf);
+	FD_SET(s->p.master, &rf);
+	FD_SET(s->p.stop_rd, &rf);
+	pr = select(maxfd + 1, &rf, NULL, NULL, NULL);
 	if (pr < 0)
 	{
 	    if (errno == EINTR)
 		continue;
 	    break;
 	}
+	if (FD_ISSET(s->p.stop_rd, &rf))
+	    break;
+	if (!FD_ISSET(s->p.master, &rf))
+	    continue;
 	n = read(s->p.master, buf, sizeof buf);
 	if (n < 0)
 	{
@@ -1890,7 +2073,14 @@ self_exe(const char *argv0)
 
     if (n > 0)
     {
+	static const char	gone[] = " (deleted)";
+	size_t			gl = sizeof gone - 1;
+
 	exe_path[n] = '\0';
+	/* The binary was replaced while this ran, an upgrade.  The new one
+	 * is at the same path. */
+	if ((size_t)n > gl && strcmp(exe_path + n - gl, gone) == 0)
+	    exe_path[n - gl] = '\0';
 	return 1;
     }
 #endif
@@ -1942,13 +2132,37 @@ self_exe(const char *argv0)
     return 0;
 }
 
+    static void
+spawn_undo(sup_sess_T *s)
+{
+    if (s->p.master >= 0)
+	close(s->p.master);
+    if (s->p.stop_rd >= 0)
+	close(s->p.stop_rd);
+    if (s->p.stop_wr >= 0)
+	close(s->p.stop_wr);
+    s->p.master = s->p.stop_rd = s->p.stop_wr = -1;
+    free(s->ring);
+    s->ring = NULL;
+}
+
+/*
+ * Start the editor on a new pty.  FAIL when the pty, the thread or the exec
+ * failed, so Session 1 can fall back to a plain editor and a later session
+ * can be removed.
+ */
     static int
 sup_spawn(sup_sess_T *s)
 {
     int		master = -1, slave = -1;
+    int		errp[2], stopp[2];
     char	**argv, **envp;
     pid_t	pid;
+    int		e = 0;
+    ssize_t	r;
 
+    s->p.master = s->p.stop_rd = s->p.stop_wr = -1;
+    s->p.pid = -1;
     s->ring = malloc(SUP_RING);
     if (s->ring == NULL)
 	return 0;
@@ -1958,54 +2172,94 @@ sup_spawn(sup_sess_T *s)
 	s->ring = NULL;
 	return 0;
     }
-    argv = build_child_argv();
-    envp = build_child_env(s);
-    if (argv == NULL || envp == NULL)
+    if (make_pipe(&stopp[0], &stopp[1]) < 0)
     {
-	free(argv);
-	free_child_env(envp);
 	close(master);
 	close(slave);
 	free(s->ring);
 	s->ring = NULL;
+	return 0;
+    }
+    if (pipe(errp) < 0)
+    {
+	close(master);
+	close(slave);
+	close(stopp[0]);
+	close(stopp[1]);
+	free(s->ring);
+	s->ring = NULL;
+	return 0;
+    }
+    set_cloexec(errp[0]);
+    set_cloexec(errp[1]);
+    s->p.master = master;
+    s->p.stop_rd = stopp[0];
+    s->p.stop_wr = stopp[1];
+    /* select() cannot watch a descriptor past FD_SETSIZE. */
+    argv = build_child_argv();
+    envp = build_child_env(s);
+    if (argv == NULL || envp == NULL || master >= FD_SETSIZE
+	    || stopp[0] >= FD_SETSIZE)
+    {
+	free(argv);
+	free_child_env(envp);
+	close(slave);
+	close(errp[0]);
+	close(errp[1]);
+	spawn_undo(s);
 	return 0;
     }
     mu_init(s);
     flag_set(&s->p.forward, s->id == attached_id);
     flag_set(&s->p.stop, 0);
     flag_set(&s->p.eof_flag, 0);
-    s->p.master = master;
+    s->wake_posted = 0;
+    s->head = s->len = 0;
     pid = fork();
     if (pid < 0)
     {
 	free(argv);
 	free_child_env(envp);
-	close(master);
 	close(slave);
-	free(s->ring);
-	s->ring = NULL;
+	close(errp[0]);
+	close(errp[1]);
+	spawn_undo(s);
 	return 0;
     }
     if (pid == 0)
     {
 	(void)setsid();
 	(void)ioctl(slave, TIOCSCTTY, 0);
-	exec_child(s->worktree, slave, slave, slave, exe_path, argv, envp);
+	exec_child(s->worktree, slave, slave, slave, exe_path, argv, envp,
+								errp[1]);
     }
     free(argv);
     free_child_env(envp);
     close(slave);
+    close(errp[1]);
+    /* The write end closes when the exec succeeds.  Anything read is the
+     * errno of a chdir or exec that failed. */
+    do
+	r = read(errp[0], &e, sizeof e);
+    while (r < 0 && errno == EINTR);
+    close(errp[0]);
+    if (r > 0)
+    {
+	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+	    ;
+	spawn_undo(s);
+	return 0;
+    }
     s->p.pid = pid;
     s->alive = 1;
     if (pthread_create(&s->p.thread, NULL, reader_fn, s) != 0)
     {
 	kill_pid(pid, SIGKILL);
-	waitpid(pid, NULL, 0);
-	close(master);
-	free(s->ring);
-	s->ring = NULL;
+	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+	    ;
+	spawn_undo(s);
 	s->alive = 0;
-	s->p.master = -1;
+	s->p.pid = -1;
 	return 0;
     }
     s->thread_live = 1;
@@ -2015,28 +2269,36 @@ sup_spawn(sup_sess_T *s)
     static void
 stop_reader(sup_sess_T *s)
 {
-    if (!s->thread_live)
+    if (s->thread_live)
     {
-	if (s->p.master >= 0)
-	{
-	    close(s->p.master);
-	    s->p.master = -1;
-	}
-	return;
+	char	b = 's';
+
+	flag_set(&s->p.stop, 1);
+	flag_set(&s->p.forward, 0);
+	mu_lock(s);
+	mu_broadcast(s);
+	mu_unlock(s);
+	/* The reader selects on this pipe, so it wakes even when it is not
+	 * waiting yet.  A full pipe means a wake is already there. */
+	if (s->p.stop_wr >= 0)
+	    sup_write_ignore(s->p.stop_wr, &b, 1);
+	pthread_join(s->p.thread, NULL);
+	s->thread_live = 0;
     }
-    flag_set(&s->p.stop, 1);
-    flag_set(&s->p.forward, 0);
-    mu_lock(s);
-    mu_broadcast(s);
-    mu_unlock(s);
-    if (!flag_get(&s->p.eof_flag))
-	pthread_kill(s->p.thread, SIGUSR1);
-    pthread_join(s->p.thread, NULL);
-    s->thread_live = 0;
     if (s->p.master >= 0)
     {
 	close(s->p.master);
 	s->p.master = -1;
+    }
+    if (s->p.stop_rd >= 0)
+    {
+	close(s->p.stop_rd);
+	s->p.stop_rd = -1;
+    }
+    if (s->p.stop_wr >= 0)
+    {
+	close(s->p.stop_wr);
+	s->p.stop_wr = -1;
     }
 }
 
@@ -2219,34 +2481,15 @@ sup_note_death(sup_sess_T *s)
 	kill(-s->p.pid, SIGKILL);
 	s->p.pid = -1;
     }
-    if (s->link >= 0 && links[s->link].used)
-	; /* caller drained the socket first */
     stop_reader(s);
 #else
-    flag_set(&s->p.stop, 1);
-    if (s->thread_live && s->p.thread != NULL)
-    {
-	CancelSynchronousIo(s->p.thread);
-	WaitForSingleObject(s->p.thread, 2000);
-	CloseHandle(s->p.thread);
-	s->p.thread = NULL;
-	s->thread_live = 0;
-    }
-    if (s->p.in_write != NULL)
-    {
-	CloseHandle(s->p.in_write);
-	s->p.in_write = NULL;
-    }
-    if (s->p.out_read != NULL)
-    {
-	CloseHandle(s->p.out_read);
-	s->p.out_read = NULL;
-    }
-    if (s->p.conpty != NULL && pClosePseudoConsole != NULL)
-    {
-	pClosePseudoConsole(s->p.conpty);
-	s->p.conpty = NULL;
-    }
+    /* The reader keeps draining until the pseudo console is closed: on some
+     * Windows 10 builds ClosePseudoConsole() waits for its last output to be
+     * read.  It drops what it reads, so it cannot block on the host. */
+    flag_set(&s->p.forward, 0);
+    mu_lock(s);
+    mu_broadcast(s);
+    mu_unlock(s);
     if (s->p.job != NULL)
     {
 	TerminateJobObject(s->p.job, 1);
@@ -2258,6 +2501,34 @@ sup_note_death(sup_sess_T *s)
 	TerminateProcess(s->p.proc, 1);
 	CloseHandle(s->p.proc);
 	s->p.proc = NULL;
+    }
+    if (s->p.in_write != NULL)
+    {
+	CloseHandle(s->p.in_write);
+	s->p.in_write = NULL;
+    }
+    if (s->p.conpty != NULL && pClosePseudoConsole != NULL)
+    {
+	pClosePseudoConsole(s->p.conpty);
+	s->p.conpty = NULL;
+    }
+    if (s->thread_live && s->p.thread != NULL)
+    {
+	/* The closed console ends the read.  Cancel it if it did not. */
+	if (WaitForSingleObject(s->p.thread, 2000) != WAIT_OBJECT_0)
+	{
+	    flag_set(&s->p.stop, 1);
+	    CancelSynchronousIo(s->p.thread);
+	    WaitForSingleObject(s->p.thread, 2000);
+	}
+	CloseHandle(s->p.thread);
+	s->p.thread = NULL;
+	s->thread_live = 0;
+    }
+    if (s->p.out_read != NULL)
+    {
+	CloseHandle(s->p.out_read);
+	s->p.out_read = NULL;
     }
 #endif
     if (s->link >= 0)
@@ -2294,6 +2565,10 @@ sup_note_death(sup_sess_T *s)
 	sup_broadcast();
     if (!any_alive())
 	stop_loop = 1;
+    /* The session that asked to run a command is gone: end the others and
+     * run it. */
+    if (exec_cmd[0] != '\0' && id == exec_session)
+	stop_loop = 1;
 }
 
 #ifndef _WIN32
@@ -2308,6 +2583,15 @@ consider_dead(sup_sess_T *s)
     p = waitpid(s->p.pid, &st, WNOHANG);
     if (p == 0)
 	return;
+    /* The parent ends with what Session 1 ended with: ":cq" must still make
+     * "git commit" give up when aVim is its editor. */
+    if (p > 0 && s->id == 1)
+    {
+	if (WIFEXITED(st))
+	    exit_status = WEXITSTATUS(st);
+	else if (WIFSIGNALED(st))
+	    exit_status = 128 + WTERMSIG(st);
+    }
     if (s->link >= 0 && links[s->link].used)
     {
 	/* CLOSE may already be in the socket.  Read it before deciding. */
@@ -2382,7 +2666,7 @@ parent_pid(void)
     static void
 write_owner(const char *path)
 {
-    char	owner[SUP_PATH];
+    char	owner[SUP_PATH + 8];
     FILE	*fp;
 
     if (path == NULL || path[0] == '\0')
@@ -2398,7 +2682,7 @@ write_owner(const char *path)
     static void
 drop_owner(const char *path)
 {
-    char	owner[SUP_PATH];
+    char	owner[SUP_PATH + 8];
 
     if (path == NULL || path[0] == '\0')
 	return;
@@ -2421,7 +2705,7 @@ stale_drop(int id)
     static int
 owner_alive(const char *path)
 {
-    char	owner[SUP_PATH];
+    char	owner[SUP_PATH + 8];
     FILE	*fp;
     long	pid;
 
@@ -2441,11 +2725,15 @@ owner_alive(const char *path)
     {
 	HANDLE	h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
 								(DWORD)pid);
+	DWORD	code = 0;
+	int	alive;
 
 	if (h == NULL)
 	    return 0;
+	/* A handle can be opened for a process that already ended. */
+	alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
 	CloseHandle(h);
-	return 1;
+	return alive;
     }
 #else
     if (kill((pid_t)pid, 0) != 0)
@@ -2470,10 +2758,47 @@ owner_alive(const char *path)
 		return 1;
 	return 0;
     }
+# elif defined(__APPLE__)
+    {
+	char	exe[PROC_PIDPATHINFO_MAXSIZE];
+
+	/* The pid may belong to another program by now. */
+	if (proc_pidpath((int)pid, exe, sizeof exe) <= 0)
+	    return 0;
+	return strstr(exe, "avim") != NULL;
+    }
 # else
     return 1;
 # endif
 #endif
+}
+
+/* True when "inner" is "outer" or below it.  Separators and, where the file
+ * system ignores case, letters are compared the way the system does. */
+    static int
+path_inside(const char *inner, const char *outer)
+{
+    size_t	i;
+
+    for (i = 0; outer[i] != '\0'; ++i)
+    {
+	char	a = inner[i];
+	char	b = outer[i];
+
+	if (a == '\0')
+	    return 0;
+#if defined(_WIN32) || defined(__APPLE__)
+	a = (char)tolower((unsigned char)a);
+	b = (char)tolower((unsigned char)b);
+#endif
+	if (a == '\\')
+	    a = '/';
+	if (b == '\\')
+	    b = '/';
+	if (a != b)
+	    return 0;
+    }
+    return inner[i] == '\0' || inner[i] == '/' || inner[i] == '\\';
 }
 
     static void
@@ -2490,14 +2815,8 @@ stale_add(const char *dir, int id)
     snprintf(path, sizeof path, "%s/session-%d", dir, id);
     /* The directory aVim was started in is Session 1.  It is not a leftover
      * to restore or delete, even when that directory is itself a worktree. */
-    {
-	size_t	n = strlen(path);
-
-	if (strncmp(start_cwd, path, n) == 0
-		&& (start_cwd[n] == '\0' || start_cwd[n] == '/'
-						|| start_cwd[n] == '\\'))
-	    return;
-    }
+    if (path_inside(start_cwd, path))
+	return;
     if (owner_alive(path))
 	return;
     stale[stale_n].id = id;
@@ -2562,6 +2881,7 @@ scan_names(const char *look, const char *sessions)
 scan_stale(void)
 {
     char	root[SUP_PATH];
+    char	common[SUP_PATH];
     char	err[512];
     char	parent[SUP_PATH];
     char	base[256];
@@ -2573,7 +2893,8 @@ scan_stale(void)
     stale_n = 0;
     stale_answered = 0;
     stale_msg[0] = '\0';
-    if (resolve_main(start_cwd, root, sizeof root, err, sizeof err) != 0)
+    if (resolve_main(start_cwd, root, sizeof root, common, sizeof common,
+						    err, sizeof err) != 0)
 	return;
     if (main_root[0] == '\0')
 	snprintf(main_root, sizeof main_root, "%s", root);
@@ -2581,7 +2902,9 @@ scan_stale(void)
     basename_of(root, base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
     scan_names(dir, dir);
-    snprintf(refs, sizeof refs, "%s/.git/refs/heads/avim", root);
+    /* The branches are in the git directory shared by every worktree.  The
+     * working directory may hold a ".git" file, not a directory. */
+    snprintf(refs, sizeof refs, "%s/refs/heads/avim", common);
     scan_names(refs, dir);
     if (stale_n == 0)
 	return;
@@ -2591,16 +2914,6 @@ scan_stale(void)
 		"%d\tSession %d\n", stale[i].id, stale[i].id);
     if (u + 5 < sizeof stale_msg)
 	snprintf(stale_msg + u, sizeof stale_msg - u, "END\n");
-}
-
-    static int
-path_exists(const char *path)
-{
-#ifdef _WIN32
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-#else
-    return access(path, F_OK) == 0;
-#endif
 }
 
     static int
@@ -2729,6 +3042,23 @@ cmd_create(sup_link_T *L)
 	link_want_err(L, "aVim: a session is already being created");
 	return;
     }
+    /* Running ones and the ones being made already fill the table. */
+    {
+	int	n = job_live && job.kind == JOB_ADD ? 1 : 0;
+	int	i;
+
+	for (i = 0; i < SUP_MAX; ++i)
+	    if (sess[i].alive)
+		++n;
+	for (i = 0; i < q_count; ++i)
+	    if (jobq[(q_head + i) % SUP_MAX].kind == JOB_ADD)
+		++n;
+	if (n >= SUP_MAX)
+	{
+	    link_want_err(L, "aVim: too many sessions");
+	    return;
+	}
+    }
     memset(&j, 0, sizeof j);
     j.kind = JOB_ADD;
     j.req_id = s->id;
@@ -2775,6 +3105,37 @@ cmd_close(sup_link_T *L)
     s->closing = 1;
 }
 
+/* "EXEC <command>": a backslash, "n" and "r" stand for a backslash, a newline
+ * and a carriage return, the line has to stay one line. */
+    static void
+cmd_exec(sup_link_T *L, const char *arg)
+{
+    sup_sess_T	*s;
+    size_t	u = 0;
+
+    if (L->idx < 0)
+	return;
+    s = &sess[L->idx];
+    if (!s->alive)
+	return;
+    while (*arg != '\0' && u < SUP_EXEC)
+    {
+	char	c = *arg++;
+
+	if (c == '\\' && *arg != '\0')
+	{
+	    c = *arg++;
+	    if (c == 'n')
+		c = '\n';
+	    else if (c == 'r')
+		c = '\r';
+	}
+	exec_cmd[u++] = c;
+    }
+    exec_cmd[u] = '\0';
+    exec_session = s->id;
+}
+
     static void
 sup_on_line(sup_link_T *L, char *line)
 {
@@ -2817,6 +3178,8 @@ sup_on_line(sup_link_T *L, char *line)
 	cmd_discard(L);
     else if (strcmp(line, "SYNC") == 0)
 	link_want_table(L);
+    else if (strncmp(line, "EXEC ", 5) == 0)
+	cmd_exec(L, line + 5);
 }
 
     static sup_link_T *
@@ -2825,13 +3188,30 @@ link_new(sup_fd_T fd)
     int		i;
     int		one = 1;
 
+#ifndef _WIN32
+    if (fd >= FD_SETSIZE)	// select() cannot watch it
+    {
+	fd_close(fd);
+	return NULL;
+    }
+#endif
     for (i = 0; i < SUP_LINK; ++i)
 	if (!links[i].used)
 	    break;
     if (i == SUP_LINK)
     {
-	fd_close(fd);
-	return NULL;
+	/* Every slot is taken.  A link that never said HELLO is not a
+	 * session: drop one of those so a stray connection cannot keep a
+	 * real one out. */
+	for (i = 0; i < SUP_LINK; ++i)
+	    if (links[i].used && links[i].idx < 0)
+		break;
+	if (i == SUP_LINK)
+	{
+	    fd_close(fd);
+	    return NULL;
+	}
+	link_close(&links[i]);
     }
     memset(&links[i], 0, sizeof links[i]);
     links[i].used = 1;
@@ -2848,8 +3228,13 @@ link_new(sup_fd_T fd)
     set_nonblock(fd);
 #ifdef _WIN32
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
+    if (sock_event != NULL)
+	WSAEventSelect(fd, (WSAEVENT)sock_event, FD_READ | FD_WRITE | FD_CLOSE);
 #else
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+# ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+# endif
 #endif
     return &links[i];
 }
@@ -3095,6 +3480,9 @@ flush_input(void)
 		continue;
 	    if (errno == EAGAIN || errno == EWOULDBLOCK)
 		return;
+	    /* The editor's side is gone.  Keys for it are dropped, or the
+	     * loop would see a writable pty forever. */
+	    in_len = 0;
 	    return;
 	}
 	memmove(inbuf, inbuf + n, in_len - (size_t)n);
@@ -3134,6 +3522,8 @@ read_stdin(void)
 	{
 	    if (errno == EINTR)
 		continue;
+	    if (errno != EAGAIN && errno != EWOULDBLOCK)
+		stop_loop = 1;	// the terminal went away
 	    return;
 	}
 	if (n == 0)
@@ -3253,7 +3643,13 @@ kill_children(void)
 	}
 	if (left == 0)
 	    break;
-	poll(NULL, 0, 10);
+	{
+	    struct timeval	tv;
+
+	    tv.tv_sec = 0;
+	    tv.tv_usec = 10000;
+	    select(0, NULL, NULL, NULL, &tv);
+	}
     }
     for (i = 0; i < SUP_MAX; ++i)
 	if (sess[i].alive && sess[i].p.pid > 0)
@@ -3295,6 +3691,33 @@ parent_give_up(void)
     signal(SIGPIPE, SIG_DFL);
 }
 
+/*
+ * Run exec_cmd with the shell in place of this process.  The terminal is the
+ * user's again.  Only returns when /bin/sh cannot be run.
+ */
+    static void
+exec_command(void)
+{
+    sigset_t		set;
+    struct sigaction	dfl;
+    int			sigs[] = {SIGCHLD, SIGWINCH, SIGTERM, SIGHUP, SIGINT,
+								SIGQUIT, SIGPIPE};
+    size_t		i;
+    int			fd;
+
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    for (i = 0; i < sizeof sigs / sizeof sigs[0]; ++i)
+	sigaction(sigs[i], &dfl, NULL);
+    sigemptyset(&set);
+    sigprocmask(SIG_SETMASK, &set, NULL);
+    for (fd = 3; fd < close_lim; ++fd)
+	close(fd);
+    execl("/bin/sh", "sh", "-c", exec_cmd, (char *)NULL);
+    fprintf(stderr, "aVim: cannot run /bin/sh\n");
+}
+
     static void
 parent_unix(int argc, char **argv)
 {
@@ -3303,6 +3726,13 @@ parent_unix(int argc, char **argv)
 
     g_argc = argc;
     g_argv = argv;
+    {
+	long	m = sysconf(_SC_OPEN_MAX);
+
+	/* Closing every descriptor up to a huge limit would slow each fork. */
+	if (m > 0)
+	    close_lim = m > 4096 ? 4096 : (m < 256 ? 256 : (int)m);
+    }
     if (!self_exe(argv[0]))
 	return;
     if (getcwd(start_cwd, sizeof start_cwd) == NULL)
@@ -3310,7 +3740,7 @@ parent_unix(int argc, char **argv)
     scan_stale();
     read_host_size();
     make_token();
-    table_buf = malloc(SUP_TABLE);
+    table_buf = calloc(1, SUP_TABLE);
     if (table_buf == NULL)
 	return;
     if (make_pipe(&wake_rd, &wake_wr) < 0
@@ -3349,77 +3779,53 @@ parent_unix(int argc, char **argv)
     raw_enter();
     while (!stop_loop)
     {
-	struct pollfd	pf[SUP_LINK + 8];
-	int		nf = 0;
-	int		stdin_slot, out_slot, wake_slot, sig_slot, job_slot;
-	int		listen_slot;
-	int		link_slot[SUP_LINK];
+	fd_set		rf, wf;
+	int		maxfd = -1;
 	int		pr;
+	sup_sess_T	*as;
 
 	pull_attached();
 	flush_output();
 	flush_input();
-	stdin_slot = nf;
-	pf[nf].fd = STDIN_FILENO;
-	pf[nf].events = (in_len < sizeof inbuf / 2) ? POLLIN : 0;
-	pf[nf].revents = 0;
-	++nf;
-	out_slot = -1;
+	/* select(), not poll(): poll() does not work on a tty on macOS. */
+	FD_ZERO(&rf);
+	FD_ZERO(&wf);
+#define SUP_WATCH(set, f) do { FD_SET((f), &(set)); \
+	if ((f) > maxfd) maxfd = (f); } while (0)
+	if (in_len < sizeof inbuf / 2)
+	    SUP_WATCH(rf, STDIN_FILENO);
 	if (out_off < out_len)
-	{
-	    out_slot = nf;
-	    pf[nf].fd = STDOUT_FILENO;
-	    pf[nf].events = POLLOUT;
-	    pf[nf].revents = 0;
-	    ++nf;
-	}
-	wake_slot = nf;
-	pf[nf].fd = wake_rd;
-	pf[nf].events = POLLIN;
-	pf[nf].revents = 0;
-	++nf;
-	sig_slot = nf;
-	pf[nf].fd = sig_rd;
-	pf[nf].events = POLLIN;
-	pf[nf].revents = 0;
-	++nf;
-	job_slot = nf;
-	pf[nf].fd = job_rd;
-	pf[nf].events = POLLIN;
-	pf[nf].revents = 0;
-	++nf;
-	listen_slot = nf;
-	pf[nf].fd = listen_fd;
-	pf[nf].events = POLLIN;
-	pf[nf].revents = 0;
-	++nf;
+	    SUP_WATCH(wf, STDOUT_FILENO);
+	/* Keys the editor did not take yet: wait for room on its pty. */
+	as = sup_find(attached_id);
+	if (in_len > 0 && as != NULL && as->p.master >= 0
+					    && as->p.master < FD_SETSIZE)
+	    SUP_WATCH(wf, as->p.master);
+	SUP_WATCH(rf, wake_rd);
+	SUP_WATCH(rf, sig_rd);
+	SUP_WATCH(rf, job_rd);
+	SUP_WATCH(rf, listen_fd);
 	for (i = 0; i < SUP_LINK; ++i)
 	{
-	    link_slot[i] = -1;
 	    if (!links[i].used)
 		continue;
-	    link_slot[i] = nf;
-	    pf[nf].fd = links[i].fd;
-	    pf[nf].events = POLLIN;
+	    SUP_WATCH(rf, links[i].fd);
 	    if (links[i].out_off < links[i].out_len)
-		pf[nf].events |= POLLOUT;
-	    pf[nf].revents = 0;
-	    ++nf;
+		SUP_WATCH(wf, links[i].fd);
 	}
-	pr = poll(pf, nf, -1);
+#undef SUP_WATCH
+	pr = select(maxfd + 1, &rf, &wf, NULL, NULL);
 	if (pr < 0)
 	{
 	    if (errno == EINTR)
 		continue;
 	    break;
 	}
-	if (pf[stdin_slot].revents & (POLLHUP | POLLERR | POLLNVAL))
-	    stop_loop = 1;
-	if (pf[stdin_slot].revents & POLLIN)
+	if (FD_ISSET(STDIN_FILENO, &rf))
 	    read_stdin();
-	if (out_slot >= 0 && (pf[out_slot].revents & POLLOUT))
+	if (FD_ISSET(STDOUT_FILENO, &wf))
 	    flush_output();
-	if (pf[sig_slot].revents & POLLIN)
+	if (FD_ISSET(sig_rd, &rf))
 	{
 	    char	b[64];
 	    ssize_t	n;
@@ -3450,7 +3856,7 @@ parent_unix(int argc, char **argv)
 	    if (fatal)
 		stop_loop = 1;
 	}
-	if (pf[wake_slot].revents & POLLIN)
+	if (FD_ISSET(wake_rd, &rf))
 	{
 	    char	b[64];
 
@@ -3460,7 +3866,7 @@ parent_unix(int argc, char **argv)
 		if (sess[i].alive && flag_get(&sess[i].p.eof_flag))
 		    consider_dead(&sess[i]);
 	}
-	if (pf[job_slot].revents & POLLIN)
+	if (FD_ISSET(job_rd, &rf))
 	{
 	    char	b[32];
 
@@ -3469,7 +3875,7 @@ parent_unix(int argc, char **argv)
 	    if (job_live)
 		finish_job();
 	}
-	if (pf[listen_slot].revents & POLLIN)
+	if (FD_ISSET(listen_fd, &rf))
 	{
 	    for (;;)
 	    {
@@ -3482,23 +3888,16 @@ parent_unix(int argc, char **argv)
 	}
 	for (i = 0; i < SUP_LINK; ++i)
 	{
-	    if (link_slot[i] < 0)
+	    int		lfd;
+
+	    if (!links[i].used)
 		continue;
-	    if (pf[link_slot[i]].revents & (POLLERR | POLLHUP | POLLNVAL))
-	    {
-		if (pf[link_slot[i]].revents & POLLIN)
-		    link_read(&links[i]);
-		if (links[i].used
-			&& (pf[link_slot[i]].revents & (POLLERR | POLLNVAL)))
-		    link_close(&links[i]);
-	    }
-	    else
-	    {
-		if (pf[link_slot[i]].revents & POLLIN)
-		    link_read(&links[i]);
-		if (links[i].used && (pf[link_slot[i]].revents & POLLOUT))
-		    link_try_send(&links[i]);
-	    }
+	    lfd = links[i].fd;
+	    if (FD_ISSET(lfd, &rf))
+		link_read(&links[i]);
+	    /* A link closed above may have given its number to a new one. */
+	    if (links[i].used && links[i].fd == lfd && FD_ISSET(lfd, &wf))
+		link_try_send(&links[i]);
 	}
 	if (!any_alive())
 	    stop_loop = 1;
@@ -3511,7 +3910,9 @@ parent_unix(int argc, char **argv)
     raw_leave();
     if (listen_fd >= 0)
 	close(listen_fd);
-    exit(0);
+    if (exec_cmd[0] != '\0')
+	exec_command();
+    exit(exit_status);
 }
 #endif /* unix parent */
 
@@ -3620,6 +4021,8 @@ open_listen_win2(void)
     }
     sup_port = ntohs(addr.sin_port);
     ioctlsocket(fd, FIONBIO, &nb);
+    if (sock_event != NULL)
+	WSAEventSelect(fd, (WSAEVENT)sock_event, FD_ACCEPT);
     win_listen = fd;
     listen_fd = fd;
     return 0;
@@ -3635,30 +4038,16 @@ win_cmdline(void)
     if (cmd == NULL)
 	return NULL;
     cmd[0] = '\0';
-    for (i = 0; i < g_argc && u + 3 < cap; ++i)
-    {
-	const char	*a = g_argv[i];
-	int		quote = strchr(a, ' ') != NULL || a[0] == '\0';
-
-	if (u > 0)
-	    cmd[u++] = ' ';
-	if (quote)
-	    cmd[u++] = '"';
-	while (*a != '\0' && u + 2 < cap)
+    for (i = 0; i < g_argc; ++i)
+	if (!win_add_arg(cmd, cap, &u, g_argv[i]))
 	{
-	    if (*a == '"')
-		cmd[u++] = '\\';
-	    cmd[u++] = *a++;
+	    free(cmd);
+	    return NULL;
 	}
-	if (quote)
-	    cmd[u++] = '"';
-	cmd[u] = '\0';
-    }
-    if (u + 20 < cap)
+    if (!win_add_arg(cmd, cap, &u, "--avim-session"))
     {
-	memcpy(cmd + u, " --avim-session", 16);
-	u += 15;
-	cmd[u] = '\0';
+	free(cmd);
+	return NULL;
     }
     return cmd;
 }
@@ -3771,11 +4160,22 @@ sup_spawn(sup_sess_T *s)
 	return 0;
     }
     CloseHandle(pi.hThread);
-    s->p.job = CreateJobObject(NULL, NULL);
-    if (s->p.job != NULL && !AssignProcessToJobObject(s->p.job, pi.hProcess))
+    s->p.job = CreateJobObjectA(NULL, NULL);
+    if (s->p.job != NULL)
     {
-	CloseHandle(s->p.job);
-	s->p.job = NULL;
+	/* When this parent dies, however it dies, the editor and what it
+	 * started go with it.  A Unix parent gets that from the pty. */
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION	lim;
+
+	memset(&lim, 0, sizeof lim);
+	lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	SetInformationJobObject(s->p.job, JobObjectExtendedLimitInformation,
+							    &lim, sizeof lim);
+	if (!AssignProcessToJobObject(s->p.job, pi.hProcess))
+	{
+	    CloseHandle(s->p.job);
+	    s->p.job = NULL;
+	}
     }
     mu_init(s);
     flag_set(&s->p.forward, s->id == attached_id);
@@ -3815,6 +4215,7 @@ win_encode_key(KEY_EVENT_RECORD *k)
     int		n = 0;
     int		mod = 1;
     WCHAR	ch;
+    static WCHAR hi_surrogate;
 
     if (!k->bKeyDown)
 	return;
@@ -3876,19 +4277,43 @@ win_encode_key(KEY_EVENT_RECORD *k)
     }
     else
     {
-	/* UTF-8 for the BMP character ConPTY will hand to the child. */
-	if (ch < 0x800)
+	/* UTF-8 for what ConPTY will hand to the child.  A character past
+	 * the BMP arrives as two surrogate halves, one event each. */
+	unsigned long	cp = ch;
+
+	if (ch >= 0xD800 && ch < 0xDC00)
 	{
-	    buf[0] = (char)(0xc0 | (ch >> 6));
-	    buf[1] = (char)(0x80 | (ch & 0x3f));
+	    hi_surrogate = ch;
+	    return;
+	}
+	if (ch >= 0xDC00 && ch < 0xE000)
+	{
+	    if (hi_surrogate == 0)
+		return;
+	    cp = 0x10000 + (((unsigned long)hi_surrogate - 0xD800) << 10)
+							    + (ch - 0xDC00);
+	    hi_surrogate = 0;
+	}
+	if (cp < 0x800)
+	{
+	    buf[0] = (char)(0xc0 | (cp >> 6));
+	    buf[1] = (char)(0x80 | (cp & 0x3f));
 	    n = 2;
+	}
+	else if (cp < 0x10000)
+	{
+	    buf[0] = (char)(0xe0 | (cp >> 12));
+	    buf[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+	    buf[2] = (char)(0x80 | (cp & 0x3f));
+	    n = 3;
 	}
 	else
 	{
-	    buf[0] = (char)(0xe0 | (ch >> 12));
-	    buf[1] = (char)(0x80 | ((ch >> 6) & 0x3f));
-	    buf[2] = (char)(0x80 | (ch & 0x3f));
-	    n = 3;
+	    buf[0] = (char)(0xf0 | (cp >> 18));
+	    buf[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+	    buf[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+	    buf[3] = (char)(0x80 | (cp & 0x3f));
+	    n = 4;
 	}
     }
     if (n > 0 && in_len + (size_t)n < sizeof inbuf)
@@ -3926,7 +4351,17 @@ win_read_console(void)
 	    }
 	}
 	else if (rec[i].EventType == KEY_EVENT)
-	    win_encode_key(&rec[i].Event.KeyEvent);
+	{
+	    WORD	r, rep = rec[i].Event.KeyEvent.wRepeatCount;
+
+	    /* A held key is one record with a count. */
+	    if (rep == 0)
+		rep = 1;
+	    if (rep > 64)
+		rep = 64;
+	    for (r = 0; r < rep; ++r)
+		win_encode_key(&rec[i].Event.KeyEvent);
+	}
     }
 }
 
@@ -3934,20 +4369,88 @@ win_read_console(void)
 win_ctrl(DWORD type)
 {
     if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT
-	    || type == CTRL_CLOSE_EVENT || type == CTRL_SHUTDOWN_EVENT)
+	    || type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT
+	    || type == CTRL_SHUTDOWN_EVENT)
     {
 	stop_loop = 1;
 	if (wake_event != NULL)
 	    SetEvent(wake_event);
+	/* The system ends the process when this returns for these three.
+	 * Give the main thread the time it has to stop the editors and
+	 * restore the console. */
+	if ((type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT
+			|| type == CTRL_SHUTDOWN_EVENT) && exit_event != NULL)
+	    WaitForSingleObject(exit_event, 4000);
 	return TRUE;
     }
     return FALSE;
+}
+
+/* Accept, read and send on the sockets that are ready.  A zero timeout, so
+ * it never sleeps: sock_event wakes the wait when one needs this. */
+    static void
+win_service_sockets(void)
+{
+    WSAPOLLFD	pf[SUP_LINK + 1];
+    int		pi[SUP_LINK + 1];
+    int		np = 0;
+    int		i;
+
+    if (win_listen != INVALID_SOCKET)
+    {
+	pf[np].fd = win_listen;
+	pf[np].events = POLLIN;
+	pf[np].revents = 0;
+	pi[np] = -1;
+	++np;
+    }
+    for (i = 0; i < SUP_LINK; ++i)
+    {
+	if (!links[i].used)
+	    continue;
+	pf[np].fd = links[i].fd;
+	pf[np].events = POLLIN;
+	if (links[i].out_off < links[i].out_len)
+	    pf[np].events |= POLLOUT;
+	pf[np].revents = 0;
+	pi[np] = i;
+	++np;
+    }
+    if (np == 0 || WSAPoll(pf, np, 0) <= 0)
+	return;
+    for (i = 0; i < np; ++i)
+    {
+	if (pi[i] < 0)
+	{
+	    if (pf[i].revents & POLLIN)
+	    {
+		for (;;)
+		{
+		    SOCKET	fd = accept(win_listen, NULL, NULL);
+
+		    if (fd == INVALID_SOCKET)
+			break;
+		    (void)link_new(fd);
+		}
+	    }
+	    continue;
+	}
+	/* A link closed above may have been given to a new socket. */
+	if (!links[pi[i]].used || links[pi[i]].fd != pf[i].fd)
+	    continue;
+	if (pf[i].revents & (POLLIN | POLLHUP | POLLERR))
+	    link_read(&links[pi[i]]);
+	if (links[pi[i]].used && links[pi[i]].fd == pf[i].fd
+						&& (pf[i].revents & POLLOUT))
+	    link_try_send(&links[pi[i]]);
+    }
 }
 
     static void
 parent_win(int argc, char **argv)
 {
     sup_sess_T	*s;
+    HANDLE	out_h;
     int		i;
 
     g_argc = argc;
@@ -3959,11 +4462,13 @@ parent_win(int argc, char **argv)
     scan_stale();
     win_size();
     make_token();
-    table_buf = malloc(SUP_TABLE);
+    table_buf = calloc(1, SUP_TABLE);
     if (table_buf == NULL)
 	return;
     wake_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (wake_event == NULL)
+    sock_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    exit_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (wake_event == NULL || sock_event == NULL || exit_event == NULL)
 	return;
     if (open_listen_win2() != 0)
 	return;
@@ -3983,34 +4488,50 @@ parent_win(int argc, char **argv)
 	return;
     }
     con_in = GetStdHandle(STD_INPUT_HANDLE);
+    out_h = GetStdHandle(STD_OUTPUT_HANDLE);
     GetConsoleMode(con_in, &con_in_mode);
-    GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &con_out_mode);
-    SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE),
-	    con_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    GetConsoleMode(out_h, &con_out_mode);
+    /* The editors write UTF-8.  The console reads it with its code page. */
+    con_in_cp = GetConsoleCP();
+    con_out_cp = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    SetConsoleMode(out_h, con_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     host_write_all("\033[?1049h", 8);
-    SetConsoleMode(con_in, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS);
+    /* With VT input the console hands over the bytes a terminal sends: keys,
+     * the mouse and a paste reach the editor the way they do on Unix. */
+    if (!SetConsoleMode(con_in, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS
+					| ENABLE_VIRTUAL_TERMINAL_INPUT))
+	SetConsoleMode(con_in, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS);
     SetConsoleCtrlHandler(win_ctrl, TRUE);
     con_raw = 1;
     while (!stop_loop)
     {
-	HANDLE	wait[SUP_MAX + 2];
+	HANDLE	wait[SUP_MAX + 3];
+	int	map[SUP_MAX + 3];
 	int	nw = 0;
-	int	map[SUP_MAX + 2];
 	DWORD	wr;
-	WSAPOLLFD	pf[SUP_LINK + 1];
-	int	np = 0;
-	int	pi[SUP_LINK + 1];
 
 	pull_attached();
 	flush_output();
 	flush_input();
+	win_service_sockets();
+	if (job_live)
+	{
+	    if (!job_threaded
+		    || WaitForSingleObject(job_thread, 0) == WAIT_OBJECT_0)
+		finish_job();
+	}
 	wait[nw] = wake_event;
 	map[nw] = -1;
 	++nw;
 	wait[nw] = con_in;
 	map[nw] = -2;
 	++nw;
-	for (i = 0; i < SUP_MAX && nw < SUP_MAX + 2; ++i)
+	wait[nw] = sock_event;
+	map[nw] = -3;
+	++nw;
+	for (i = 0; i < SUP_MAX && nw < SUP_MAX + 3; ++i)
 	{
 	    if (!sess[i].alive || sess[i].p.proc == NULL)
 		continue;
@@ -4018,62 +4539,11 @@ parent_win(int argc, char **argv)
 	    map[nw] = i;
 	    ++nw;
 	}
-	/* Sockets are serviced with a zero timeout poll so a blocked console
-	 * wait is not the only way a CREATE arrives.  The wait below wakes
-	 * on output, keys, or a child exit.  A socket is also checked every
-	 * wake, and WSAPoll with 0 ms never sleeps. */
-	np = 0;
-	if (win_listen != INVALID_SOCKET)
-	{
-	    pf[np].fd = win_listen;
-	    pf[np].events = POLLIN;
-	    pf[np].revents = 0;
-	    pi[np] = -1;
-	    ++np;
-	}
-	for (i = 0; i < SUP_LINK; ++i)
-	{
-	    if (!links[i].used)
-		continue;
-	    pf[np].fd = links[i].fd;
-	    pf[np].events = POLLIN;
-	    if (links[i].out_off < links[i].out_len)
-		pf[np].events |= POLLOUT;
-	    pf[np].revents = 0;
-	    pi[np] = i;
-	    ++np;
-	}
-	if (np > 0)
-	    WSAPoll(pf, np, 0);
-	for (i = 0; i < np; ++i)
-	{
-	    if (pi[i] < 0 && (pf[i].revents & POLLIN))
-	    {
-		for (;;)
-		{
-		    SOCKET	fd = accept(win_listen, NULL, NULL);
-
-		    if (fd == INVALID_SOCKET)
-			break;
-		    (void)link_new(fd);
-		}
-	    }
-	    else if (pi[i] >= 0)
-	    {
-		if (pf[i].revents & POLLIN)
-		    link_read(&links[pi[i]]);
-		if (links[pi[i]].used && (pf[i].revents & POLLOUT))
-		    link_try_send(&links[pi[i]]);
-	    }
-	}
-	if (job_live)
-	{
-	    if (!job_threaded
-		    || WaitForSingleObject(job_thread, 0) == WAIT_OBJECT_0)
-		finish_job();
-	}
-	wr = WaitForMultipleObjects(nw, wait, FALSE, np > 0 ? 10 : INFINITE);
-	if (wr == WAIT_TIMEOUT)
+	/* Output, keys, a socket and an exit each have a handle, so the wait
+	 * does not run on a timer.  The timeout only covers a socket event
+	 * that was consumed with no data left to take. */
+	wr = WaitForMultipleObjects(nw, wait, FALSE, 500);
+	if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED)
 	    continue;
 	if (wr >= WAIT_OBJECT_0 && wr < WAIT_OBJECT_0 + (DWORD)nw)
 	{
@@ -4083,14 +4553,16 @@ parent_win(int argc, char **argv)
 		win_read_console();
 	    else if (which >= 0)
 	    {
-		int	st = 0;
+		DWORD	code = 0;
 
-		GetExitCodeProcess(sess[which].p.proc, (DWORD *)&st);
+		if (GetExitCodeProcess(sess[which].p.proc, &code)
+			&& code != STILL_ACTIVE && sess[which].id == 1)
+		    exit_status = (int)code;
 		if (sess[which].link >= 0)
 		    link_read(&links[sess[which].link]);
 		sup_note_death(&sess[which]);
 	    }
-	    else
+	    else if (which == -1)
 	    {
 		for (i = 0; i < SUP_MAX; ++i)
 		    if (sess[i].alive && flag_get(&sess[i].p.eof_flag))
@@ -4118,11 +4590,16 @@ parent_win(int argc, char **argv)
     if (con_raw)
     {
 	SetConsoleMode(con_in, con_in_mode);
-	SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), con_out_mode);
+	SetConsoleMode(out_h, con_out_mode);
+	if (con_in_cp != 0)
+	    SetConsoleCP(con_in_cp);
+	if (con_out_cp != 0)
+	    SetConsoleOutputCP(con_out_cp);
     }
     if (win_listen != INVALID_SOCKET)
 	closesocket(win_listen);
-    exit(0);
+    SetEvent(exit_event);
+    exit(exit_status);
 }
 #endif
 
@@ -4215,15 +4692,35 @@ avimsup_strip(int *argc, char ***argvp)
 {
     int		i, j;
     char	**argv = *argvp;
+    int		mine = 0;
 
     for (i = 1, j = 1; i < *argc; ++i)
     {
 	if (strcmp(argv[i], "--avim-session") == 0)
+	{
+	    mine = 1;
 	    continue;
+	}
 	argv[j++] = argv[i];
     }
     argv[j] = NULL;
     *argc = j;
+    if (mine)
+    {
+	/* Mark this process as the editor the parent started.  The session
+	 * variables are inherited by everything that runs inside it, such as
+	 * an editor started from the shell in the Main Panel for a commit
+	 * message.  That one has the variables but another pid. */
+	char	pidbuf[32];
+
+#ifdef _WIN32
+	snprintf(pidbuf, sizeof pidbuf, "%lu", (unsigned long)GetCurrentProcessId());
+	_putenv_s("AVIM_SESSION_PID", pidbuf);
+#else
+	snprintf(pidbuf, sizeof pidbuf, "%ld", (long)getpid());
+	setenv("AVIM_SESSION_PID", pidbuf, 1);
+#endif
+    }
 }
 
     void

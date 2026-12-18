@@ -183,11 +183,6 @@ export def Release()
   for info in getbufinfo()
     silent! remove(getbufvar(info.bufnr, ''), 'avim_panel')
   endfor
-  silent! delcommand HideTerminal
-  silent! delcommand ShowTerminal
-  silent! delcommand ToggleTerminal
-  # <CR> is the key, not the end of this command.
-  execute 'silent! cunmap <CR>'
 enddef
 
 # Layout {{{1
@@ -1152,6 +1147,13 @@ enddef
 # Hide the Built-In Terminal when it is on the screen, and show it when it
 # is hidden.
 export def ToggleTerminal()
+  # ":toggleterminal" is a command of Vim, also without the panels.
+  if !has_key(win_ids, 'term') || !has_key(win_ids, 'main')
+    echohl ErrorMsg
+    echomsg 'aVim: there are no panels'
+    echohl None
+    return
+  endif
   if TermIsOpen()
     HideTerminal()
   else
@@ -1284,50 +1286,6 @@ def UserKeys(name: string): list<string>
   return filter(copy(value), (_, k) => type(k) == v:t_string && k != '')
 enddef
 
-# Whole-command shortcuts.  Checked longest-first.  "|" in here is a literal
-# bar (Vim magic), so :tt|cmd is included and :tab is not.
-const TERM_LINE = [
-  ['toggleterminal', 'ToggleTerminal'],
-  ['tt', 'ToggleTerminal'],
-]
-
-# The command line to run for a typed Ex line.  The short names are only
-# rewritten when they are the whole command.  The text after a bar is kept.
-def TermRewrite(line: string): string
-  var trimmed = trim(line)
-  for spec in TERM_LINE
-    var name: string = spec[0]
-    if trimmed =~? '^' .. name .. '\%(\s*|.*\)\=\s*$'
-      # Same length in either case.  substitute()'s "i" flag does not ignore
-      # case, so the tail is kept by length instead.
-      return spec[1] .. trimmed[strlen(name) :]
-    endif
-  endfor
-  return trimmed
-enddef
-
-# Enter on the command line.  :tt and :toggleTerminal cannot be user commands:
-# a user command has to start with a capital.  This is not an abbreviation.
-# Expanding one leaves the typeahead marked, and a later command is then
-# skipped.
-export def ExpandTermCR(): string
-  if getcmdtype() != ':' || getcmdpos() != strlen(getcmdline()) + 1
-    return "\<CR>"
-  endif
-  var line = getcmdline()
-  var rewritten = TermRewrite(line)
-  if rewritten ==# trim(line)
-    return "\<CR>"
-  endif
-  return "\<C-U>" .. rewritten .. "\<CR>"
-enddef
-
-def SetupTermCommands()
-  command! -bar ToggleTerminal avim#ToggleTerminal()
-  # <CR> is the key, not the end of this command.
-  execute 'cnoremap <expr> <CR> avim#ExpandTermCR()'
-enddef
-
 def SetupMappings()
   # The Commit Dialog.  Most terminals send Ctrl+Shift+C as a plain Ctrl+C,
   # the ones that tell the difference send one of these sequences, they are
@@ -1358,7 +1316,6 @@ def SetupMappings()
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
-  SetupTermCommands()
 enddef
 
 def SetupAutocmds()

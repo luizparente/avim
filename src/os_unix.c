@@ -3731,7 +3731,7 @@ mch_exit(int r)
     free_all_mem();
 #endif
 
-    // ":updateFromSource" wants a command to run in this terminal.
+    // ":updatefromsource" wants a command to run in this terminal.
     if (exit_exec_cmd != NULL && deadly_signal == 0)
 	exec_shell_cmd(exit_exec_cmd);
 
@@ -3740,7 +3740,7 @@ mch_exit(int r)
 
 /*
  * Run "cmd" with the shell in place of this process, the terminal is ours
- * again.  Used by ":updateFromSource".  When this fails the caller exits.
+ * again.  Used by ":updatefromsource".  When this fails the caller exits.
  */
     static void
 exec_shell_cmd(char_u *cmd)

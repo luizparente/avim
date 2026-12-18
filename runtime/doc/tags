@@ -2284,7 +2284,6 @@ $quote	eval.txt	/*$quote*
 :TermdebugCommand	terminal.txt	/*:TermdebugCommand*
 :Texplore	pi_netrw.txt	/*:Texplore*
 :ToggleBreak	terminal.txt	/*:ToggleBreak*
-:ToggleTerminal	avim.txt	/*:ToggleTerminal*
 :Tutor	pi_tutor.txt	/*:Tutor*
 :URLOpen	eval.txt	/*:URLOpen*
 :Until	terminal.txt	/*:Until*
@@ -3644,6 +3643,7 @@ $quote	eval.txt	/*$quote*
 :tnext	tagsrch.txt	/*:tnext*
 :tno	map.txt	/*:tno*
 :tnoremap	map.txt	/*:tnoremap*
+:toggleterminal	avim.txt	/*:toggleterminal*
 :topleft	windows.txt	/*:topleft*
 :tp	tagsrch.txt	/*:tp*
 :tprevious	tagsrch.txt	/*:tprevious*
@@ -3689,7 +3689,7 @@ $quote	eval.txt	/*$quote*
 :unsilent	various.txt	/*:unsilent*
 :up	editing.txt	/*:up*
 :update	editing.txt	/*:update*
-:updateFromSource	avim.txt	/*:updateFromSource*
+:updatefromsource	avim.txt	/*:updatefromsource*
 :v	repeat.txt	/*:v*
 :var	vim9.txt	/*:var*
 :ve	various.txt	/*:ve*

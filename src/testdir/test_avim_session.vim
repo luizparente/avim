@@ -113,14 +113,15 @@ func s:Worktree(repo)
         \ .. '.sessions/session-2'
 endfunc
 
-func s:Start(repo)
+" An optional second argument is the directory to start in.
+func s:Start(repo, ...)
   " The test runner's $VIMRUNTIME is relative.  The session starts in the
   " repository, so the child needs an absolute path to the runtime.
   let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
   return term_start([fnamemodify(GetVimProg(), ':p'), '-u', 'NORC', '-N', '-U', 'NONE', '-i', 'NONE',
         \ '--cmd', 'set t_u7=',
         \ '--cmd', 'let g:avim_harness = "exec sleep 9999"'], #{
-        \ cwd: a:repo,
+        \ cwd: a:0 > 0 ? a:1 : a:repo,
         \ term_rows: 24,
         \ term_cols: 100,
         \ })
@@ -344,14 +345,25 @@ func Test_avim_session_discard_dialog()
     throw 'Skipped: screen too small'
   endif
   let save_id = getenv('AVIM_SESSION_ID')
+  let save_pid = getenv('AVIM_SESSION_PID')
   call avim#session#Reset()
   try
+    " The parent marks the editor it started with that editor's pid.
+    call setenv('AVIM_SESSION_PID', string(getpid()))
     call setenv('AVIM_SESSION_ID', '1')
     call assert_true(avim#session#ConfirmQuit('qa!'))
     call assert_false(avim#session#DiscardOpen())
     call setenv('AVIM_SESSION_ID', v:null)
     call assert_true(avim#session#ConfirmQuit('qa'))
+    " An editor started from the shell inside session 2 inherits the
+    " variables but not the pid.  It is not a session and is never asked.
     call setenv('AVIM_SESSION_ID', '2')
+    call setenv('AVIM_SESSION_PID', string(getpid() + 1))
+    call assert_equal('aVim', avim#session#Ribbon())
+    call assert_true(avim#session#ConfirmQuit('qa!'))
+    call assert_true(avim#session#ConfirmQuit('wqa'))
+    call assert_false(avim#session#DiscardOpen())
+    call setenv('AVIM_SESSION_PID', string(getpid()))
     call assert_false(avim#session#ConfirmQuit('qa!'))
     call assert_true(avim#session#DiscardOpen())
     let text = join(getbufline(winbufnr(avim#session#DiscardPopup()), 1, '$'), "\n")
@@ -370,6 +382,7 @@ func Test_avim_session_discard_dialog()
     call assert_false(avim#session#DiscardOpen())
   finally
     call setenv('AVIM_SESSION_ID', save_id)
+    call setenv('AVIM_SESSION_PID', save_pid)
     call avim#session#Reset()
   endtry
 endfunc
@@ -492,6 +505,117 @@ func Test_avim_session_stale_yes()
     call WaitForAssert({-> assert_match('Session 2', s:Screen(buf))}, 10000)
   finally
     call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The parent answers the first HELLO with the table.  Its memory was not
+" cleared, so the first table was empty (an uninitialized read, seen with
+" ASan) and the dialog said "No sessions" until another session changed.
+func Test_avim_session_first_table()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+    call WaitForAssert({-> assert_match('Sessions', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('\* Session 1', s:Screen(buf))}, 10000)
+    call assert_notmatch('No sessions', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Started in a subdirectory, the new worktree is still beside the repository,
+" never inside it.  git prints its directory relative to the subdirectory.
+func Test_avim_session_subdir()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call mkdir(repo .. '/sub/deep', 'p')
+    let buf = s:Start(repo, repo .. '/sub/deep')
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call assert_true(isdirectory(wt), 'missing ' .. wt)
+    call assert_equal([], glob(repo .. '/**/*.sessions', 0, 1))
+    call assert_notmatch('sessions', system('git -C ' .. shellescape(repo)
+          \ .. ' status --porcelain'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Another aVim in the same repository may hold the next number.  The new
+" session takes a free one.
+func Test_avim_session_number_taken()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wt = s:Worktree(repo)
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    " After the start, which would offer a leftover directory as stale.
+    call mkdir(wt, 'p')
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('Session 3', term_getline(buf, 1))}, 20000)
+    call assert_true(isdirectory(fnamemodify(wt, ':h') .. '/session-3'))
+    call assert_equal([], readdir(wt))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The parent exits with what Session 1 exited with.  A program that starts
+" aVim as its editor, "git commit" for one, gives up on ":cq".
+func Test_avim_session_exit_status()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:3cquit\<CR>")
+    call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+    call assert_equal(3, job_info(term_getjob(buf)).exitval)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" ":updatefromsource" in a session: the parent runs the command in the terminal
+" once the editor is gone.  The command is several lines, with a backslash.
+func Test_avim_session_exec()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let out = repo .. '.exec-out'
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    " What is typed is a double-quoted string: four backslashes make two, and the
+    " shell prints one.  \n is a newline.
+    let typed = 'echo one\\\\two > ' .. out .. '\n' .. 'echo two >> ' .. out .. '; exit 5'
+    call term_sendkeys(buf, "\<C-\>\<C-N>:call avim#session#Exec(\"" .. typed .. "\")\<CR>")
+    " Nothing runs while the editor is there.
+    sleep 300m
+    call assert_false(filereadable(out))
+    call term_sendkeys(buf, ":qall!\<CR>")
+    call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+    call assert_equal(['one\two', 'two'], readfile(out))
+    call assert_equal(5, job_info(term_getjob(buf)).exitval)
+  finally
+    call s:Stop(buf, repo)
+    call delete(out)
   endtry
 endfunc
 

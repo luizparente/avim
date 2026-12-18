@@ -114,6 +114,7 @@ static void	ex_hide(exarg_T *eap);
 static void	ex_exit(exarg_T *eap);
 #ifdef FEAT_EVAL
 static void	ex_updatefromsource(exarg_T *eap);
+static void	ex_toggleterminal(exarg_T *eap);
 static void	ex_search(exarg_T *eap);
 static void	ex_fsearch(exarg_T *eap);
 static void	ex_newsession(exarg_T *eap);
@@ -121,6 +122,7 @@ static void	ex_session(exarg_T *eap);
 static void	ex_closesession(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
+# define ex_toggleterminal	ex_ni
 # define ex_search		ex_ni
 # define ex_fsearch		ex_ni
 # define ex_newsession		ex_ni
@@ -6494,6 +6496,28 @@ before_quit_all(exarg_T *eap)
     return OK;
 }
 
+#ifdef FEAT_EVAL
+/*
+ * TRUE when this process is an aVim session the parent started.  The session
+ * variables are inherited by every program run from inside it, so a second
+ * editor started from the shell in a session has them too.  The parent's
+ * "--avim-session" argument is what marks the real one: avimsup_strip()
+ * stores that process's pid in $AVIM_SESSION_PID.  Anything else is a plain
+ * editor.  This also keeps the quit commands from running Vim script when
+ * there is no session.
+ */
+    static int
+avim_session_active(void)
+{
+    char_u	*id = mch_getenv((char_u *)"AVIM_SESSION_ID");
+    char_u	*pid = mch_getenv((char_u *)"AVIM_SESSION_PID");
+
+    if (id == NULL || *id == NUL || pid == NULL || *pid == NUL)
+	return FALSE;
+    return atol((char *)pid) == mch_get_pid();
+}
+#endif
+
 /*
  * A session after Session 1 discards its worktree on quit.  Ask first.
  * "cmd" is run again when the user confirms.  FAIL means the quit waits.
@@ -6504,6 +6528,10 @@ avim_confirm_session_quit(char_u *cmd)
 {
     if (cmd == NULL || *cmd == NUL)
 	return OK;
+#ifdef FEAT_EVAL
+    if (!avim_session_active())
+	return OK;
+#endif
     /* The command-line window and a locked buffer already refuse the quit. */
     if (cmdwin_type != 0 || text_locked())
 	return OK;
@@ -6540,10 +6568,41 @@ avim_session_mark_closing(void)
     typval_T	rettv;
     char	func[] = "avim#session#MarkClosing";
 
+    if (!avim_session_active())
+	return;
     argv[0].v_type = VAR_UNKNOWN;
     if (call_vim_function(func, 0, argv, &rettv) == OK)
 	clear_tv(&rettv);
 #endif
+}
+
+/*
+ * ":updatefromsource" in a session: give the parent the shell command to run
+ * in the terminal once this editor is gone.  Returns TRUE when it has it.
+ * FALSE means this is not a session, or it lost its parent: run it here.
+ */
+    static int
+avim_session_exec(char_u *cmd)
+{
+# ifdef FEAT_EVAL
+    typval_T	argv[2];
+    typval_T	rettv;
+    char	func[] = "avim#session#Exec";
+    int		ok;
+
+    if (!avim_session_active())
+	return FALSE;
+    argv[0].v_type = VAR_STRING;
+    argv[0].vval.v_string = cmd;
+    argv[1].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 1, argv, &rettv) == FAIL)
+	return FALSE;
+    ok = tv_get_number(&rettv) != 0;
+    clear_tv(&rettv);
+    return ok;
+# else
+    return FALSE;
+# endif
 }
 
 /*
@@ -6568,7 +6627,7 @@ ex_quit_all(exarg_T *eap)
 }
 
 /*
- * ":updateFromSource" and ":ufs": let avim#update#Command() check, ask and
+ * ":updatefromsource" and ":ufs": let avim#update#Command() check, ask and
  * prepare the update.  It returns a shell command, or an empty string when
  * there is nothing to do.  Then exit like ":qall!" does, and run that
  * command in this terminal in place of Vim, see mch_exit().
@@ -6600,9 +6659,19 @@ ex_updatefromsource(exarg_T *eap UNUSED)
 	vim_free(cmd);
 	return;
     }
+    exiting = TRUE;
+#  ifdef FEAT_EVAL
+    // In a session the parent runs the command, in the terminal, once this
+    // editor is gone.  Run here, the program it replaces would still be in
+    // use by the parent.
+    if (avim_session_exec(cmd))
+    {
+	vim_free(cmd);
+	getout(0);
+    }
+#  endif
     vim_free(exit_exec_cmd);
     exit_exec_cmd = cmd;
-    exiting = TRUE;
     getout(0);
 # else
     emsg(_(e_updatefromsource_is_only_available_on_unix));
@@ -6652,6 +6721,26 @@ ex_fsearch(exarg_T *eap)
     argv[0].vval.v_string = eap->arg != NULL ? eap->arg : empty;
     argv[1].v_type = VAR_UNKNOWN;
     if (call_vim_function(func, 1, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":toggleterminal" and ":tt": hide the Built-In Terminal of aVim when it is
+ * shown, show it when it is hidden.
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_toggleterminal(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#ToggleTerminal";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
 	clear_tv(&rettv);
 }
 #endif

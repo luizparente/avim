@@ -3862,5 +3862,5 @@ EXTERN char e_cannot_close_an_avim_panel[]
 	INIT(= N_("EA1: Cannot close an aVim panel"));
 #ifndef UNIX
 EXTERN char e_updatefromsource_is_only_available_on_unix[]
-	INIT(= N_("EA2: :updateFromSource is only available on Unix"));
+	INIT(= N_("EA2: :updatefromsource is only available on Unix"));
 #endif

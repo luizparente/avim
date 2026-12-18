@@ -94,7 +94,7 @@ the full Xcode), builds aVim from source and installs it in `~/.avim`
 is. The scripts detect your system (the Linux package manager, macOS, or a
 Windows shell such as Git Bash) and adapt.
 
-To update later, type `:updateFromSource` (`:ufs`) in aVim and press `Y`.
+To update later, type `:updatefromsource` (`:ufs`) in aVim and press `Y`.
 It builds the newest source of the master branch, installs it over the old one
 (the old one is kept when that fails) and starts aVim again with your files.
 Linux and macOS only.

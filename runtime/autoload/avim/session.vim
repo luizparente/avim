@@ -28,6 +28,7 @@ var discard_yes = false
 var discard_cw = 36
 var discard_cmd = ''
 var discard_go = false
+var discard_go_at: list<number> = []
 var cw = 36
 var last_cmd = ''
 var chan: any = 0
@@ -36,9 +37,17 @@ var connect_timer = 0
 var saved_t_ve = ''
 var cursor_hidden = false
 
+# The number of this session, 0 when this editor is not a session.  Every
+# program run inside a session inherits the session variables, such as an
+# editor started from the shell for a commit message.  The parent marks the
+# editor it started with its own pid, and no other process matches that.
 def MyId(): number
   var v = getenv('AVIM_SESSION_ID')
   if type(v) != v:t_string || v == ''
+    return 0
+  endif
+  var owner = getenv('AVIM_SESSION_PID')
+  if type(owner) != v:t_string || str2nr(owner) != getpid()
     return 0
   endif
   return str2nr(v)
@@ -78,8 +87,19 @@ def ChannelOpen(): bool
   return type(chan) == v:t_channel && ch_status(chan) ==# 'open'
 enddef
 
+# The link to the parent, opened again when it was lost.
+def EnsureChannel(): bool
+  if ChannelOpen()
+    return true
+  endif
+  if MyId() > 0 && connect_timer == 0
+    Connect()
+  endif
+  return ChannelOpen()
+enddef
+
 def Send(line: string): bool
-  if !ChannelOpen()
+  if !EnsureChannel()
     return false
   endif
   ch_sendraw(chan, line .. "\n")
@@ -93,7 +113,7 @@ enddef
 
 export def New()
   last_cmd = 'CREATE'
-  if ChannelOpen()
+  if EnsureChannel()
     Send('CREATE')
     return
   endif
@@ -105,12 +125,17 @@ export def New()
 enddef
 
 export def Close()
-  if MyId() <= 1
+  var id = MyId()
+  if id == 0
+    echomsg 'aVim: sessions start from a terminal'
+    return
+  endif
+  if id <= 1
     echomsg 'aVim: Session 1 stays open'
     return
   endif
-  if !ChannelOpen()
-    echomsg 'aVim: Session 1 stays open'
+  if !EnsureChannel()
+    echomsg 'aVim: this session lost its parent'
     return
   endif
   AskDiscard('close')
@@ -233,7 +258,8 @@ enddef
 
 def Swatch(r: dict<any>): list<any>
   var type = 'AvimSwatch' .. r.id
-  var hex = r.accent == '' ? '#b7c83d' : r.accent
+  # The color goes into a command.  Only a plain #rrggbb is used.
+  var hex = r.accent =~# '^#\x\{6\}$' ? r.accent : '#b7c83d'
   execute 'highlight ' .. type .. ' guifg=' .. hex
         .. ' ctermfg=' .. avim#colors#AccentCterm(r.accent)
   EnsureType(type, 0)
@@ -590,10 +616,11 @@ def FinishDiscard(cmd: string)
   if cmd == 'close'
     last_cmd = 'CLOSE'
     if !Send('CLOSE')
-      echomsg 'aVim: Session 1 stays open'
+      echomsg 'aVim: this session lost its parent'
       return
     endif
     discard_go = true
+    discard_go_at = reltime()
     feedkeys(":qa!\<CR>", 'n')
     return
   endif
@@ -602,6 +629,7 @@ def FinishDiscard(cmd: string)
   endif
   last_cmd = cmd
   discard_go = true
+  discard_go_at = reltime()
   feedkeys(':' .. cmd .. "\<CR>", 'n')
 enddef
 
@@ -737,8 +765,25 @@ def AskDiscard(cmd: string)
   OpenDiscard()
 enddef
 
-# 1 when this quit may proceed.  0 when the dialog is asking.
-# Session 1 keeps its directory, so it is never asked.
+# ":updatefromsource": hand a shell command to the parent.  It runs the command
+# in the terminal in place of itself, once this editor has exited, so that
+# the program the command replaces is not in use.  False when there is no
+# parent, then the command has to run from here.
+export def Exec(cmd: string): bool
+  if MyId() == 0 || !EnsureChannel()
+    return false
+  endif
+  # The command is one line for the parent.
+  var line = substitute(cmd, '\\', '\\\\', 'g')
+  line = substitute(line, "\n", '\\n', 'g')
+  line = substitute(line, "\r", '\\r', 'g')
+  if strlen(line) > 60000
+    return false
+  endif
+  return Send('EXEC ' .. line)
+enddef
+
+# The popup id of the dialog that asks before a session is closed.
 export def DiscardPopup(): number
   return discard_dialog
 enddef
@@ -759,7 +804,11 @@ export def ConfirmQuit(cmd: string): bool
   endif
   if discard_go
     discard_go = false
-    return true
+    # The quit that was typed for the answer runs at once.  When it never got
+    # here, a later quit must ask again and not be taken as that answer.
+    if reltimefloat(reltime(discard_go_at)) < 5.0
+      return true
+    endif
   endif
   AskDiscard(cmd)
   return false
@@ -848,7 +897,7 @@ enddef
 
 export def Connect()
   var port = getenv('AVIM_SESSION_PORT')
-  if port == null || port == ''
+  if port == null || port == '' || MyId() == 0
     return
   endif
   if ChannelOpen()

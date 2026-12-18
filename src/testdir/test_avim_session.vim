@@ -200,6 +200,86 @@ func s:Stop(buf, repo)
   call delete(a:repo, 'rf')
 endfunc
 
+" Closing the terminal leaves a later session's files for the next start.
+func Test_avim_session_hangup_keeps()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  let again = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call writefile(['still here'], wt .. '/keep.txt')
+    let parent = s:Parent(buf)
+    if parent <= 1
+      call assert_report('no parent')
+      return
+    endif
+    call system('kill -HUP ' .. parent)
+    call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+    call assert_true(filereadable(wt .. '/keep.txt'))
+    call assert_false(s:BranchGone(repo))
+    let again = s:Start(repo)
+    call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
+    call term_sendkeys(again, 'n')
+    call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
+  finally
+    if again > 0
+      call s:Stop(again, repo)
+      if buf > 0 && bufexists(buf)
+        exe buf .. 'bwipe!'
+      endif
+    else
+      call s:Stop(buf, repo)
+    endif
+  endtry
+endfunc
+
+" Killing the parent leaves a later session's files for the next start.
+func Test_avim_session_term_keeps()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  let again = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call writefile(['still here'], wt .. '/keep.txt')
+    let parent = s:Parent(buf)
+    if parent <= 1
+      call assert_report('no parent')
+      return
+    endif
+    call system('kill -TERM ' .. parent)
+    call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+    call assert_true(filereadable(wt .. '/keep.txt'))
+    call assert_true(isdirectory(repo))
+    call assert_false(s:BranchGone(repo))
+    let again = s:Start(repo)
+    call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
+    call term_sendkeys(again, 'n')
+    call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
+    call assert_true(isdirectory(repo))
+  finally
+    if again > 0
+      call s:Stop(again, repo)
+      if buf > 0 && bufexists(buf)
+        exe buf .. 'bwipe!'
+      endif
+    else
+      call s:Stop(buf, repo)
+    endif
+  endtry
+endfunc
+
 " A file created in the second worktree is absent from Session 1's status.
 " :qa! and :closesession both remove that worktree, dirty or not.
 func Test_avim_session_worktree()
@@ -218,6 +298,8 @@ func Test_avim_session_worktree()
     let st = system('git -C ' .. shellescape(repo) .. ' status --porcelain')
     call assert_notmatch('only-here', st)
     call term_sendkeys(buf, "\<C-\>\<C-N>:qa!\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, 'y')
     call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
     call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
     call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
@@ -225,8 +307,189 @@ func Test_avim_session_worktree()
     call assert_true(isdirectory(wt), 'missing ' .. wt)
     call writefile(['still here'], wt .. '/only-here.txt')
     call term_sendkeys(buf, "\<C-\>\<C-N>:closesession\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, 'y')
     call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
     call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" A leftover worktree is offered at startup.  No removes it.
+func Test_avim_session_stale_dialog()
+  if &columns < 40 || &lines < 16
+    throw 'Skipped: screen too small'
+  endif
+  call avim#session#Reset()
+  call avim#session#Feed('STALE')
+  call avim#session#Feed("2\tSession 2")
+  call avim#session#Feed("3\tSession 3")
+  call avim#session#Feed('END')
+  call assert_true(avim#session#StaleOpen())
+  let text = join(getbufline(winbufnr(avim#session#StalePopup()), 1, '$'), "\n")
+  call assert_match('Stale sessions', text)
+  call assert_match('Session 2', text)
+  call assert_match('Yes', text)
+  call assert_match('No', text)
+  call feedkeys("\<Right>\<CR>", 'xt')
+  call assert_false(avim#session#StaleOpen())
+  call assert_equal('DISCARD', avim#session#LastCmd())
+endfunc
+
+" Closing a later session asks before it discards the worktree.
+" Enter starts on No, so it cancels.  Session 1 is not asked.
+func Test_avim_session_discard_dialog()
+  if &columns < 40 || &lines < 16
+    throw 'Skipped: screen too small'
+  endif
+  let save_id = getenv('AVIM_SESSION_ID')
+  call avim#session#Reset()
+  try
+    call setenv('AVIM_SESSION_ID', '1')
+    call assert_true(avim#session#ConfirmQuit('qa!'))
+    call assert_false(avim#session#DiscardOpen())
+    call setenv('AVIM_SESSION_ID', v:null)
+    call assert_true(avim#session#ConfirmQuit('qa'))
+    call setenv('AVIM_SESSION_ID', '2')
+    call assert_false(avim#session#ConfirmQuit('qa!'))
+    call assert_true(avim#session#DiscardOpen())
+    let text = join(getbufline(winbufnr(avim#session#DiscardPopup()), 1, '$'), "\n")
+    call assert_match('Close session', text)
+    call assert_match('will be discarded', text)
+    call assert_match('Are you sure', text)
+    call assert_match('Yes', text)
+    call assert_match('No', text)
+    call feedkeys("\<CR>", 'xt')
+    call assert_false(avim#session#DiscardOpen())
+    call assert_false(avim#session#ConfirmQuit('wqa'))
+    call feedkeys("n", 'xt')
+    call assert_false(avim#session#DiscardOpen())
+    call assert_false(avim#session#ConfirmQuit('xa!'))
+    call feedkeys("\<Esc>", 'xt')
+    call assert_false(avim#session#DiscardOpen())
+  finally
+    call setenv('AVIM_SESSION_ID', save_id)
+    call avim#session#Reset()
+  endtry
+endfunc
+
+" No leaves the session and its files.  Yes then removes them.
+func Test_avim_session_quit_confirm()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call writefile(['keep me'], wt .. '/keep.txt')
+    call term_sendkeys(buf, "\<C-\>\<C-N>:qall!\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, 'n')
+    call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
+    call assert_true(filereadable(wt .. '/keep.txt'))
+    call assert_match('Session 2', term_getline(buf, 1))
+    call term_sendkeys(buf, "\<C-\>\<C-N>:wqa\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
+    call assert_true(isdirectory(wt))
+    call term_sendkeys(buf, "\<C-\>\<C-N>:closesession\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, 'y')
+    call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
+    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+func s:LeaveWorktree(repo)
+  let wt = s:Worktree(a:repo)
+  call mkdir(fnamemodify(wt, ':h'), 'p')
+  call system('git -C ' .. shellescape(a:repo) .. ' worktree add -b avim/session-2 '
+        \ .. shellescape(wt) .. ' HEAD')
+  call writefile(['dirty'], wt .. '/dirty.txt')
+  " A killed parent leaves this file behind.  Pid 1 is never a live aVim.
+  call writefile(['1'], wt .. '.owner')
+  return wt
+endfunc
+
+func s:BranchGone(repo)
+  call system('git -C ' .. shellescape(a:repo)
+        \ .. ' show-ref --verify --quiet refs/heads/avim/session-2')
+  return v:shell_error != 0
+endfunc
+
+func Test_avim_session_stale_no()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wt = s:LeaveWorktree(repo)
+    call assert_true(isdirectory(wt), 'missing ' .. wt)
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, 'n')
+    call WaitForAssert({-> assert_true(!isdirectory(wt) && s:BranchGone(repo))}, 10000)
+    call assert_match('aVim', term_getline(buf, 1))
+    call assert_notmatch('Session 2', term_getline(buf, 1))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" An owner that is still an aVim process is left alone.
+func Test_avim_session_stale_live()
+  CheckUnix
+  CheckFeature terminal
+  CheckLinux
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wt = s:LeaveWorktree(repo)
+    call writefile([string(getpid())], wt .. '.owner')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    let t = reltime()
+    while reltimefloat(reltime(t)) < 2.5
+      if s:Screen(buf) =~# 'Restore them'
+        call assert_report('live session was offered')
+        break
+      endif
+      sleep 100m
+    endwhile
+    call assert_true(isdirectory(wt))
+    call assert_true(filereadable(wt .. '.owner'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+func Test_avim_session_stale_yes()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wt = s:LeaveWorktree(repo)
+    call writefile(['only here'], wt .. '/dirty.txt')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, 'y')
+    call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
+    call assert_true(filereadable(wt .. '/dirty.txt'))
+    let st = system('git -C ' .. shellescape(wt) .. ' status --porcelain')
+    call assert_match('dirty.txt', st)
+    let home = system('git -C ' .. shellescape(repo) .. ' status --porcelain')
+    call assert_notmatch('dirty.txt', home)
+    call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+    call WaitForAssert({-> assert_match('Session 2', s:Screen(buf))}, 10000)
   finally
     call s:Stop(buf, repo)
   endtry
@@ -243,6 +506,9 @@ func Test_avim_session_crash()
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
     call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
     call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call writefile(['still here'], wt .. '/keep.txt')
+    call assert_true(filereadable(wt .. '.owner'))
     let parent = s:Parent(buf)
     if parent <= 1
       call assert_report('no parent ' .. term_getstatus(buf) .. ' ' .. term_getline(buf, 1))
@@ -275,6 +541,9 @@ func Test_avim_session_crash()
     call system(['kill', '-KILL', '-' .. victim])
     call WaitForAssert({-> assert_notmatch('Session 2', term_getline(buf, 1))}, 10000)
     call assert_match('aVim', term_getline(buf, 1))
+    call assert_true(filereadable(wt .. '/keep.txt'))
+    call assert_false(filereadable(wt .. '.owner'))
+    call assert_false(s:BranchGone(repo))
     call assert_equal(sibling, str2nr(system('ps -p ' .. sibling .. ' -o pid=')))
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
     call WaitForAssert({-> assert_match('Sessions', s:Screen(buf))}, 10000)

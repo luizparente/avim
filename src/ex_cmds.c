@@ -2522,6 +2522,12 @@ do_wqall(exarg_T *eap)
 
     if (eap->cmdidx == CMD_xall || eap->cmdidx == CMD_wqall)
     {
+	char_u	*again = eap->cmdidx == CMD_xall
+		? (eap->forceit ? (char_u *)"xa!" : (char_u *)"xa")
+		: (eap->forceit ? (char_u *)"wqa!" : (char_u *)"wqa");
+
+	if (avim_confirm_session_quit(again) == FAIL)
+	    return;
 	if (before_quit_all(eap) == FAIL)
 	    return;
 	exiting = TRUE;
@@ -2593,7 +2599,10 @@ do_wqall(exarg_T *eap)
     if (exiting)
     {
 	if (!error)
+	{
+	    avim_session_mark_closing();
 	    getout(0);		// exit Vim
+	}
 	not_exiting(save_exiting);
     }
 }

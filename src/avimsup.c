@@ -15,9 +15,13 @@
  * and leaves it once, on the way out.  Copies of a child drop the enter and
  * leave sequences, so one session quitting cannot paint the shell's screen.
  *
- * Any exit of a session after Session 1 removes that worktree: :closesession,
- * :qa, :qa! and a crash.  The remove runs on the git worker.  The parent
- * finishes queued removes before it restores the terminal and exits.
+ * A later session loses its worktree only when it is closed on purpose:
+ * :closesession, :qa, :qall, :quitall, :wqa or :xa, with or without !,
+ * after the user confirms.  Session 1 is the directory aVim was started
+ * in, and that directory stays.  A crash, a signal or a closed terminal
+ * stops the processes and leaves later worktrees on disk.  The next
+ * start asks whether to restore them.  Answering No removes those later
+ * worktrees.
  */
 
 #define _GNU_SOURCE
@@ -30,6 +34,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+# include <dirent.h>
+#endif
 
 #ifdef _WIN32
 # ifndef _WIN32_WINNT
@@ -141,14 +148,31 @@ typedef struct {
     size_t	out_off;
     size_t	out_len;
     int		need_table;
+    int		need_stale;
     char	err[512];
     size_t	err_len;
 } sup_link_T;
 
 enum {
     JOB_ADD = 1,
-    JOB_REMOVE = 2
+    JOB_REMOVE = 2,
+    JOB_ADOPT = 3
 };
+
+/* Worktrees left on disk when a previous parent was killed.  Session 1 asks
+ * once, at startup, whether to restore them.  pending keeps the id reserved
+ * until the worktree is running again or the remove has finished. */
+typedef struct {
+    int		id;
+    int		pending;
+    char	path[SUP_PATH];
+    char	branch[64];
+} stale_T;
+
+static stale_T	stale[SUP_MAX];
+static int	stale_n;
+static int	stale_answered;
+static char	stale_msg[8192];
 
 typedef struct {
     int		kind;
@@ -230,6 +254,12 @@ static void kill_pid(pid_t pid, int sig);
 #endif
 static void host_write_all(const char *s, size_t n);
 static void drain_jobs(void);
+static void scan_stale(void);
+static void write_owner(const char *path);
+static void drop_owner(const char *path);
+static void stale_drop(int id);
+static int spawn_existing(int id, const char *accent, const char *path,
+	const char *branch);
 
 /* Atomically published so a reader can drop hidden output without a lock. */
     static int
@@ -423,6 +453,9 @@ next_id(void)
     for (i = 0; i < SUP_MAX; ++i)
 	if (sess[i].alive && sess[i].id > m)
 	    m = sess[i].id;
+    for (i = 0; i < stale_n; ++i)
+	if (stale[i].pending && stale[i].id > m)
+	    m = stale[i].id;
     for (i = 0; i < q_count; ++i)
     {
 	int	k = (q_head + i) % SUP_MAX;
@@ -695,6 +728,7 @@ link_close(sup_link_T *L)
     L->out = NULL;
     L->used = 0;
     L->need_table = 0;
+    L->need_stale = 0;
     L->err_len = 0;
     L->out_off = L->out_len = 0;
     L->in_len = 0;
@@ -752,6 +786,18 @@ link_try_send(sup_link_T *L)
 	link_try_send(L);
 	return;
     }
+    if (L->need_stale && stale_msg[0] != '\0')
+    {
+	size_t	n = strlen(stale_msg);
+
+	if (n >= SUP_TABLE)
+	    n = SUP_TABLE - 1;
+	memcpy(L->out, stale_msg, n);
+	L->out_len = n;
+	L->need_stale = 0;
+	link_try_send(L);
+	return;
+    }
     if (L->need_table && table_buf != NULL)
     {
 	size_t	n = strlen(table_buf);
@@ -763,6 +809,16 @@ link_try_send(sup_link_T *L)
 	L->need_table = 0;
 	link_try_send(L);
     }
+}
+
+    static void
+link_want_stale(sup_link_T *L)
+{
+    if (L == NULL || !L->used || L->out == NULL || stale_msg[0] == '\0')
+	return;
+    L->need_stale = 1;
+    if (L->out_len == 0 && L->err_len == 0)
+	link_try_send(L);
 }
 
     static void
@@ -1308,6 +1364,9 @@ job_remove(sup_job_T *j)
     char	dir[SUP_PATH];
     const char	*cwd;
 
+    int		exists;
+    char	owner[SUP_PATH];
+
     j->ok = 0;
     cwd = main_root[0] != '\0' ? main_root : j->cwd;
     if (!find_git())
@@ -1315,6 +1374,11 @@ job_remove(sup_job_T *j)
 	snprintf(j->err, sizeof j->err, "aVim: git was not found");
 	return;
     }
+#ifdef _WIN32
+    exists = GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES;
+#else
+    exists = access(j->path, F_OK) == 0;
+#endif
     argv[0] = git_exe;
     argv[1] = "-C";
     argv[2] = (char *)cwd;
@@ -1324,7 +1388,7 @@ job_remove(sup_job_T *j)
     argv[6] = j->path;
     argv[7] = NULL;
     err[0] = '\0';
-    if (run_capture(argv, cwd, err, sizeof err) != 0)
+    if (exists && run_capture(argv, cwd, err, sizeof err) != 0)
     {
 	one_line(err);
 	snprintf(j->err, sizeof j->err, "aVim: could not remove %s%s%s",
@@ -1336,6 +1400,8 @@ job_remove(sup_job_T *j)
     argv[5] = j->branch;
     argv[6] = NULL;
     (void)run_capture(argv, cwd, err, sizeof err);
+    snprintf(owner, sizeof owner, "%s.owner", j->path);
+    remove(owner);
     dirname_of(j->path, dir, sizeof dir);
 #ifdef _WIN32
     RemoveDirectoryA(dir);
@@ -1344,6 +1410,61 @@ job_remove(sup_job_T *j)
 #endif
     j->ok = 1;
     j->err[0] = '\0';
+}
+
+/* Attach a worktree that already has a branch.  The files in that directory
+ * are the session's diffs; this does not create a new branch. */
+    static void
+job_adopt(sup_job_T *j)
+{
+    char	*argv[10];
+    char	err[512];
+    char	dir[SUP_PATH];
+    const char	*cwd;
+    int		exists;
+
+    j->ok = 0;
+    cwd = main_root[0] != '\0' ? main_root : j->cwd;
+    if (!find_git())
+    {
+	snprintf(j->err, sizeof j->err, "aVim: git was not found");
+	return;
+    }
+#ifdef _WIN32
+    exists = GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES;
+#else
+    exists = access(j->path, F_OK) == 0;
+#endif
+    if (exists)
+    {
+	j->ok = 1;
+	return;
+    }
+    dirname_of(j->path, dir, sizeof dir);
+#ifdef _WIN32
+    CreateDirectoryA(dir, NULL);
+#else
+    mkdir(dir, 0755);
+#endif
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)cwd;
+    argv[3] = "worktree";
+    argv[4] = "add";
+    argv[5] = j->path;
+    argv[6] = j->branch;
+    argv[7] = NULL;
+    err[0] = '\0';
+    if (run_capture(argv, cwd, err, sizeof err) != 0)
+    {
+	one_line(err);
+	if (err[0] == '\0')
+	    snprintf(j->err, sizeof j->err, "aVim: could not restore %s", j->path);
+	else
+	    snprintf(j->err, sizeof j->err, "aVim: %s", err);
+	return;
+    }
+    j->ok = 1;
 }
 
 #ifdef _WIN32
@@ -1357,6 +1478,8 @@ job_thread_fn(void *unused)
     (void)unused;
     if (job.kind == JOB_ADD)
 	job_add(&job);
+    else if (job.kind == JOB_ADOPT)
+	job_adopt(&job);
     else if (job.kind == JOB_REMOVE)
 	job_remove(&job);
 #ifdef _WIN32
@@ -1389,6 +1512,8 @@ sup_pump_job(void)
     {
 	if (job.kind == JOB_ADD)
 	    job_add(&job);
+	else if (job.kind == JOB_ADOPT)
+	    job_adopt(&job);
 	else if (job.kind == JOB_REMOVE)
 	    job_remove(&job);
 	if (wake_event != NULL)
@@ -1403,6 +1528,8 @@ sup_pump_job(void)
 
 	if (job.kind == JOB_ADD)
 	    job_add(&job);
+	else if (job.kind == JOB_ADOPT)
+	    job_adopt(&job);
 	else if (job.kind == JOB_REMOVE)
 	    job_remove(&job);
 	if (job_wr >= 0 && write(job_wr, &b, 1) < 0)
@@ -1445,11 +1572,13 @@ finish_job(void)
 #endif
     done = job;
     job_live = 0;
-    if (done.kind == JOB_ADD)
+    if (done.kind == JOB_ADD || done.kind == JOB_ADOPT)
     {
 	if (!done.ok)
 	    err_to(done.req_id, done.err[0] != '\0' ? done.err
-					: "aVim: could not create the session");
+		    : done.kind == JOB_ADOPT
+		    ? "aVim: could not restore the session"
+		    : "aVim: could not create the session");
 	else
 	{
 	    sup_sess_T	*s;
@@ -1486,6 +1615,7 @@ finish_job(void)
 		    memset(&rm, 0, sizeof rm);
 		    rm.kind = JOB_REMOVE;
 		    rm.req_id = done.req_id;
+		    rm.new_id = done.new_id;
 		    snprintf(rm.path, sizeof rm.path, "%s", done.path);
 		    snprintf(rm.branch, sizeof rm.branch, "%s", done.branch);
 		    snprintf(rm.cwd, sizeof rm.cwd, "%s", done.cwd);
@@ -1493,12 +1623,23 @@ finish_job(void)
 		    s->id = 0;
 		}
 		else
-		    sup_attach(s->id, 1);
+		{
+		    write_owner(s->worktree);
+		    if (done.kind == JOB_ADD)
+			sup_attach(s->id, 1);
+		    else
+			sup_broadcast();
+		}
 	    }
 	}
     }
-    else if (done.kind == JOB_REMOVE && !done.ok && done.err[0] != '\0')
-	err_to(attached_id, done.err);
+    else if (done.kind == JOB_REMOVE)
+    {
+	if (done.ok)
+	    stale_drop(done.new_id);
+	else if (done.err[0] != '\0')
+	    err_to(attached_id, done.err);
+    }
     sup_pump_job();
 }
 
@@ -1539,6 +1680,8 @@ sup_signal(int sig)
 	b = 'c';
     else if (sig == SIGWINCH)
 	b = 'w';
+    else if (sig == SIGHUP)
+	b = 'h';
     else
 	b = 't';
     if (sig_wr >= 0 && write(sig_wr, &b, 1) < 0)
@@ -2122,17 +2265,24 @@ sup_note_death(sup_sess_T *s)
     free(s->ring);
     s->ring = NULL;
     s->alive = 0;
-    /* Session 1 is the directory aVim was started in.  Every other exit,
-     * including :qa!, removes that session's worktree. */
+    /* Session 1 is the directory aVim was started in.  It is never removed.
+     * A later session loses its worktree only after an explicit close.
+     * Any other end keeps the files and drops the owner, so the next start
+     * can offer them even while this parent is still running. */
     if (id > 1 && s->worktree[0] != '\0')
     {
-	memset(&rm, 0, sizeof rm);
-	rm.kind = JOB_REMOVE;
-	rm.req_id = attached_id;
-	snprintf(rm.path, sizeof rm.path, "%s", s->worktree);
-	snprintf(rm.branch, sizeof rm.branch, "%s", s->branch);
-	snprintf(rm.cwd, sizeof rm.cwd, "%s", start_cwd);
-	enqueue_job(&rm);
+	if (s->closing)
+	{
+	    memset(&rm, 0, sizeof rm);
+	    rm.kind = JOB_REMOVE;
+	    rm.req_id = attached_id;
+	    snprintf(rm.path, sizeof rm.path, "%s", s->worktree);
+	    snprintf(rm.branch, sizeof rm.branch, "%s", s->branch);
+	    snprintf(rm.cwd, sizeof rm.cwd, "%s", start_cwd);
+	    enqueue_job(&rm);
+	}
+	else
+	    drop_owner(s->worktree);
     }
     s->id = 0;
     s->worktree[0] = '\0';
@@ -2216,6 +2366,350 @@ link_consume(sup_link_T *L)
 	memmove(L->in, nl + 1, rest);
 	L->in_len = rest;
 	L->in[L->in_len] = '\0';
+    }
+}
+
+    static long
+parent_pid(void)
+{
+#ifdef _WIN32
+    return (long)GetCurrentProcessId();
+#else
+    return (long)getpid();
+#endif
+}
+
+    static void
+write_owner(const char *path)
+{
+    char	owner[SUP_PATH];
+    FILE	*fp;
+
+    if (path == NULL || path[0] == '\0')
+	return;
+    snprintf(owner, sizeof owner, "%s.owner", path);
+    fp = fopen(owner, "w");
+    if (fp == NULL)
+	return;
+    fprintf(fp, "%ld\n", parent_pid());
+    fclose(fp);
+}
+
+    static void
+drop_owner(const char *path)
+{
+    char	owner[SUP_PATH];
+
+    if (path == NULL || path[0] == '\0')
+	return;
+    snprintf(owner, sizeof owner, "%s.owner", path);
+    remove(owner);
+}
+
+    static void
+stale_drop(int id)
+{
+    int		i;
+
+    if (id < 2)
+	return;
+    for (i = 0; i < stale_n; ++i)
+	if (stale[i].id == id)
+	    stale[i].pending = 0;
+}
+
+    static int
+owner_alive(const char *path)
+{
+    char	owner[SUP_PATH];
+    FILE	*fp;
+    long	pid;
+
+    snprintf(owner, sizeof owner, "%s.owner", path);
+    fp = fopen(owner, "r");
+    if (fp == NULL)
+	return 0;
+    if (fscanf(fp, "%ld", &pid) != 1)
+    {
+	fclose(fp);
+	return 0;
+    }
+    fclose(fp);
+    if (pid <= 1 || pid == parent_pid())
+	return 0;
+#ifdef _WIN32
+    {
+	HANDLE	h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+								(DWORD)pid);
+
+	if (h == NULL)
+	    return 0;
+	CloseHandle(h);
+	return 1;
+    }
+#else
+    if (kill((pid_t)pid, 0) != 0)
+	return 0;
+# ifdef __linux__
+    {
+	char	cmd[64];
+	char	buf[512];
+	ssize_t	n;
+	int	fd, i;
+
+	snprintf(cmd, sizeof cmd, "/proc/%ld/cmdline", pid);
+	fd = open(cmd, O_RDONLY);
+	if (fd < 0)
+	    return 0;
+	n = read(fd, buf, sizeof buf);
+	close(fd);
+	if (n <= 0)
+	    return 0;
+	for (i = 0; i + 4 <= (int)n; ++i)
+	    if (memcmp(buf + i, "avim", 4) == 0)
+		return 1;
+	return 0;
+    }
+# else
+    return 1;
+# endif
+#endif
+}
+
+    static void
+stale_add(const char *dir, int id)
+{
+    int		i;
+    char	path[SUP_PATH];
+
+    if (id < 2 || id > 100000 || stale_n >= SUP_MAX)
+	return;
+    for (i = 0; i < stale_n; ++i)
+	if (stale[i].id == id)
+	    return;
+    snprintf(path, sizeof path, "%s/session-%d", dir, id);
+    /* The directory aVim was started in is Session 1.  It is not a leftover
+     * to restore or delete, even when that directory is itself a worktree. */
+    {
+	size_t	n = strlen(path);
+
+	if (strncmp(start_cwd, path, n) == 0
+		&& (start_cwd[n] == '\0' || start_cwd[n] == '/'
+						|| start_cwd[n] == '\\'))
+	    return;
+    }
+    if (owner_alive(path))
+	return;
+    stale[stale_n].id = id;
+    stale[stale_n].pending = 1;
+    snprintf(stale[stale_n].path, sizeof stale[stale_n].path, "%s", path);
+    snprintf(stale[stale_n].branch, sizeof stale[stale_n].branch,
+	    "avim/session-%d", id);
+    ++stale_n;
+}
+
+    static void
+stale_consider(const char *dir, const char *name)
+{
+    const char	*p;
+    int		id = 0;
+
+    if (strncmp(name, "session-", 8) != 0)
+	return;
+    p = name + 8;
+    if (*p == '\0')
+	return;
+    while (*p >= '0' && *p <= '9')
+    {
+	id = id * 10 + (*p - '0');
+	++p;
+    }
+    if (*p != '\0')
+	return;
+    stale_add(dir, id);
+}
+
+    static void
+scan_names(const char *look, const char *sessions)
+{
+#ifdef _WIN32
+    char		pat[SUP_PATH];
+    WIN32_FIND_DATAA	fd;
+    HANDLE		h;
+
+    snprintf(pat, sizeof pat, "%s\\*", look);
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+	return;
+    do
+	stale_consider(sessions, fd.cFileName);
+    while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR			*d;
+    struct dirent	*de;
+
+    d = opendir(look);
+    if (d == NULL)
+	return;
+    while ((de = readdir(d)) != NULL)
+	stale_consider(sessions, de->d_name);
+    closedir(d);
+#endif
+}
+
+    static void
+scan_stale(void)
+{
+    char	root[SUP_PATH];
+    char	err[512];
+    char	parent[SUP_PATH];
+    char	base[256];
+    char	dir[SUP_PATH];
+    char	refs[SUP_PATH];
+    size_t	u = 0;
+    int		i;
+
+    stale_n = 0;
+    stale_answered = 0;
+    stale_msg[0] = '\0';
+    if (resolve_main(start_cwd, root, sizeof root, err, sizeof err) != 0)
+	return;
+    if (main_root[0] == '\0')
+	snprintf(main_root, sizeof main_root, "%s", root);
+    dirname_of(root, parent, sizeof parent);
+    basename_of(root, base, sizeof base);
+    snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
+    scan_names(dir, dir);
+    snprintf(refs, sizeof refs, "%s/.git/refs/heads/avim", root);
+    scan_names(refs, dir);
+    if (stale_n == 0)
+	return;
+    u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u, "STALE\n");
+    for (i = 0; i < stale_n && u + 64 < sizeof stale_msg; ++i)
+	u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u,
+		"%d\tSession %d\n", stale[i].id, stale[i].id);
+    if (u + 5 < sizeof stale_msg)
+	snprintf(stale_msg + u, sizeof stale_msg - u, "END\n");
+}
+
+    static int
+path_exists(const char *path)
+{
+#ifdef _WIN32
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path, F_OK) == 0;
+#endif
+}
+
+    static int
+spawn_existing(int id, const char *accent, const char *path, const char *branch)
+{
+    sup_sess_T	*s = sup_slot();
+
+    if (s == NULL || id < 2)
+	return 0;
+    memset(s, 0, sizeof *s);
+    s->id = id;
+    s->link = -1;
+#ifdef _WIN32
+    s->p.in_write = NULL;
+    s->p.out_read = NULL;
+    s->p.proc = NULL;
+    s->p.job = NULL;
+    s->p.conpty = NULL;
+#else
+    s->p.master = -1;
+    s->p.pid = -1;
+#endif
+    snprintf(s->name, sizeof s->name, "Session %d", id);
+    snprintf(s->accent, sizeof s->accent, "%s", accent);
+    snprintf(s->worktree, sizeof s->worktree, "%s", path);
+    snprintf(s->branch, sizeof s->branch, "%s", branch);
+    if (!sup_spawn(s))
+    {
+	s->id = 0;
+	s->alive = 0;
+	return 0;
+    }
+    write_owner(path);
+    stale_drop(id);
+    return 1;
+}
+
+    static void
+cmd_restore(sup_link_T *L)
+{
+    sup_sess_T	*s;
+    int		i, any = 0;
+
+    if (L->idx < 0 || stale_answered)
+	return;
+    s = &sess[L->idx];
+    if (!s->alive || s->id != 1)
+	return;
+    stale_answered = 1;
+    for (i = 0; i < stale_n; ++i)
+    {
+	if (!stale[i].pending)
+	    continue;
+	if (path_exists(stale[i].path))
+	{
+	    char	accent[16];
+
+	    pick_accent(accent, sizeof accent);
+	    if (!spawn_existing(stale[i].id, accent, stale[i].path,
+							stale[i].branch))
+		err_to(1, "aVim: could not restore the session");
+	    else
+		any = 1;
+	}
+	else
+	{
+	    sup_job_T	j;
+
+	    memset(&j, 0, sizeof j);
+	    j.kind = JOB_ADOPT;
+	    j.req_id = 1;
+	    j.new_id = stale[i].id;
+	    pick_accent(j.accent, sizeof j.accent);
+	    snprintf(j.cwd, sizeof j.cwd, "%s", start_cwd);
+	    snprintf(j.path, sizeof j.path, "%s", stale[i].path);
+	    snprintf(j.branch, sizeof j.branch, "%s", stale[i].branch);
+	    enqueue_job(&j);
+	}
+    }
+    if (any)
+	sup_broadcast();
+}
+
+    static void
+cmd_discard(sup_link_T *L)
+{
+    sup_sess_T	*s;
+    int		i;
+
+    if (L->idx < 0 || stale_answered)
+	return;
+    s = &sess[L->idx];
+    if (!s->alive || s->id != 1)
+	return;
+    stale_answered = 1;
+    for (i = 0; i < stale_n; ++i)
+    {
+	sup_job_T	j;
+
+	if (!stale[i].pending)
+	    continue;
+	memset(&j, 0, sizeof j);
+	j.kind = JOB_REMOVE;
+	j.req_id = 1;
+	j.new_id = stale[i].id;
+	snprintf(j.cwd, sizeof j.cwd, "%s", start_cwd);
+	snprintf(j.path, sizeof j.path, "%s", stale[i].path);
+	snprintf(j.branch, sizeof j.branch, "%s", stale[i].branch);
+	enqueue_job(&j);
     }
 }
 
@@ -2306,6 +2800,8 @@ sup_on_line(sup_link_T *L, char *line)
 	    if (&sess[i] == s)
 		L->idx = i;
 	s->link = (int)(L - links);
+	if (s->id == 1 && stale_n > 0 && !stale_answered)
+	    link_want_stale(L);
 	link_want_table(L);
 	return;
     }
@@ -2315,6 +2811,10 @@ sup_on_line(sup_link_T *L, char *line)
 	cmd_attach(L, line + 7);
     else if (strcmp(line, "CLOSE") == 0)
 	cmd_close(L);
+    else if (strcmp(line, "RESTORE") == 0)
+	cmd_restore(L);
+    else if (strcmp(line, "DISCARD") == 0)
+	cmd_discard(L);
     else if (strcmp(line, "SYNC") == 0)
 	link_want_table(L);
 }
@@ -2807,6 +3307,7 @@ parent_unix(int argc, char **argv)
 	return;
     if (getcwd(start_cwd, sizeof start_cwd) == NULL)
 	return;
+    scan_stale();
     read_host_size();
     make_token();
     table_buf = malloc(SUP_TABLE);
@@ -2912,20 +3413,12 @@ parent_unix(int argc, char **argv)
 		continue;
 	    break;
 	}
+	if (pf[stdin_slot].revents & (POLLHUP | POLLERR | POLLNVAL))
+	    stop_loop = 1;
 	if (pf[stdin_slot].revents & POLLIN)
 	    read_stdin();
 	if (out_slot >= 0 && (pf[out_slot].revents & POLLOUT))
 	    flush_output();
-	if (pf[wake_slot].revents & POLLIN)
-	{
-	    char	b[64];
-
-	    while (read(wake_rd, b, sizeof b) > 0)
-		;
-	    for (i = 0; i < SUP_MAX; ++i)
-		if (sess[i].alive && flag_get(&sess[i].p.eof_flag))
-		    consider_dead(&sess[i]);
-	}
 	if (pf[sig_slot].revents & POLLIN)
 	{
 	    char	b[64];
@@ -2938,7 +3431,7 @@ parent_unix(int argc, char **argv)
 
 		for (k = 0; k < n; ++k)
 		{
-		    if (b[k] == 't')
+		    if (b[k] == 'h' || b[k] == 't')
 			fatal = 1;
 		    else if (b[k] == 'w')
 			winch = 1;
@@ -2956,6 +3449,16 @@ parent_unix(int argc, char **argv)
 	    }
 	    if (fatal)
 		stop_loop = 1;
+	}
+	if (pf[wake_slot].revents & POLLIN)
+	{
+	    char	b[64];
+
+	    while (read(wake_rd, b, sizeof b) > 0)
+		;
+	    for (i = 0; i < SUP_MAX; ++i)
+		if (sess[i].alive && flag_get(&sess[i].p.eof_flag))
+		    consider_dead(&sess[i]);
 	}
 	if (pf[job_slot].revents & POLLIN)
 	{
@@ -3453,6 +3956,7 @@ parent_win(int argc, char **argv)
 	return;
     if (GetCurrentDirectoryA(sizeof start_cwd, start_cwd) == 0)
 	return;
+    scan_stale();
     win_size();
     make_token();
     table_buf = malloc(SUP_TABLE);

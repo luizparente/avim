@@ -6495,17 +6495,75 @@ before_quit_all(exarg_T *eap)
 }
 
 /*
+ * A session after Session 1 discards its worktree on quit.  Ask first.
+ * "cmd" is run again when the user confirms.  FAIL means the quit waits.
+ * OK means it may proceed, including when this is not such a session.
+ */
+    int
+avim_confirm_session_quit(char_u *cmd)
+{
+    if (cmd == NULL || *cmd == NUL)
+	return OK;
+    /* The command-line window and a locked buffer already refuse the quit. */
+    if (cmdwin_type != 0 || text_locked())
+	return OK;
+#ifdef FEAT_EVAL
+    {
+	typval_T	argv[2];
+	typval_T	rettv;
+	char		func[] = "avim#session#ConfirmQuit";
+	int		ok;
+
+	argv[0].v_type = VAR_STRING;
+	argv[0].vval.v_string = cmd;
+	argv[1].v_type = VAR_UNKNOWN;
+	if (call_vim_function(func, 1, argv, &rettv) == FAIL)
+	    return OK;
+	ok = tv_get_number(&rettv) != 0;
+	clear_tv(&rettv);
+	return ok ? OK : FAIL;
+    }
+#else
+    return OK;
+#endif
+}
+
+/*
+ * The quit is going to happen.  A session after Session 1 tells the parent,
+ * and that parent removes the worktree.  Session 1 never does.
+ */
+    void
+avim_session_mark_closing(void)
+{
+#ifdef FEAT_EVAL
+    typval_T	argv[1];
+    typval_T	rettv;
+    char	func[] = "avim#session#MarkClosing";
+
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+#endif
+}
+
+/*
  * ":qall": try to quit all windows
  */
     static void
 ex_quit_all(exarg_T *eap)
 {
+    if (avim_confirm_session_quit(
+		eap->forceit ? (char_u *)"qa!" : (char_u *)"qa") == FAIL)
+	return;
     if (before_quit_all(eap) == FAIL)
 	return;
     int save_exiting = exiting;
     exiting = TRUE;
     if (eap->forceit || !check_changed_any(FALSE, FALSE))
+    {
+	avim_session_mark_closing();
 	getout(0);
+    }
     not_exiting(save_exiting);
 }
 

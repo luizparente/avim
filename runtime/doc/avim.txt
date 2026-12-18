@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 17
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 18
 
 
 		  aVim REFERENCE MANUAL
@@ -838,10 +838,19 @@ the chosen session and closes the dialog.  <Esc> closes the dialog.
 			Session 1 cannot be closed.  :clo is still
 			|:close|.
 
-Quitting a session does the same.  :qa and :qa! end that session, and so
-does a crash.  The worktree, its branch and the processes that belonged
-to the session are removed.  Session 1 is the directory aVim was started
-in, so that directory stays.  When the last session ends, the terminal
+Quitting with :qa, :qall, :quitall, :wqa or :xa does the same, with or
+without !.  aVim asks first.  The dialog says that all diffs in this
+worktree will be discarded.  No leaves the session open.  Yes removes
+the worktree, its branch and the processes that belonged to the
+session.  Session 1 is the directory aVim was started in.  That
+directory is never removed.  When the last session ends, the terminal
 is restored.
+
+Anything other than that Yes leaves a later session on disk.  A crash,
+a closed terminal, or the process being killed stops the processes and
+keeps the files already written in each worktree.  The next time aVim
+starts in that repository it lists them and asks whether to restore
+them.  Yes opens each session again, with the files it had.  No removes
+those worktrees and their branches.  Session 1 is not in that list.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

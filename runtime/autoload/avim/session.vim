@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 17
+# Last Change:	2026 Dec 18
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  This script draws that list, asks for a new
@@ -16,6 +16,18 @@ var in_table = false
 var sel = 0
 var dialog = 0
 var shadow = 0
+var stale: list<dict<any>> = []
+var in_stale = false
+var stale_dialog = 0
+var stale_shadow = 0
+var stale_yes = true
+var stale_cw = 36
+var discard_dialog = 0
+var discard_shadow = 0
+var discard_yes = false
+var discard_cw = 36
+var discard_cmd = ''
+var discard_go = false
 var cw = 36
 var last_cmd = ''
 var chan: any = 0
@@ -93,16 +105,15 @@ export def New()
 enddef
 
 export def Close()
-  last_cmd = 'CLOSE'
   if MyId() <= 1
     echomsg 'aVim: Session 1 stays open'
     return
   endif
-  if !Send('CLOSE')
+  if !ChannelOpen()
     echomsg 'aVim: Session 1 stays open'
     return
   endif
-  exe 'qa!'
+  AskDiscard('close')
 enddef
 
 def Attach(id: number)
@@ -373,7 +384,407 @@ def TakeRow(line: string)
   })
 enddef
 
+def StaleShown(): number
+  return min([len(stale), 6])
+enddef
+
+def StaleRows(): number
+  var extra = len(stale) > 6 ? 1 : 0
+  return 6 + StaleShown() + extra
+enddef
+
+def CloseStale()
+  if stale_shadow != 0
+    popup_close(stale_shadow)
+    stale_shadow = 0
+  endif
+  if stale_dialog != 0
+    popup_close(stale_dialog)
+    stale_dialog = 0
+  endif
+  ShowCursor()
+enddef
+
+export def StaleOpen(): bool
+  return stale_dialog != 0 && popup_getpos(stale_dialog) != {}
+enddef
+
+export def StalePopup(): number
+  return stale_dialog
+enddef
+
+def AnswerStale(yes: bool)
+  last_cmd = yes ? 'RESTORE' : 'DISCARD'
+  CloseStale()
+  Send(last_cmd)
+enddef
+
+def RenderStale()
+  if !StaleOpen()
+    return
+  endif
+  var out: list<dict<any>> = []
+  var title = 'Stale sessions'
+  add(out, {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]})
+  add(out, {text: '', props: []})
+  var lead = 'These sessions are still on disk.'
+  add(out, {text: lead, props: [{col: 1, length: strlen(lead), type: 'AvimDlgDim'}]})
+  add(out, {text: '', props: []})
+  var i = 0
+  while i < StaleShown()
+    var name = stale[i].name
+    add(out, {text: '  ' .. name, props: []})
+    i += 1
+  endwhile
+  if len(stale) > 6
+    var more = '  and ' .. (len(stale) - 6) .. ' more'
+    add(out, {text: more, props: [{col: 1, length: strlen(more), type: 'AvimDlgDim'}]})
+  endif
+  add(out, {text: '', props: []})
+  var ask = 'Restore them?'
+  add(out, {text: ask, props: []})
+  add(out, {text: '', props: []})
+  var yes = ' Yes '
+  var no = ' No '
+  var gap = '    '
+  var buttons = yes .. gap .. no
+  var lead_n = max([0, (stale_cw - strdisplaywidth(buttons)) / 2])
+  var prefix = repeat(' ', lead_n)
+  var ytype = stale_yes ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'
+  var ntype = stale_yes ? 'AvimDlgBtn' : 'AvimDlgBtnFocus'
+  add(out, {text: prefix .. buttons, props: [
+        \ {col: lead_n + 1, length: strlen(yes), type: ytype},
+        \ {col: lead_n + strlen(yes) + strlen(gap) + 1, length: strlen(no), type: ntype},
+        \ ]})
+  popup_settext(stale_dialog, out)
+enddef
+
+def PlaceStale()
+  var outer_w = stale_cw + 4
+  var outer_h = StaleRows() + 2
+  var line = max([1, (&lines - outer_h) / 2 + 1])
+  var col = max([1, (&columns - outer_w) / 2 + 1])
+  popup_setoptions(stale_dialog, {line: line, col: col, pos: 'topleft'})
+  popup_setoptions(stale_shadow, {
+    line: line + 1,
+    col: col + 2,
+    minwidth: outer_w,
+    maxwidth: outer_w,
+    minheight: outer_h,
+    maxheight: outer_h,
+  })
+enddef
+
+def StaleFilter(id: number, key: string): bool
+  if key == "\<Left>" || key == "\<Right>" || key == "\<Tab>" || key == "\<S-Tab>"
+    stale_yes = !stale_yes
+    RenderStale()
+  elseif key == 'y' || key == 'Y'
+    AnswerStale(true)
+  elseif key == 'n' || key == 'N'
+    AnswerStale(false)
+  elseif key == "\<CR>" || key == ' '
+    AnswerStale(stale_yes)
+  endif
+  return true
+enddef
+
+def OpenStale()
+  if StaleOpen()
+    RenderStale()
+    return
+  endif
+  if MyId() > 1
+    return
+  endif
+  SetupHighlight()
+  EnsureType('AvimDlgBtn', 0)
+  EnsureType('AvimDlgBtnFocus', 0)
+  stale_cw = 36
+  for s in stale
+    var w = strdisplaywidth(s.name) + 4
+    if w > stale_cw
+      stale_cw = w
+    endif
+  endfor
+  if stale_cw > &columns - 6
+    stale_cw = max([&columns - 6, 20])
+  endif
+  stale_yes = true
+  HideCursor()
+  stale_dialog = popup_create([''], {
+    zindex: 320,
+    line: 1,
+    col: 1,
+    pos: 'topleft',
+    minwidth: stale_cw,
+    maxwidth: stale_cw,
+    minheight: StaleRows(),
+    maxheight: StaleRows(),
+    wrap: false,
+    padding: [0, 1, 0, 1],
+    border: [1, 1, 1, 1],
+    borderchars: &encoding == 'utf-8'
+          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
+          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderhighlight: ['AvimDlgBorder'],
+    highlight: 'AvimDlgNormal',
+    modal: true,
+    mapping: false,
+    drag: false,
+    filter: StaleFilter,
+  })
+  if stale_dialog == 0
+    ShowCursor()
+    return
+  endif
+  stale_shadow = popup_create([''], {
+    zindex: 319,
+    pos: 'topleft',
+    line: 1,
+    col: 1,
+    highlight: 'AvimDlgShadow',
+    wrap: false,
+    focusable: false,
+  })
+  PlaceStale()
+  RenderStale()
+enddef
+
+def DiscardCmd(cmd: string): bool
+  return cmd == 'qa' || cmd == 'qa!' || cmd == 'wqa' || cmd == 'wqa!'
+      || cmd == 'xa' || cmd == 'xa!' || cmd == 'close'
+enddef
+
+export def DiscardOpen(): bool
+  return discard_dialog != 0 && popup_getpos(discard_dialog) != {}
+enddef
+
+def CloseDiscard()
+  var id = discard_dialog
+  discard_dialog = 0
+  if discard_shadow != 0
+    popup_close(discard_shadow)
+    discard_shadow = 0
+  endif
+  if id != 0
+    popup_close(id)
+  endif
+  ShowCursor()
+enddef
+
+def OnDiscardClose(id: number, _result: any)
+  if discard_shadow != 0
+    popup_close(discard_shadow)
+    discard_shadow = 0
+  endif
+  if discard_dialog == id
+    discard_dialog = 0
+  endif
+  ShowCursor()
+enddef
+
+def FinishDiscard(cmd: string)
+  # The quit has to be typed after this filter returns.  Running it nested
+  # here returns before the session actually exits.
+  if cmd == 'close'
+    last_cmd = 'CLOSE'
+    if !Send('CLOSE')
+      echomsg 'aVim: Session 1 stays open'
+      return
+    endif
+    discard_go = true
+    feedkeys(":qa!\<CR>", 'n')
+    return
+  endif
+  if !DiscardCmd(cmd)
+    return
+  endif
+  last_cmd = cmd
+  discard_go = true
+  feedkeys(':' .. cmd .. "\<CR>", 'n')
+enddef
+
+def AnswerDiscard(yes: bool)
+  var cmd = discard_cmd
+  discard_cmd = ''
+  CloseDiscard()
+  if yes
+    FinishDiscard(cmd)
+  endif
+enddef
+
+def RenderDiscard()
+  if !DiscardOpen()
+    return
+  endif
+  var out: list<dict<any>> = []
+  var title = 'Close session'
+  add(out, {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]})
+  add(out, {text: '', props: []})
+  var lead = 'All diffs in this worktree'
+  var rest = 'will be discarded.'
+  add(out, {text: lead, props: [{col: 1, length: strlen(lead), type: 'AvimDlgDim'}]})
+  add(out, {text: rest, props: [{col: 1, length: strlen(rest), type: 'AvimDlgDim'}]})
+  add(out, {text: '', props: []})
+  var ask = 'Are you sure?'
+  add(out, {text: ask, props: []})
+  add(out, {text: '', props: []})
+  var yes = ' Yes '
+  var no = ' No '
+  var gap = '    '
+  var buttons = yes .. gap .. no
+  var lead_n = max([0, (discard_cw - strdisplaywidth(buttons)) / 2])
+  var prefix = repeat(' ', lead_n)
+  var ytype = discard_yes ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'
+  var ntype = discard_yes ? 'AvimDlgBtn' : 'AvimDlgBtnFocus'
+  add(out, {text: prefix .. buttons, props: [
+        \ {col: lead_n + 1, length: strlen(yes), type: ytype},
+        \ {col: lead_n + strlen(yes) + strlen(gap) + 1, length: strlen(no), type: ntype},
+        \ ]})
+  popup_settext(discard_dialog, out)
+enddef
+
+def PlaceDiscard()
+  var outer_w = discard_cw + 4
+  var outer_h = 8 + 2
+  var line = max([1, (&lines - outer_h) / 2 + 1])
+  var col = max([1, (&columns - outer_w) / 2 + 1])
+  popup_setoptions(discard_dialog, {line: line, col: col, pos: 'topleft'})
+  popup_setoptions(discard_shadow, {
+    line: line + 1,
+    col: col + 2,
+    minwidth: outer_w,
+    maxwidth: outer_w,
+    minheight: outer_h,
+    maxheight: outer_h,
+  })
+enddef
+
+def DiscardFilter(id: number, key: string): bool
+  if key == "\<Left>" || key == "\<Right>" || key == "\<Tab>" || key == "\<S-Tab>"
+    discard_yes = !discard_yes
+    RenderDiscard()
+  elseif key == 'y' || key == 'Y'
+    AnswerDiscard(true)
+  elseif key == 'n' || key == 'N' || key == "\<Esc>"
+    AnswerDiscard(false)
+  elseif key == "\<CR>" || key == ' '
+    AnswerDiscard(discard_yes)
+  endif
+  return true
+enddef
+
+def OpenDiscard()
+  if DiscardOpen()
+    RenderDiscard()
+    return
+  endif
+  SetupHighlight()
+  EnsureType('AvimDlgBtn', 0)
+  EnsureType('AvimDlgBtnFocus', 0)
+  discard_cw = 36
+  if discard_cw > &columns - 6
+    discard_cw = max([&columns - 6, 20])
+  endif
+  discard_yes = false
+  HideCursor()
+  discard_dialog = popup_create([''], {
+    zindex: 340,
+    line: 1,
+    col: 1,
+    pos: 'topleft',
+    minwidth: discard_cw,
+    maxwidth: discard_cw,
+    minheight: 8,
+    maxheight: 8,
+    wrap: false,
+    padding: [0, 1, 0, 1],
+    border: [1, 1, 1, 1],
+    borderchars: &encoding == 'utf-8'
+          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
+          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderhighlight: ['AvimDlgBorder'],
+    highlight: 'AvimDlgNormal',
+    modal: true,
+    mapping: false,
+    drag: false,
+    filter: DiscardFilter,
+    callback: OnDiscardClose,
+  })
+  if discard_dialog == 0
+    ShowCursor()
+    return
+  endif
+  discard_shadow = popup_create([''], {
+    zindex: 339,
+    pos: 'topleft',
+    line: 1,
+    col: 1,
+    highlight: 'AvimDlgShadow',
+    wrap: false,
+    focusable: false,
+  })
+  PlaceDiscard()
+  RenderDiscard()
+enddef
+
+def AskDiscard(cmd: string)
+  if !DiscardCmd(cmd) || DiscardOpen()
+    return
+  endif
+  discard_cmd = cmd
+  OpenDiscard()
+enddef
+
+# 1 when this quit may proceed.  0 when the dialog is asking.
+# Session 1 keeps its directory, so it is never asked.
+export def DiscardPopup(): number
+  return discard_dialog
+enddef
+
+# The quit is about to happen.  Session 1 keeps its directory.
+export def MarkClosing()
+  if MyId() <= 1
+    return
+  endif
+  Send('CLOSE')
+enddef
+
+# 1 when this quit may proceed.  0 when the dialog is asking.
+# Session 1 keeps its directory, so it is never asked.
+export def ConfirmQuit(cmd: string): bool
+  if MyId() <= 1 || !DiscardCmd(cmd)
+    return true
+  endif
+  if discard_go
+    discard_go = false
+    return true
+  endif
+  AskDiscard(cmd)
+  return false
+enddef
+
 export def Feed(line: string)
+  if line ==# 'STALE'
+    in_stale = true
+    stale = []
+    return
+  endif
+  if in_stale
+    if line ==# 'END'
+      in_stale = false
+      if len(stale) > 0
+        OpenStale()
+      endif
+      return
+    endif
+    var parts = split(line, "\t", true)
+    if len(parts) >= 2
+      add(stale, {id: str2nr(parts[0]), name: parts[1]})
+    endif
+    return
+  endif
   if line ==# 'TABLE'
     in_table = true
     pending = []
@@ -449,9 +860,16 @@ enddef
 
 export def Reset()
   CloseDialog()
+  CloseStale()
+  CloseDiscard()
+  discard_cmd = ''
+  discard_go = false
+  discard_yes = false
   rows = []
   pending = []
+  stale = []
   in_table = false
+  in_stale = false
   sel = 0
   last_cmd = ''
   if connect_timer != 0

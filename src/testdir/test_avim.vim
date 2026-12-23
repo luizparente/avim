@@ -41,6 +41,7 @@ func TearDown()
   silent! nunmap <Space>f
   silent! nunmap <Space>e
   silent! nunmap <Space>m
+  silent! nunmap <Space>t
   silent! nunmap <Space>c
   silent! nunmap <Space>s
   silent! nunmap <Space>o
@@ -220,6 +221,14 @@ func Test_avim_space_mappings()
   " also when going to the panel we are in
   call feedkeys(" d", 'xt')
   call assert_equal(panels.diff, win_getid())
+
+  " <Space>t hides the Built-In Terminal and shows it again.
+  call feedkeys(" t", 'xt')
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal(2, len(winlayout()[1][1][1]))
+  call feedkeys(" t", 'xt')
+  call assert_equal('term', s:Panel())
+  call assert_equal(3, len(winlayout()[1][1][1]))
 endfunc
 
 " Output of a terminal is suspended in Terminal-Normal mode.  Only the

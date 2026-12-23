@@ -1,4 +1,4 @@
-*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 18
+*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 23
 
 			aVim (a fork of Vim) - main help file
 
@@ -14,6 +14,8 @@ work in Insert mode or Terminal-Job mode.  CTRL-] leaves a terminal job.
 	<Space>d	Diff Explorer.  |avim-diff-explorer|
 	<Space>f	File Explorer.  |avim-file-explorer|
 	<Space>m	Main Panel.
+	<Space>t	Hide or show the Built-In Terminal.
+			|:toggleterminal|
 	<Space>c	Commit Dialog.  |avim-commit|
 	X		Close the file in the Main Panel.  |avim-close-tab|
 	<S-Down>	Next change in a file.  <S-Right> does the same.

@@ -3655,13 +3655,13 @@ objects/search.o: search.c
 objects/session.o: session.c
 	$(CCC) -o $@ session.c
 
-objects/avimsup.o: avimsup.c
+objects/avimsup.o: avimsup.c auto/osdef.h
 	$(CCC) -pthread -o $@ avimsup.c
 
-objects/avimcomp.o: avimcomp.c
+objects/avimcomp.o: avimcomp.c auto/osdef.h
 	$(CCC) -Ilibvterm/include -o $@ avimcomp.c
 
-objects/avimagent.o: avimagent.c
+objects/avimagent.o: avimagent.c auto/osdef.h
 	$(CCC) -Ilibvterm/include -o $@ avimagent.c
 
 objects/sha256.o: sha256.c

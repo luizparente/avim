@@ -1941,6 +1941,7 @@ def SetupMappings()
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
+  nnoremap <silent> <Space>t <ScriptCmd>ToggleTerminal()<CR>
 enddef
 
 def SetupAutocmds()

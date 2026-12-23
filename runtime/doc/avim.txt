@@ -125,6 +125,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>d	Go to the Diff Explorer.
 	<Space>f	Go to the File Explorer.
 	<Space>m	Go to the Main Panel.
+	<Space>t	Hide or show the Built-In Terminal.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
@@ -140,7 +141,7 @@ moves the cursor right.  All other Vim keys are unchanged.
 						       *:toggleterminal* *:tt*
 :tog[gleterminal]	Hide the Built-In Terminal when it is on the screen,
 			and show it when it is hidden.
-:tt			Same command.
+:tt			Same command.  <Space>t does this too.
 
 :toggleterminal is a command of aVim, written in lower case, like `:topleft`
 (`:to` is still `:topleft`).  Without the panels it gives an error.

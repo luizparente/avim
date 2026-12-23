@@ -3,8 +3,15 @@
  * aVim Agent helper.
  *
  * The compositor starts this process.  It runs the harness on a pty, parses
- * the output with libvterm, and sends dirty rows to the compositor.  Keys
- * and resize come back on the same socket.  The editor never reads this pty.
+ * the output with libvterm, and sends the rows that changed to the
+ * compositor.  Keys and resize come back on the same socket.  The editor
+ * never reads this pty.
+ *
+ * Only what is on the screen is ever sent, so the length of the thread does
+ * not matter.  Lines that scroll off the top are kept here.
+ *
+ * Everything that is not about processes, ptys and sockets is shared by all
+ * systems.
  */
 
 #ifndef _WIN32
@@ -14,7 +21,9 @@
 #include "vim.h"
 #include "avimagent.h"
 
-#include "libvterm/include/vterm.h"
+#ifdef FEAT_TERMINAL
+# include "libvterm/include/vterm.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +54,7 @@
 # include <errno.h>
 # include <fcntl.h>
 # include <netinet/in.h>
+# include <netinet/tcp.h>
 # include <signal.h>
 # include <sys/ioctl.h>
 # include <sys/select.h>
@@ -67,6 +77,199 @@ avimagent_wanted(int argc, char **argv)
         if (strcmp(argv[i], "--avim-agent") == 0)
             return 1;
     return 0;
+}
+
+/*
+ * Cells and rows {{{1
+ *
+ * A row is sent as text.  \001 starts a color: six hex digits for the text,
+ * six for the background and two for the attributes.  A character is one cell
+ * wide, unless it is between \002 (one cell, several characters) or \003 (two
+ * cells) and \004.  Blank cells at the end of the row are left out.
+ */
+#define ROW_COLOR   '\001'
+#define ROW_CLUSTER '\002'
+#define ROW_WIDE    '\003'
+#define ROW_END	    '\004'
+
+    void
+avim_cell_blank(avim_cell_T *cell)
+{
+    memset(cell, 0, sizeof *cell);
+    cell->text[0] = ' ';
+    cell->len = 1;
+    cell->width = 1;
+    cell->fg = AVIM_CELL_FG;
+    cell->bg = AVIM_CELL_BG;
+}
+
+    static int
+cell_is_blank(const avim_cell_T *cell)
+{
+    return cell->len == 1 && cell->text[0] == ' ' && cell->bg == AVIM_CELL_BG
+        && (cell->attr & (AVIM_ATTR_UNDERLINE | AVIM_ATTR_STRIKE)) == 0;
+}
+
+    static int
+hex_value(const char *s, int n, unsigned int *val)
+{
+    unsigned int v = 0;
+    int i;
+
+    for (i = 0; i < n; ++i)
+    {
+        int c = s[i];
+
+        if (c >= '0' && c <= '9')
+            v = v * 16 + (unsigned int)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            v = v * 16 + (unsigned int)(c - 'a' + 10);
+        else
+            return 0;
+    }
+    *val = v;
+    return 1;
+}
+
+/* The number of bytes of the UTF-8 character at "s", never past the NUL. */
+    static int
+utf8_len(const char *s)
+{
+    unsigned char c = (unsigned char)*s;
+    int n = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+    int i;
+
+    for (i = 1; i < n; ++i)
+        if (((unsigned char)s[i] & 0xc0) != 0x80)
+            return i;
+    return n;
+}
+
+/*
+ * Put the row "s" in "cells", which has "cols" cells.  Every cell is set.
+ */
+    void
+avim_row_decode(const char *s, avim_cell_T *cells, int cols)
+{
+    unsigned int fg = AVIM_CELL_FG, bg = AVIM_CELL_BG, attr = 0;
+    int col = 0;
+
+    while (*s != '\0' && col < cols)
+    {
+        int width = 1;
+        int len;
+        avim_cell_T *cell = cells + col;
+
+        if (*s == ROW_COLOR)
+        {
+            if (!hex_value(s + 1, 6, &fg) || !hex_value(s + 7, 6, &bg)
+                    || !hex_value(s + 13, 2, &attr))
+                break;
+            s += 15;
+            continue;
+        }
+        if (*s == ROW_CLUSTER || *s == ROW_WIDE)
+        {
+            const char *end = strchr(s, ROW_END);
+
+            if (end == NULL)
+                break;
+            width = *s == ROW_WIDE ? 2 : 1;
+            ++s;
+            len = (int)(end - s);
+        }
+        else
+            len = utf8_len(s);
+        avim_cell_blank(cell);
+        cell->fg = fg;
+        cell->bg = bg;
+        cell->attr = (unsigned char)attr;
+        if (width == 2 && col + 1 >= cols)
+        {
+            /* no room for the second half */
+            width = 1;
+        }
+        else if (len > 0 && len <= AVIM_CELL_TEXT)
+        {
+            memcpy(cell->text, s, (size_t)len);
+            cell->len = (unsigned char)len;
+        }
+        cell->width = (unsigned char)width;
+        if (width == 2)
+        {
+            cell[1] = cell[0];
+            memset(cell[1].text, 0, sizeof cell[1].text);
+            cell[1].len = 0;
+            cell[1].width = 0;
+        }
+        s += len;
+        if (*s == ROW_END)
+            ++s;
+        col += width;
+    }
+    for (; col < cols; ++col)
+        avim_cell_blank(cells + col);
+}
+
+#ifdef FEAT_TERMINAL
+/* The most bytes one cell can take in a row. */
+#define ROW_CELL_MAX (15 + AVIM_CELL_TEXT + 2)
+
+/*
+ * The opposite of avim_row_decode(), in allocated memory.  NULL when out of
+ * memory.
+ */
+    static char *
+row_encode(const avim_cell_T *cells, int cols)
+{
+    unsigned int fg = AVIM_CELL_FG, bg = AVIM_CELL_BG;
+    int attr = 0;
+    static char *out = NULL;
+    static size_t out_size = 0;
+    size_t n = 0, need;
+    char *line;
+    int col;
+
+    while (cols > 0 && cell_is_blank(cells + cols - 1))
+        --cols;
+    need = (size_t)cols * ROW_CELL_MAX + 1;
+    if (need > out_size)
+    {
+        char *grown = realloc(out, need);
+
+        if (grown == NULL)
+            return NULL;
+        out = grown;
+        out_size = need;
+    }
+    for (col = 0; col < cols; ++col)
+    {
+        const avim_cell_T *cell = cells + col;
+
+        if (cell->width == 0)
+            continue;
+        if (cell->fg != fg || cell->bg != bg || cell->attr != attr)
+        {
+            fg = cell->fg;
+            bg = cell->bg;
+            attr = cell->attr;
+            n += (size_t)sprintf(out + n, "%c%06x%06x%02x", ROW_COLOR,
+                    fg & 0xffffff, bg & 0xffffff, attr & 0xff);
+        }
+        if (cell->width == 2)
+            out[n++] = ROW_WIDE;
+        else if (cell->len > 1)
+            out[n++] = ROW_CLUSTER;
+        memcpy(out + n, cell->text, cell->len);
+        n += cell->len;
+        if (cell->width == 2 || cell->len > 1)
+            out[n++] = ROW_END;
+    }
+    out[n++] = '\0';
+    line = malloc(n);
+    if (line != NULL)
+        memcpy(line, out, n);
+    return line;
 }
 
     static int
@@ -97,168 +300,1270 @@ utf32_utf8(unsigned int c, char *out)
     return 4;
 }
 
-    static void
-cell_sgr(VTermScreen *screen, VTermScreenCell *cell, char *buf, size_t buflen)
+/* Halfway between two colors: faint text on its background. */
+    static unsigned int
+blend(unsigned int a, unsigned int b)
 {
-    VTermColor fg = cell->fg;
-    VTermColor bg = cell->bg;
-    int n = 0;
-
-    vterm_screen_convert_color_to_rgb(screen, &fg);
-    vterm_screen_convert_color_to_rgb(screen, &bg);
-    n = snprintf(buf, buflen, "\033[0");
-    if (cell->attrs.bold)
-        n += snprintf(buf + n, buflen - (size_t)n, ";1");
-    if (cell->attrs.italic)
-        n += snprintf(buf + n, buflen - (size_t)n, ";3");
-    if (cell->attrs.underline)
-        n += snprintf(buf + n, buflen - (size_t)n, ";4");
-    if (cell->attrs.reverse)
-        n += snprintf(buf + n, buflen - (size_t)n, ";7");
-    n += snprintf(buf + n, buflen - (size_t)n, ";38;2;%u;%u;%u;48;2;%u;%u;%um",
-            fg.red, fg.green, fg.blue,
-            bg.red, bg.green, bg.blue);
-    (void)n;
+    return (((a >> 16 & 0xff) + (b >> 16 & 0xff)) / 2) << 16
+        | (((a >> 8 & 0xff) + (b >> 8 & 0xff)) / 2) << 8
+        | ((a & 0xff) + (b & 0xff)) / 2;
 }
 
+/* Turn a cell of the emulator into the cell that is sent. */
     static void
-row_payload(VTermScreen *screen, int row, int cols, char *out, size_t outlen,
-        char *plain, size_t plainlen)
+cell_from_vterm(const VTermScreen *screen, const VTermScreenCell *from,
+        avim_cell_T *cell)
 {
-    int col;
-    size_t u = 0;
-    size_t p = 0;
+    VTermColor fg = from->fg;
+    VTermColor bg = from->bg;
+    int i, n = 0;
 
-    out[0] = '\0';
-    plain[0] = '\0';
-    for (col = 0; col < cols; ++col)
+    avim_cell_blank(cell);
+    vterm_screen_convert_color_to_rgb(screen, &fg);
+    vterm_screen_convert_color_to_rgb(screen, &bg);
+    cell->fg = (unsigned int)fg.red << 16 | (unsigned int)fg.green << 8
+        | fg.blue;
+    cell->bg = (unsigned int)bg.red << 16 | (unsigned int)bg.green << 8
+        | bg.blue;
+    if (from->attrs.reverse)
     {
-        VTermPos pos;
-        VTermScreenCell cell;
-        char sgr[80];
-        char ch[8];
-        int n, i;
+        unsigned int swap = cell->fg;
 
-        pos.row = row;
-        pos.col = col;
-        memset(&cell, 0, sizeof cell);
-        vterm_screen_get_cell(screen, pos, &cell);
-        if (cell.width == 0)
+        cell->fg = cell->bg;
+        cell->bg = swap;
+    }
+    if (from->attrs.dim)
+        cell->fg = blend(cell->fg, cell->bg);
+    if (from->attrs.conceal)
+        cell->fg = cell->bg;
+    if (from->attrs.bold)
+        cell->attr |= AVIM_ATTR_BOLD;
+    if (from->attrs.italic)
+        cell->attr |= AVIM_ATTR_ITALIC;
+    if (from->attrs.underline)
+        cell->attr |= AVIM_ATTR_UNDERLINE;
+    if (from->attrs.strike)
+        cell->attr |= AVIM_ATTR_STRIKE;
+    for (i = 0; i < VTERM_MAX_CHARS_PER_CELL && from->chars[i] != 0; ++i)
+    {
+        unsigned int c = from->chars[i];
+
+        /* A control character would break the row, and (unsigned)-1 is the
+         * second half of a wide character that was overwritten. */
+        if (c < 0x20 || (c >= 0x7f && c < 0xa0) || c > 0x10ffff)
+            break;
+        n += utf32_utf8(c, cell->text + n);
+    }
+    if (n > 0)
+        cell->len = (unsigned char)n;
+    else
+        cell->text[0] = ' ';
+    cell->width = from->width == 2 ? 2 : 1;
+}
+
+/* Fill "cells" from "cols" cells of the emulator. */
+    static void
+row_from_vterm(const VTermScreen *screen, const VTermScreenCell *from,
+        avim_cell_T *cells, int cols)
+{
+    int col = 0;
+
+    while (col < cols)
+    {
+        /* Most of a row can be empty. */
+        if (col > 0 && from[col].chars[0] == 0
+                && memcmp(from + col, from + col - 1, sizeof *from) == 0)
+        {
+            cells[col] = cells[col - 1];
+            ++col;
             continue;
-        cell_sgr(screen, &cell, sgr, sizeof sgr);
-        n = (int)strlen(sgr);
-        if (u + (size_t)n + 8 < outlen)
-        {
-            memcpy(out + u, sgr, (size_t)n);
-            u += (size_t)n;
         }
-        if (cell.chars[0] == 0 || cell.chars[0] == (unsigned int)-1)
+        cell_from_vterm(screen, from + col, cells + col);
+        if (cells[col].width == 2)
         {
-            ch[0] = ' ';
-            n = 1;
+            if (col + 1 >= cols)
+                cells[col].width = 1;
+            else
+            {
+                cells[col + 1] = cells[col];
+                memset(cells[col + 1].text, 0, sizeof cells[col + 1].text);
+                cells[col + 1].len = 0;
+                cells[col + 1].width = 0;
+                ++col;
+            }
+        }
+        ++col;
+    }
+}
+
+#endif /* FEAT_TERMINAL */
+
+/*
+ * Keys {{{1
+ *
+ * The terminal that aVim runs in is set up by the editor.  It may report keys
+ * in a way that the harness did not ask for.
+ */
+
+/*
+ * Find the next key, mouse event or other sequence in "p".  Returns the
+ * number of bytes and sets "type".  Returns 0 when more bytes are needed.
+ */
+    int
+avim_key_token(const unsigned char *p, int n, int *type)
+{
+    int i;
+
+    if (n <= 0)
+        return 0;
+    if (p[0] >= 0x20 && p[0] != 0x7f)
+    {
+        for (i = 1; i < n && p[i] >= 0x20 && p[i] != 0x7f; ++i)
+            ;
+        *type = AVIM_TOK_TEXT;
+        return i;
+    }
+    if (p[0] != 0x1b)
+    {
+        *type = AVIM_TOK_CTRL;
+        return 1;
+    }
+    if (n < 2)
+        return 0;
+    if (p[1] == 0x1b)
+    {
+        *type = AVIM_TOK_ESC;
+        return 1;
+    }
+    if (p[1] == ']' || p[1] == 'P' || p[1] == '_' || p[1] == '^')
+    {
+        /* An answer that ends in BEL or ESC \. */
+        for (i = 2; i < n; ++i)
+        {
+            if (p[i] == 0x07 && p[1] == ']')
+            {
+                *type = AVIM_TOK_REPLY;
+                return i + 1;
+            }
+            if (p[i] == 0x1b)
+            {
+                if (i + 1 >= n)
+                    return 0;
+                if (p[i + 1] == '\\')
+                {
+                    *type = AVIM_TOK_REPLY;
+                    return i + 2;
+                }
+                /* Not an answer: Alt and this key. */
+                *type = AVIM_TOK_KEY;
+                return 2;
+            }
+        }
+        return 0;
+    }
+    if (p[1] == 'O')
+    {
+        if (n < 3)
+            return 0;
+        *type = AVIM_TOK_KEY;
+        return p[2] >= 0x20 && p[2] < 0x7f ? 3 : 2;
+    }
+    if (p[1] != '[')
+    {
+        /* Alt and a key, which can be more than one byte. */
+        for (i = 2; i < n && i < 5 && p[1] >= 0xc0 && (p[i] & 0xc0) == 0x80;
+                ++i)
+            ;
+        *type = AVIM_TOK_KEY;
+        return i;
+    }
+    if (n < 3)
+        return 0;
+    if (p[2] == 'M')
+    {
+        *type = AVIM_TOK_MOUSE;
+        return n < 6 ? 0 : 6;
+    }
+    for (i = 2; i < n && p[i] >= 0x20 && p[i] < 0x40; ++i)
+        ;
+    if (i >= n)
+        return 0;
+    if (p[i] < 0x40 || p[i] > 0x7e)
+    {
+        /* Not a sequence after all. */
+        *type = AVIM_TOK_KEY;
+        return 2;
+    }
+    *type = AVIM_TOK_KEY;
+    if (p[2] == '<' && (p[i] == 'M' || p[i] == 'm'))
+        *type = AVIM_TOK_MOUSE;
+    else if (p[2] == '?' || p[2] == '>' || p[2] == '=' || p[i] == 't'
+            || p[i] == 'n' || p[i] == 'c' || p[i] == 'y')
+        *type = AVIM_TOK_REPLY;
+    else if (p[i] == 'M' && i > 2)
+        *type = AVIM_TOK_MOUSE;
+    else if ((p[i] == 'I' || p[i] == 'O') && i == 2)
+        *type = AVIM_TOK_FOCUS;
+    else if (p[i] == '~' && i == 5
+            && (memcmp(p + 2, "200", 3) == 0 || memcmp(p + 2, "201", 3) == 0))
+        *type = AVIM_TOK_PASTE;
+    else if (p[i] == 'R' && i > 2)
+    {
+        int row = 0, col = 0;
+
+        /* F3 with a modifier looks like a cursor position in the first
+         * row. */
+        if (sscanf((const char *)p + 2, "%d;%d", &row, &col) == 2
+                && (row != 1 || col < 2 || col > 16))
+            *type = AVIM_TOK_REPLY;
+    }
+    return i + 1;
+}
+
+#define KEY_SHIFT   1
+#define KEY_ALT	    2
+#define KEY_CTRL    4
+
+/*
+ * Get the character and the modifiers from a key that the terminal reports
+ * as "CSI code ; mod u" or "CSI 27 ; mod ; code ~", or that is a control
+ * character.  Returns 0 for any other key, -1 when the key is released.
+ */
+    int
+avim_key_decode(const unsigned char *p, int n, int *code, int *mod)
+{
+    char buf[64];
+    int c = 0, m = 1, event = 1;
+    char *s;
+
+    if (n == 1 && p[0] < 0x20)
+    {
+        if (p[0] == 0x1b || p[0] == '\r' || p[0] == '\t')
+        {
+            *code = p[0];
+            *mod = 0;
         }
         else
         {
-            n = 0;
-            for (i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; ++i)
-                n += utf32_utf8(cell.chars[i], ch + n);
+            *code = p[0] + 0x40;
+            if (*code >= 'A' && *code <= 'Z')
+                *code += 'a' - 'A';
+            *mod = KEY_CTRL;
         }
-        if (u + (size_t)n < outlen)
-        {
-            memcpy(out + u, ch, (size_t)n);
-            u += (size_t)n;
-        }
-        if (p + (size_t)n < plainlen)
-        {
-            memcpy(plain + p, ch, (size_t)n);
-            p += (size_t)n;
-        }
-        if (cell.width == 2)
-            ++col;
+        return 1;
     }
-    if (u < outlen)
-        out[u] = '\0';
-    if (p < plainlen)
-        plain[p] = '\0';
+    if (n < 4 || n >= (int)sizeof buf || p[0] != 0x1b || p[1] != '[')
+        return 0;
+    memcpy(buf, p + 2, (size_t)(n - 2));
+    buf[n - 2] = '\0';
+    if (p[n - 1] == 'u')
+    {
+        c = (int)strtol(buf, &s, 10);
+        if (s == buf)
+            return 0;
+        /* "code:shifted:base" */
+        while (*s == ':' || (*s >= '0' && *s <= '9'))
+            ++s;
+    }
+    else if (p[n - 1] == '~' && strncmp(buf, "27;", 3) == 0)
+    {
+        char *t = strchr(buf + 3, ';');
+
+        if (t == NULL)
+            return 0;
+        c = atoi(t + 1);
+        s = buf + 2;
+    }
+    else
+        return 0;
+    if (*s == ';')
+    {
+        m = (int)strtol(s + 1, &s, 10);
+        if (*s == ':')
+            event = atoi(s + 1);
+    }
+    if (c <= 0)
+        return 0;
+    m = m > 0 ? (m - 1) & 7 : 0;
+    /* xterm reports CTRL-] as code 29 or as code 93, depending on how it is
+     * set up. */
+    if (c < 0x20 && c != 0x1b && c != '\r' && c != '\t' && c != '\b')
+    {
+        c += 0x40;
+        m |= KEY_CTRL;
+    }
+    if ((m & KEY_CTRL) != 0 && c >= 'A' && c <= 'Z')
+        c += 'a' - 'A';
+    *code = c;
+    *mod = m;
+    return event == 3 ? -1 : 1;
 }
 
-#ifndef _WIN32
-
-static VTerm *ag_vt;
-static VTermScreen *ag_screen;
-static int ag_master = -1;
-static int ag_sock = -1;
-static pid_t ag_pid = -1;
+#ifdef FEAT_TERMINAL
+/*
+ * The emulator {{{1
+ */
+static VTerm *ag_vt = NULL;
+static VTermScreen *ag_screen = NULL;
 static int ag_rows = 24;
 static int ag_cols = 80;
-static int ag_dirty = 1;
-static volatile sig_atomic_t ag_chld;
+static int ag_is_shell = 0;
+static int ag_altscreen = 0;
 
-    static void
-ag_on_chld(int sig)
+/* Bytes that wait for the other side to take them.  Nothing blocks on the
+ * harness or on the compositor: each could be waiting for this process. */
+typedef struct
 {
-    (void)sig;
-    ag_chld = 1;
+    char    *buf;
+    size_t  len;
+    size_t  off;
+    size_t  size;
+} ag_queue_T;
+
+static ag_queue_T ag_to_pty;
+static ag_queue_T ag_to_comp;
+
+    static int
+queue_add(ag_queue_T *q, const char *s, size_t n)
+{
+    if (q->off > 0 && (q->off == q->len || q->len + n > q->size))
+    {
+        memmove(q->buf, q->buf + q->off, q->len - q->off);
+        q->len -= q->off;
+        q->off = 0;
+    }
+    if (q->len + n > q->size)
+    {
+        size_t size = q->size < 4096 ? 4096 : q->size;
+        char *grown;
+
+        while (size < q->len + n)
+            size *= 2;
+        grown = realloc(q->buf, size);
+        if (grown == NULL)
+            return 0;
+        q->buf = grown;
+        q->size = size;
+    }
+    memcpy(q->buf + q->len, s, n);
+    q->len += n;
+    return 1;
 }
 
     static int
-ag_write_all(int fd, const char *buf, size_t len)
+queue_empty(const ag_queue_T *q)
 {
-    size_t off = 0;
+    return q->off >= q->len;
+}
 
-    if (fd < 0 || len == 0)
-        return 0;
-    while (off < len)
+/* What the emulator answers and the keys it encodes go to the harness. */
+    static void
+ag_reply(const char *s, size_t len, void *user UNUSED)
+{
+    (void)queue_add(&ag_to_pty, s, len);
+}
+
+/*
+ * Lines that scrolled off the top, the newest last.  Each is an encoded row.
+ */
+#define SB_LINES 10000
+
+static char *sb_line[SB_LINES];
+static int sb_first = 0;
+static int sb_count = 0;
+/* How many lines the panel is scrolled back. */
+static int ag_view = 0;
+
+    static char **
+sb_get(int idx)
+{
+    return &sb_line[(sb_first + idx) % SB_LINES];
+}
+
+static avim_cell_T *ag_cells = NULL;	    /* work space for one row */
+static int ag_cells_size = 0;
+
+    static avim_cell_T *
+ag_cell_space(int cols)
+{
+    if (cols > ag_cells_size)
     {
-        ssize_t n = write(fd, buf + off, len - off);
+        avim_cell_T *grown = realloc(ag_cells,
+                (size_t)cols * sizeof(avim_cell_T));
 
-        if (n < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                fd_set wf;
-                struct timeval tv;
-
-                FD_ZERO(&wf);
-                FD_SET(fd, &wf);
-                tv.tv_sec = 0;
-                tv.tv_usec = 50000;
-                (void)select(fd + 1, NULL, &wf, NULL, &tv);
-                continue;
-            }
-            return -1;
-        }
-        if (n == 0)
-            return -1;
-        off += (size_t)n;
+        if (grown == NULL)
+            return NULL;
+        ag_cells = grown;
+        ag_cells_size = cols;
     }
-    return 0;
+    return ag_cells;
+}
+
+/*
+ * The rows of the emulator, encoded, and the rows the compositor has.
+ * "row_new" is set for a row that has to be encoded again.
+ */
+static char **row_enc = NULL;
+static char **row_sent = NULL;
+static char *row_new = NULL;
+static int row_alloc = 0;
+static int ag_sent_cursor[3] = { -1, -1, -1 };
+static int ag_sent_size[2] = { 0, 0 };
+
+    static void
+rows_all_new(void)
+{
+    if (row_new != NULL)
+        memset(row_new, 1, (size_t)row_alloc);
+}
+
+    static int
+rows_alloc(int rows)
+{
+    char **enc, **sent;
+    char *fresh;
+    int i;
+
+    if (rows > row_alloc)
+    {
+        enc = calloc((size_t)rows, sizeof(char *));
+        sent = calloc((size_t)rows, sizeof(char *));
+        fresh = calloc((size_t)rows, 1);
+        if (enc == NULL || sent == NULL || fresh == NULL)
+        {
+            free(enc);
+            free(sent);
+            free(fresh);
+            return 0;
+        }
+        for (i = 0; i < row_alloc; ++i)
+        {
+            enc[i] = row_enc[i];
+            sent[i] = row_sent[i];
+        }
+        free(row_enc);
+        free(row_sent);
+        free(row_new);
+        row_enc = enc;
+        row_sent = sent;
+        row_new = fresh;
+        row_alloc = rows;
+    }
+    rows_all_new();
+    return 1;
+}
+
+    static int
+ag_damage(VTermRect rect, void *user UNUSED)
+{
+    int row;
+
+    for (row = rect.start_row; row < rect.end_row && row < row_alloc; ++row)
+        if (row >= 0)
+            row_new[row] = 1;
+    return 1;
+}
+
+    static int
+ag_settermprop(VTermProp prop, VTermValue *val, void *user UNUSED)
+{
+    if (prop == VTERM_PROP_ALTSCREEN)
+    {
+        ag_altscreen = val->boolean;
+        ag_view = 0;
+        rows_all_new();
+    }
+    return 1;
+}
+
+    static int
+ag_bell(void *user UNUSED)
+{
+    (void)queue_add(&ag_to_comp, "BELL\n", 5);
+    return 1;
+}
+
+    static int
+ag_pushline(int cols, const VTermScreenCell *cells, void *user UNUSED)
+{
+    avim_cell_T *work = ag_cell_space(cols);
+    char *line;
+
+    if (work == NULL)
+        return 0;
+    /* The blanks at the end are not stored, do not convert all of them. */
+    if (cols > 0 && cells[cols - 1].chars[0] == 0)
+    {
+        cell_from_vterm(ag_screen, cells + cols - 1, work);
+        if (cell_is_blank(work))
+            while (cols > 1 && cells[cols - 2].chars[0] == 0
+                    && memcmp(cells + cols - 1, cells + cols - 2,
+                                                        sizeof *cells) == 0)
+                --cols;
+    }
+    row_from_vterm(ag_screen, cells, work, cols);
+    line = row_encode(work, cols);
+    if (line == NULL)
+        return 0;
+    if (sb_count == SB_LINES)
+    {
+        free(sb_line[sb_first]);
+        sb_line[sb_first] = NULL;
+        sb_first = (sb_first + 1) % SB_LINES;
+        --sb_count;
+    }
+    *sb_get(sb_count++) = line;
+    /* A panel that is scrolled back keeps showing the same lines. */
+    if (ag_view > 0 && ag_view < sb_count)
+        ++ag_view;
+    return 1;
+}
+
+/* A panel that gets taller takes lines back, like other terminals. */
+    static int
+ag_popline(int cols, VTermScreenCell *cells, void *user UNUSED)
+{
+    avim_cell_T *work = ag_cell_space(cols);
+    char **line;
+    int col;
+
+    if (work == NULL || sb_count == 0)
+        return 0;
+    line = sb_get(--sb_count);
+    avim_row_decode(*line, work, cols);
+    free(*line);
+    *line = NULL;
+    if (ag_view > 0)
+        --ag_view;
+    for (col = 0; col < cols; ++col)
+    {
+        const avim_cell_T *from = work + col;
+        VTermScreenCell *to = cells + col;
+        const char *s = from->text;
+        int left = from->len;
+        int i = 0;
+
+        memset(to, 0, sizeof *to);
+        to->width = from->width == 2 ? 2 : 1;
+        while (left > 0 && i < VTERM_MAX_CHARS_PER_CELL)
+        {
+            char ch[8];
+            int n;
+
+            memset(ch, 0, sizeof ch);
+            memcpy(ch, s, (size_t)(left < 4 ? left : 4));
+            n = utf8_len(ch);
+            to->chars[i++] = (uint32_t)utf_ptr2char((char_u *)ch);
+            s += n;
+            left -= n;
+        }
+        if (cell_is_blank(from))
+            to->chars[0] = 0;
+        to->attrs.bold = (from->attr & AVIM_ATTR_BOLD) != 0;
+        to->attrs.italic = (from->attr & AVIM_ATTR_ITALIC) != 0;
+        to->attrs.underline = (from->attr & AVIM_ATTR_UNDERLINE) != 0;
+        to->attrs.strike = (from->attr & AVIM_ATTR_STRIKE) != 0;
+        vterm_color_rgb(&to->fg, (uint8_t)(from->fg >> 16),
+                (uint8_t)(from->fg >> 8), (uint8_t)from->fg);
+        vterm_color_rgb(&to->bg, (uint8_t)(from->bg >> 16),
+                (uint8_t)(from->bg >> 8), (uint8_t)from->bg);
+    }
+    return 1;
+}
+
+    static int
+ag_sb_clear(void *user UNUSED)
+{
+    while (sb_count > 0)
+    {
+        char **line = sb_get(--sb_count);
+
+        free(*line);
+        *line = NULL;
+    }
+    sb_first = 0;
+    ag_view = 0;
+    return 1;
+}
+
+static VTermScreenCallbacks ag_callbacks = {
+    ag_damage,		/* damage */
+    NULL,		/* moverect: the rows are damaged instead */
+    NULL,		/* movecursor */
+    ag_settermprop,	/* settermprop */
+    ag_bell,		/* bell */
+    NULL,		/* resize */
+    ag_pushline,	/* sb_pushline */
+    ag_popline,		/* sb_popline */
+    ag_sb_clear,	/* sb_clear */
+    NULL		/* sb_pushline4 */
+};
+
+    static int
+ag_start_vterm(void)
+{
+    VTermColor fg, bg;
+
+    ag_vt = vterm_new(ag_rows, ag_cols);
+    if (ag_vt == NULL || !rows_alloc(ag_rows))
+        return 0;
+    vterm_set_utf8(ag_vt, 1);
+    vterm_output_set_callback(ag_vt, ag_reply, NULL);
+    ag_screen = vterm_obtain_screen(ag_vt);
+    vterm_screen_set_callbacks(ag_screen, &ag_callbacks, NULL);
+    vterm_screen_enable_altscreen(ag_screen, 1);
+    vterm_color_rgb(&fg, AVIM_CELL_FG >> 16, AVIM_CELL_FG >> 8 & 0xff,
+            AVIM_CELL_FG & 0xff);
+    vterm_color_rgb(&bg, AVIM_CELL_BG >> 16, AVIM_CELL_BG >> 8 & 0xff,
+            AVIM_CELL_BG & 0xff);
+    vterm_screen_set_default_colors(ag_screen, &fg, &bg);
+    vterm_screen_reset(ag_screen, 1);
+    return 1;
+}
+
+/*
+ * Frames {{{1
+ */
+/* Something was written since the last frame. */
+static int ag_dirty = 1;
+static long ag_dirty_since = 0;	    /* the first write */
+static long ag_dirty_last = 0;	    /* the last write */
+
+/* A frame is sent when the harness is quiet for this long, */
+#define FRAME_QUIET 2
+/* and at the latest after this time. */
+#define FRAME_MAX   16
+/* A synchronized update that takes longer is shown anyway. */
+#define SYNC_MAX    500
+
+static unsigned int ag_sync_seen = 0;
+static long ag_sync_since = 0;
+
+static long ag_now(void);
+
+/* Milliseconds since "then".  The clock may have been set back. */
+    static long
+ag_since(long then)
+{
+    long ms = ag_now() - then;
+
+    return ms < 0 ? FRAME_MAX + SYNC_MAX : ms;
 }
 
     static void
-ag_reply(const char *s, size_t len, void *user)
+ag_touch(void)
 {
-    (void)user;
-    if (ag_master >= 0 && len > 0)
-        (void)ag_write_all(ag_master, s, len);
+    long now = ag_now();
+
+    if (!ag_dirty)
+        ag_dirty_since = now;
+    ag_dirty = 1;
+    ag_dirty_last = now;
+}
+
+    static void
+ag_output(const char *s, size_t n)
+{
+    (void)vterm_input_write(ag_vt, s, n);
+    ag_touch();
+}
+
+/*
+ * Encode the rows of the emulator that changed.  While a synchronized update
+ * is open the emulator returns the last complete screen.
+ */
+    static void
+rows_encode(void)
+{
+    VTermScreenCell *from = NULL;
+    int row, col;
+
+    for (row = 0; row < ag_rows && row < row_alloc; ++row)
+    {
+        avim_cell_T *work;
+        char *line;
+
+        if (!row_new[row])
+            continue;
+        if (from == NULL)
+            from = malloc((size_t)ag_cols * sizeof *from);
+        work = ag_cell_space(ag_cols);
+        if (from == NULL || work == NULL)
+            break;
+        for (col = 0; col < ag_cols; ++col)
+        {
+            VTermPos pos;
+
+            pos.row = row;
+            pos.col = col;
+            memset(from + col, 0, sizeof *from);
+            (void)vterm_screen_get_cell(ag_screen, pos, from + col);
+        }
+        row_from_vterm(ag_screen, from, work, ag_cols);
+        line = row_encode(work, ag_cols);
+        if (line == NULL)
+            break;
+        free(row_enc[row]);
+        row_enc[row] = line;
+        row_new[row] = 0;
+    }
+    free(from);
+}
+
+/*
+ * Send what changed since the last frame.
+ */
+    static void
+ag_send_frame(void)
+{
+    char msg[64];
+    int cursor[3];
+    VTermPos pos;
+    int visible;
+    int row, n;
+    int resized = ag_sent_size[0] != ag_rows || ag_sent_size[1] != ag_cols;
+    int begun = 0;
+
+    ag_dirty = 0;
+    rows_encode();
+    if (!vterm_screen_sync_cursor(ag_screen, &pos, &visible))
+    {
+        vterm_state_get_cursorpos(vterm_obtain_state(ag_vt), &pos);
+        visible = vterm_state_get_cursorvisible(vterm_obtain_state(ag_vt));
+    }
+    cursor[0] = pos.row + ag_view;
+    cursor[1] = pos.col;
+    cursor[2] = visible && cursor[0] < ag_rows;
+
+    for (row = 0; row < ag_rows && row < row_alloc; ++row)
+    {
+        const char *line = row < ag_view ? *sb_get(sb_count - ag_view + row)
+            : row_enc[row - ag_view];
+        char *copy;
+
+        if (line == NULL)
+            line = "";
+        if (!resized && row_sent[row] != NULL
+                && strcmp(row_sent[row], line) == 0)
+            continue;
+        copy = malloc(strlen(line) + 1);
+        if (copy == NULL)
+            continue;
+        strcpy(copy, line);
+        free(row_sent[row]);
+        row_sent[row] = copy;
+        if (!begun)
+        {
+            n = sprintf(msg, "BEGINFRAME %d %d\n", ag_rows, ag_cols);
+            (void)queue_add(&ag_to_comp, msg, (size_t)n);
+            begun = 1;
+        }
+        n = sprintf(msg, "ROW %d ", row);
+        (void)queue_add(&ag_to_comp, msg, (size_t)n);
+        (void)queue_add(&ag_to_comp, line, strlen(line));
+        (void)queue_add(&ag_to_comp, "\n", 1);
+    }
+    if (memcmp(cursor, ag_sent_cursor, sizeof cursor) != 0 || begun)
+    {
+        memcpy(ag_sent_cursor, cursor, sizeof cursor);
+        n = sprintf(msg, "CURSOR %d %d %d\n%s", cursor[0], cursor[1],
+                cursor[2], begun ? "ENDFRAME\n" : "");
+        (void)queue_add(&ag_to_comp, msg, (size_t)n);
+    }
+    ag_sent_size[0] = ag_rows;
+    ag_sent_size[1] = ag_cols;
+}
+
+/*
+ * Send a frame when it is time to.  Returns the number of milliseconds until
+ * this has to be called again, -1 when there is nothing to wait for.
+ */
+    static long
+ag_publish(void)
+{
+    long wait = -1;
+
+    if (vterm_screen_sync_active(ag_screen))
+    {
+        if (vterm_screen_sync_count(ag_screen) != ag_sync_seen)
+        {
+            ag_sync_seen = vterm_screen_sync_count(ag_screen);
+            ag_sync_since = ag_now();
+        }
+        if (ag_since(ag_sync_since) >= SYNC_MAX)
+        {
+            /* The end never came.  Do not freeze the panel. */
+            vterm_screen_sync_end(ag_screen);
+            ag_touch();
+        }
+        else
+            wait = SYNC_MAX - ag_since(ag_sync_since);
+    }
+    /* The compositor is behind.  Send the newest screen when it is not. */
+    if (!ag_dirty || !queue_empty(&ag_to_comp))
+        return wait;
+    /* An open update means that the screen before it is complete.  Otherwise
+     * wait for a pause, so that half a redraw is not shown. */
+    if (vterm_screen_sync_active(ag_screen)
+            || ag_since(ag_dirty_last) >= FRAME_QUIET
+            || ag_since(ag_dirty_since) >= FRAME_MAX)
+    {
+        ag_send_frame();
+        return wait;
+    }
+    return FRAME_QUIET - ag_since(ag_dirty_last);
+}
+
+/* Scroll the panel back ("lines" is positive) or forward. */
+    static void
+ag_scroll(int lines)
+{
+    int view = ag_view + lines;
+
+    if (view > sb_count)
+        view = sb_count;
+    if (view < 0)
+        view = 0;
+    if (view != ag_view)
+    {
+        ag_view = view;
+        ag_touch();
+    }
+}
+
+/* Take the new size.  Returns 0 when it is the size there is already: the
+ * harness must not redraw for that. */
+    static int
+ag_set_size(int rows, int cols)
+{
+    if (rows < 1)
+        rows = 1;
+    if (cols < 1)
+        cols = 1;
+    if (rows == ag_rows && cols == ag_cols)
+        return 0;
+    if (!rows_alloc(rows))
+        return 0;
+    ag_view = 0;
+    ag_rows = rows;
+    ag_cols = cols;
+    if (ag_vt != NULL)
+    {
+        vterm_set_size(ag_vt, rows, cols);
+        vterm_get_size(ag_vt, &ag_rows, &ag_cols);
+    }
+    rows_all_new();
+    ag_touch();
+    return 1;
+}
+
+/*
+ * Input {{{1
+ */
+/* Whether the harness asked for a report of keys with modifiers. */
+    static int
+ag_wants_mods(void)
+{
+    return vterm_is_modify_other_keys(ag_vt) || vterm_is_kitty_keyboard(ag_vt);
+}
+
+/*
+ * Give the harness a key that the terminal reported with its modifiers.  A
+ * harness that did not ask for that gets what a plain terminal sends.
+ */
+    static void
+ag_mod_key(int code, int mod)
+{
+    char out[8];
+    int n = 0;
+
+    if (ag_wants_mods())
+    {
+        VTermKey key = code == '\r' ? VTERM_KEY_ENTER
+            : code == '\t' ? VTERM_KEY_TAB
+            : code == 0x1b ? VTERM_KEY_ESCAPE
+            : code == 0x7f || code == '\b' ? VTERM_KEY_BACKSPACE
+            : VTERM_KEY_NONE;
+
+        if (key != VTERM_KEY_NONE)
+            vterm_keyboard_key(ag_vt, key, (VTermModifier)mod);
+        else
+            vterm_keyboard_unichar(ag_vt, (uint32_t)code, (VTermModifier)mod);
+        return;
+    }
+    if (code == '\t' && (mod & KEY_SHIFT) != 0)
+    {
+        ag_reply("\033[Z", 3, NULL);
+        return;
+    }
+    /* Shift-Enter and CTRL-Enter are a line break in a harness, where Enter
+     * sends the message.  ESC CR is how that is typed in a terminal that
+     * cannot report them.  In a shell it would be another command. */
+    if ((mod & KEY_ALT) != 0 || (code == '\r' && mod != 0 && !ag_is_shell))
+        out[n++] = 0x1b;
+    if (code == 0x7f && (mod & KEY_CTRL) != 0)
+        code = '\b';
+    else if ((mod & KEY_CTRL) != 0)
+    {
+        if (code == ' ' || code == '2')
+            code = 0;
+        else if (code == '/' || code == '7')
+            code = 0x1f;
+        else if (code == '?' || code == '8')
+            code = 0x7f;
+        else if (code >= '3' && code <= '6')
+            code = code - '3' + 0x1b;
+        else if (code >= '@' && code < 0x7f)
+            code &= 0x1f;
+    }
+    else if ((mod & KEY_SHIFT) != 0 && code >= 'a' && code <= 'z')
+        code -= 'a' - 'A';
+    n += utf32_utf8((unsigned int)code, out + n);
+    ag_reply(out, (size_t)n, NULL);
+}
+
+    static void
+ag_mouse(const unsigned char *p, int n)
+{
+    char buf[48];
+    int btn, col, row, button, wheel;
+    int mod = 0;
+    VTermMouseState state;
+
+    if (n < 6 || n >= (int)sizeof buf || p[2] != '<')
+        return;
+    memcpy(buf, p, (size_t)n);
+    buf[n] = '\0';
+    if (sscanf(buf + 3, "%d;%d;%d", &btn, &col, &row) != 3)
+        return;
+    wheel = (btn & 0x40) != 0;
+    vterm_state_get_mousestate(vterm_obtain_state(ag_vt), &state);
+    if (state.flags == 0)
+    {
+        if (!wheel)
+        {
+#ifdef _WIN32
+            /* ConPTY does not pass on that the program wants the mouse. */
+            ag_reply((const char *)p, (size_t)n, NULL);
+#endif
+            return;
+        }
+        if ((btn & 3) > 1)
+            return;
+        if (ag_altscreen)
+        {
+            /* There is nothing to scroll back to.  Other terminals send
+             * arrow keys. */
+            int i;
+
+            for (i = 0; i < 3; ++i)
+                vterm_keyboard_key(ag_vt, (btn & 1) != 0 ? VTERM_KEY_DOWN
+                        : VTERM_KEY_UP, VTERM_MOD_NONE);
+        }
+        else
+            ag_scroll((btn & 1) != 0 ? -3 : 3);
+        return;
+    }
+    if ((btn & 4) != 0)
+        mod |= VTERM_MOD_SHIFT;
+    if ((btn & 8) != 0)
+        mod |= VTERM_MOD_ALT;
+    if ((btn & 16) != 0)
+        mod |= VTERM_MOD_CTRL;
+    vterm_mouse_move(ag_vt, row - 1, col - 1, (VTermModifier)mod);
+    if ((btn & 0x20) != 0)
+        return;
+    button = (btn & 3) + (wheel ? 4 : 1);
+    if (wheel || button < 4)
+        vterm_mouse_button(ag_vt, button, p[n - 1] == 'M',
+                (VTermModifier)mod);
+}
+
+/*
+ * Give the harness one key, mouse event or other token.
+ */
+    static void
+ag_token(const unsigned char *p, int n, int type)
+{
+    int code, mod, got;
+
+    if (type == AVIM_TOK_MOUSE)
+    {
+        ag_mouse(p, n);
+        return;
+    }
+    if (type == AVIM_TOK_FOCUS)
+    {
+        /* These do nothing when the harness did not ask for them. */
+        if (p[2] == 'I')
+            vterm_state_focus_in(vterm_obtain_state(ag_vt));
+        else
+            vterm_state_focus_out(vterm_obtain_state(ag_vt));
+        return;
+    }
+    if (type == AVIM_TOK_REPLY)
+        return;
+    if (type == AVIM_TOK_KEY && !ag_altscreen && n == 6
+            && (memcmp(p, "\033[5;2~", 6) == 0
+                || memcmp(p, "\033[6;2~", 6) == 0))
+    {
+        /* Shift-PageUp and Shift-PageDown */
+        int page = ag_rows > 2 ? ag_rows - 1 : 1;
+
+        ag_scroll(p[2] == '5' ? page : -page);
+        return;
+    }
+    /* Typing shows the end again. */
+    ag_scroll(-ag_view);
+    if (type == AVIM_TOK_PASTE)
+    {
+        if (p[4] == '0')
+            vterm_keyboard_start_paste(ag_vt);
+        else
+            vterm_keyboard_end_paste(ag_vt);
+        return;
+    }
+    if (type == AVIM_TOK_ESC || (type == AVIM_TOK_CTRL && p[0] == 0x1b))
+    {
+        vterm_keyboard_key(ag_vt, VTERM_KEY_ESCAPE, VTERM_MOD_NONE);
+        return;
+    }
+    if (type == AVIM_TOK_KEY)
+    {
+        if (n == 3 && (p[1] == '[' || p[1] == 'O')
+                && vim_strchr((char_u *)"ABCDHF", p[2]) != NULL)
+        {
+            /* The harness chooses between CSI and SS3. */
+            VTermKey key = p[2] == 'A' ? VTERM_KEY_UP
+                : p[2] == 'B' ? VTERM_KEY_DOWN
+                : p[2] == 'C' ? VTERM_KEY_RIGHT
+                : p[2] == 'D' ? VTERM_KEY_LEFT
+                : p[2] == 'H' ? VTERM_KEY_HOME : VTERM_KEY_END;
+
+            vterm_keyboard_key(ag_vt, key, VTERM_MOD_NONE);
+            return;
+        }
+        got = avim_key_decode(p, n, &code, &mod);
+        if (got > 0)
+            ag_mod_key(code, mod);
+        if (got != 0)
+            return;
+    }
+    ag_reply((const char *)p, (size_t)n, NULL);
+}
+
+/*
+ * Keys from the compositor.  A paste is passed on as it is, up to the token
+ * that ends it.
+ */
+static int ag_pasting = 0;
+
+    static void
+ag_keys(const unsigned char *p, int n)
+{
+    while (n > 0)
+    {
+        int type = AVIM_TOK_TEXT;
+        int len;
+
+        if (ag_pasting)
+        {
+            for (len = 0; len < n && p[len] != 0x1b; ++len)
+                ;
+            if (len == 0 && n >= 6 && memcmp(p, "\033[201~", 6) == 0)
+            {
+                len = 6;
+                ag_pasting = 0;
+                type = AVIM_TOK_PASTE;
+            }
+            else if (len == 0)
+                len = 1;
+            if (type == AVIM_TOK_PASTE)
+                ag_token(p, len, type);
+            else
+                ag_reply((const char *)p, (size_t)len, NULL);
+        }
+        else
+        {
+            len = avim_key_token(p, n, &type);
+            if (len <= 0)
+            {
+                /* The compositor gave up waiting for the rest. */
+                len = n;
+                type = n == 1 ? AVIM_TOK_ESC : AVIM_TOK_TEXT;
+            }
+            if (type == AVIM_TOK_PASTE && p[4] == '0')
+                ag_pasting = 1;
+            ag_token(p, len, type);
+        }
+        p += len;
+        n -= len;
+    }
+}
+
+static void ag_stop_child(void);
+static void ag_resize_child(void);
+
+    static void
+ag_handle_line(char *line)
+{
+    int a = 0, b = 0;
+
+    if (sscanf(line, "RESIZE %d %d", &a, &b) == 2)
+    {
+        if (ag_set_size(a, b))
+            ag_resize_child();
+    }
+    else if (strcmp(line, "BOTTOM") == 0)
+        ag_scroll(-ag_view);
+    else if (strcmp(line, "STOP") == 0)
+        ag_stop_child();
+}
+
+/* Bytes from the compositor: lines, and "KEY n" that n bytes follow. */
+    static void
+ag_feed(const char *buf, int n)
+{
+    static char line[256];
+    static int line_len = 0;
+    static char keys[AG_BUF];
+    static int key_need = 0;
+    static int key_got = 0;
+    int i;
+
+    for (i = 0; i < n; ++i)
+    {
+        if (key_need > 0)
+        {
+            keys[key_got++] = buf[i];
+            if (key_got == key_need)
+            {
+                ag_keys((unsigned char *)keys, key_got);
+                key_need = 0;
+            }
+            continue;
+        }
+        if (buf[i] != '\n')
+        {
+            if (line_len + 1 < (int)sizeof line)
+                line[line_len++] = buf[i];
+            continue;
+        }
+        line[line_len] = '\0';
+        line_len = 0;
+        if (strncmp(line, "KEY ", 4) == 0)
+        {
+            key_need = atoi(line + 4);
+            key_got = 0;
+            if (key_need < 0 || key_need > (int)sizeof keys)
+                key_need = 0;
+        }
+        else
+            ag_handle_line(line);
+    }
+}
+
+    static void
+ag_read_env(void)
+{
+    const char *rows_s = getenv("AVIM_AGENT_ROWS");
+    const char *cols_s = getenv("AVIM_AGENT_COLS");
+    const char *role = getenv("AVIM_HELPER_ROLE");
+
+    if (rows_s != NULL && atoi(rows_s) > 0)
+        ag_rows = atoi(rows_s);
+    if (cols_s != NULL && atoi(cols_s) > 0)
+        ag_cols = atoi(cols_s);
+    ag_is_shell = role != NULL && strcmp(role, "shell") == 0;
+}
+
+/* The harness has ended.  Show the last of what it wrote and tell how it
+ * ended. */
+    static void
+ag_send_exit(int status)
+{
+    char msg[64];
+    int n;
+
+    if (ag_vt != NULL)
+    {
+        vterm_screen_sync_end(ag_screen);
+        ag_view = 0;
+        ag_send_frame();
+    }
+    n = sprintf(msg, "EXIT %d\n", status);
+    (void)queue_add(&ag_to_comp, msg, (size_t)n);
+}
+
+    static int
+ag_hello(char *buf, size_t len)
+{
+    const char *token = getenv("AVIM_COMP_TOKEN");
+
+    if (token == NULL)
+        return 0;
+    return vim_snprintf(buf, len, "HELLO %s %s\n",
+            ag_is_shell ? "shell" : "agent", token);
+}
+
+/*
+ * Processes, ptys and sockets {{{1
+ */
+#ifndef _WIN32
+
+static int ag_master = -1;
+static int ag_sock = -1;
+static pid_t ag_pid = -1;
+static volatile sig_atomic_t ag_chld;
+
+    static void
+ag_on_chld(int sig UNUSED)
+{
+    ag_chld = 1;
+}
+
+    static long
+ag_now(void)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    return (long)tv.tv_sec * 1000 + (long)(tv.tv_usec / 1000);
+}
+
+/* Write what "fd" takes now.  Returns 0 when it is closed. */
+    static int
+queue_flush(ag_queue_T *q, int fd)
+{
+    while (fd >= 0 && !queue_empty(q))
+    {
+        ssize_t n = write(fd, q->buf + q->off, q->len - q->off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 1;
+        if (n <= 0)
+            return 0;
+        q->off += (size_t)n;
+    }
+    return 1;
 }
 
     static int
 ag_connect(void)
 {
     const char *port_s = getenv("AVIM_COMP_PORT");
-    const char *token = getenv("AVIM_COMP_TOKEN");
     struct sockaddr_in addr;
     int fd;
     char hello[128];
-    int port;
+    int port, len;
 
-    if (port_s == NULL || token == NULL)
+    if (port_s == NULL)
         return -1;
     port = atoi(port_s);
-    if (port <= 0)
+    len = ag_hello(hello, sizeof hello);
+    if (port <= 0 || len <= 0)
         return -1;
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -273,37 +1578,33 @@ ag_connect(void)
         return -1;
     }
     {
-        const char *role = getenv("AVIM_HELPER_ROLE");
+        int on = 1;
 
-        if (role != NULL && strcmp(role, "shell") == 0)
-            snprintf(hello, sizeof hello, "HELLO shell %s\n", token);
-        else
-            snprintf(hello, sizeof hello, "HELLO agent %s\n", token);
+        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     }
-    {
-        size_t off = 0;
-        size_t hlen = strlen(hello);
-
-        while (off < hlen)
-        {
-            ssize_t n = write(fd, hello + off, hlen - off);
-
-            if (n < 0)
-            {
-                if (errno == EINTR)
-                    continue;
-                close(fd);
-                return -1;
-            }
-            if (n == 0)
-            {
-                close(fd);
-                return -1;
-            }
-            off += (size_t)n;
-        }
-    }
+    (void)queue_add(&ag_to_comp, hello, (size_t)len);
     return fd;
+}
+
+/*
+ * The environment of the harness.  It runs in the emulator, not in the
+ * terminal that aVim runs in, so $TERM has to name what the emulator does.
+ * The connection to the compositor is not for programs that run in a panel.
+ */
+    static void
+ag_child_env(void)
+{
+    static const char *const gone[] = {
+        "AVIM_COMP_PORT", "AVIM_COMP_TOKEN", "AVIM_AGENT_ROWS",
+        "AVIM_AGENT_COLS", "AVIM_AGENT_CMD", "AVIM_HELPER_ROLE",
+        "LINES", "COLUMNS", NULL
+    };
+    int i;
+
+    for (i = 0; gone[i] != NULL; ++i)
+        unsetenv(gone[i]);
+    setenv("TERM", "xterm-256color", 1);
+    setenv("COLORTERM", "truecolor", 1);
 }
 
     static int
@@ -346,6 +1647,7 @@ ag_open_pty(int rows, int cols)
         shell = "/bin/sh";
     if (cmd == NULL)
         cmd = "";
+    signal(SIGCHLD, ag_on_chld);
     ag_pid = fork();
     if (ag_pid < 0)
     {
@@ -355,6 +1657,8 @@ ag_open_pty(int rows, int cols)
     }
     if (ag_pid == 0)
     {
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
         (void)setsid();
         (void)ioctl(s, TIOCSCTTY, 0);
         (void)dup2(s, 0);
@@ -363,14 +1667,13 @@ ag_open_pty(int rows, int cols)
         if (s > 2)
             close(s);
         close(m);
-        {
-            const char *role = getenv("AVIM_HELPER_ROLE");
-
-            if (role != NULL && strcmp(role, "shell") == 0)
-                execl(shell, shell, (char *)NULL);
-            else
-                execl(shell, shell, "-c", cmd, (char *)NULL);
-        }
+        if (ag_sock >= 0)
+            close(ag_sock);
+        ag_child_env();
+        if (ag_is_shell)
+            execl(shell, shell, (char *)NULL);
+        else
+            execl(shell, shell, "-c", cmd, (char *)NULL);
         _exit(127);
     }
     close(s);
@@ -379,156 +1682,107 @@ ag_open_pty(int rows, int cols)
 }
 
     static void
-ag_send_frame(void)
-{
-    char line[AG_BUF];
-    char plain[AG_BUF];
-    char msg[AG_BUF + 64];
-    VTermPos cur;
-    int r;
-    int n;
-
-    if (ag_sock < 0 || ag_screen == NULL)
-        return;
-    n = snprintf(msg, sizeof msg, "BEGINFRAME %d %d\n", ag_rows, ag_cols);
-    if (ag_write_all(ag_sock, msg, (size_t)n) < 0)
-        return;
-    for (r = 0; r < ag_rows; ++r)
-    {
-        row_payload(ag_screen, r, ag_cols, line, sizeof line, plain, sizeof plain);
-        n = snprintf(msg, sizeof msg, "ROW %d %s\n", r, line);
-        if (ag_write_all(ag_sock, msg, (size_t)n) < 0)
-            return;
-        n = snprintf(msg, sizeof msg, "TEXT %d %s\n", r, plain);
-        if (ag_write_all(ag_sock, msg, (size_t)n) < 0)
-            return;
-    }
-    vterm_state_get_cursorpos(vterm_obtain_state(ag_vt), &cur);
-    n = snprintf(msg, sizeof msg, "CURSOR %d %d %d\nENDFRAME\n", cur.row, cur.col,
-            vterm_state_get_cursorvisible(vterm_obtain_state(ag_vt)) ? 1 : 0);
-    if (ag_write_all(ag_sock, msg, (size_t)n) < 0)
-        return;
-    ag_dirty = 0;
-}
-
-    static void
-ag_resize(int rows, int cols)
+ag_resize_child(void)
 {
     struct winsize ws;
 
-    if (rows < 1)
-        rows = 1;
-    if (cols < 1)
-        cols = 1;
-    ag_rows = rows;
-    ag_cols = cols;
-    if (ag_vt != NULL)
-        vterm_set_size(ag_vt, rows, cols);
-    if (ag_master >= 0)
-    {
-        ws.ws_row = (unsigned short)rows;
-        ws.ws_col = (unsigned short)cols;
-        ws.ws_xpixel = 0;
-        ws.ws_ypixel = 0;
-        ioctl(ag_master, TIOCSWINSZ, &ws);
-        if (ag_pid > 1)
-            kill(ag_pid, SIGWINCH);
-    }
-    ag_dirty = 1;
+    if (ag_master < 0)
+        return;
+    memset(&ws, 0, sizeof ws);
+    ws.ws_row = (unsigned short)ag_rows;
+    ws.ws_col = (unsigned short)ag_cols;
+    /* This sends SIGWINCH to the program in the foreground. */
+    ioctl(ag_master, TIOCSWINSZ, &ws);
 }
 
-    static int ag_key_need = 0;
-    static char ag_key_buf[AG_BUF];
-    static int ag_key_got = 0;
-
     static void
-ag_handle_line(char *line)
+ag_stop_child(void)
 {
-    if (strncmp(line, "RESIZE ", 7) == 0)
-    {
-        int rows = 0, cols = 0;
+    if (ag_pid > 1)
+        kill(ag_pid, SIGTERM);
+}
 
-        if (sscanf(line + 7, "%d %d", &rows, &cols) == 2)
-            ag_resize(rows, cols);
-    }
-    else if (strncmp(line, "KEY ", 4) == 0)
-    {
-        int n = atoi(line + 4);
+/*
+ * Read what the harness wrote, not more than "max" bytes: a program that
+ * never stops writing must not keep the keys and the screen waiting.
+ * Returns 0 when the pty is closed.
+ */
+    static int
+ag_read_pty(size_t max)
+{
+    static char buf[AG_BUF];
+    size_t total = 0;
 
-        if (n < 0)
-            n = 0;
-        if (n > AG_BUF)
-            n = AG_BUF;
-        ag_key_need = n;
-        ag_key_got = 0;
-        if (n == 0)
-            ag_key_need = 0;
-    }
-    else if (strcmp(line, "STOP") == 0)
+    while (total < max)
     {
-        if (ag_pid > 1)
-            kill(ag_pid, SIGTERM);
+        ssize_t n = read(ag_master, buf, sizeof buf);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 1;
+        if (n <= 0)
+            return 0;
+        ag_output(buf, (size_t)n);
+        total += (size_t)n;
+    }
+    return 1;
+}
+
+/* Returns 0 when the compositor is gone. */
+    static int
+ag_read_sock(void)
+{
+    static char buf[AG_BUF];
+
+    for (;;)
+    {
+        ssize_t n = read(ag_sock, buf, sizeof buf);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 1;
+        if (n <= 0)
+            return 0;
+        ag_feed(buf, (int)n);
     }
 }
 
     static void
 agent_unix(void)
 {
-    const char *rows_s = getenv("AVIM_AGENT_ROWS");
-    const char *cols_s = getenv("AVIM_AGENT_COLS");
-    char inbuf[AG_BUF];
-    char line[AG_BUF];
-    int line_len = 0;
     int status = 1;
+    int pty_open = 1;
+    int i;
 
-    if (rows_s != NULL)
-        ag_rows = atoi(rows_s);
-    if (cols_s != NULL)
-        ag_cols = atoi(cols_s);
-    if (ag_rows < 1)
-        ag_rows = 1;
-    if (ag_cols < 1)
-        ag_cols = 1;
-
+    signal(SIGPIPE, SIG_IGN);
+    ag_read_env();
     ag_sock = ag_connect();
     if (ag_sock < 0)
         exit(127);
+    if (!ag_start_vterm())
+        exit(127);
     if (ag_open_pty(ag_rows, ag_cols) != 0)
         exit(127);
-
-    ag_vt = vterm_new(ag_rows, ag_cols);
-    if (ag_vt == NULL)
-        exit(127);
-    vterm_set_utf8(ag_vt, 1);
-    vterm_output_set_callback(ag_vt, ag_reply, NULL);
-    ag_screen = vterm_obtain_screen(ag_vt);
-    vterm_screen_enable_altscreen(ag_screen, 1);
-    {
-        VTermColor fg, bg;
-
-        vterm_color_rgb(&fg, 240, 240, 240);
-        vterm_color_rgb(&bg, 0x16, 0x18, 0x1d);
-        vterm_screen_set_default_colors(ag_screen, &fg, &bg);
-    }
-    vterm_screen_reset(ag_screen, 1);
-
-    signal(SIGCHLD, ag_on_chld);
     fcntl(ag_master, F_SETFL, fcntl(ag_master, F_GETFL) | O_NONBLOCK);
     fcntl(ag_sock, F_SETFL, fcntl(ag_sock, F_GETFL) | O_NONBLOCK);
 
     while (ag_pid > 0)
     {
-        fd_set rf;
-        int maxfd = ag_master;
+        fd_set rf, wf;
+        int maxfd = ag_sock;
         struct timeval tv;
+        long wait;
         int pr;
 
         if (ag_chld)
         {
             int st = 0;
-            pid_t w = waitpid(ag_pid, &st, WNOHANG);
+            pid_t w;
 
             ag_chld = 0;
+            w = waitpid(ag_pid, &st, WNOHANG);
             if (w == ag_pid)
             {
                 if (WIFEXITED(st))
@@ -539,145 +1793,65 @@ agent_unix(void)
                 break;
             }
         }
+        wait = ag_publish();
+        if (!queue_flush(&ag_to_comp, ag_sock))
+            break;
+        if (!queue_flush(&ag_to_pty, ag_master))
+            pty_open = 0;
+
         FD_ZERO(&rf);
-        FD_SET(ag_master, &rf);
+        FD_ZERO(&wf);
         FD_SET(ag_sock, &rf);
-        if (ag_sock > maxfd)
-            maxfd = ag_sock;
+        if (!queue_empty(&ag_to_comp))
+            FD_SET(ag_sock, &wf);
+        if (pty_open)
+        {
+            FD_SET(ag_master, &rf);
+            if (!queue_empty(&ag_to_pty))
+                FD_SET(ag_master, &wf);
+            if (ag_master > maxfd)
+                maxfd = ag_master;
+        }
+        /* SIGCHLD can arrive just before select(). */
+        if (wait < 0 || wait > 250)
+            wait = 250;
         tv.tv_sec = 0;
-        tv.tv_usec = 50000;
-        pr = select(maxfd + 1, &rf, NULL, NULL, &tv);
+        tv.tv_usec = (int)wait * 1000;
+        pr = select(maxfd + 1, &rf, &wf, NULL, &tv);
         if (pr < 0)
         {
             if (errno == EINTR)
                 continue;
             break;
         }
-        if (FD_ISSET(ag_master, &rf))
-        {
-            for (;;)
-            {
-                ssize_t n = read(ag_master, inbuf, sizeof inbuf);
-
-                if (n > 0)
-                {
-                    vterm_input_write(ag_vt, inbuf, (size_t)n);
-                    ag_dirty = 1;
-                    continue;
-                }
-                if (n < 0 && errno == EINTR)
-                    continue;
-                break;
-            }
-        }
-        if (FD_ISSET(ag_sock, &rf))
-        {
-            int sock_closed = 0;
-
-            for (;;)
-            {
-                ssize_t n = read(ag_sock, inbuf, sizeof inbuf);
-                int i;
-
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK
-                            || errno == EINTR))
-                    break;
-                if (n <= 0)
-                {
-                    sock_closed = 1;
-                    break;
-                }
-                for (i = 0; i < (int)n; ++i)
-                {
-                    if (ag_key_need > 0)
-                    {
-                        ag_key_buf[ag_key_got++] = inbuf[i];
-                        if (ag_key_got >= ag_key_need)
-                        {
-                            if (ag_master >= 0
-                                    && ag_write_all(ag_master, ag_key_buf,
-                                        (size_t)ag_key_need) < 0)
-                                break;
-                            ag_key_need = 0;
-                            ag_key_got = 0;
-                        }
-                        continue;
-                    }
-                    if (inbuf[i] == '\n')
-                    {
-                        line[line_len] = '\0';
-                        ag_handle_line(line);
-                        line_len = 0;
-                    }
-                    else if (line_len + 1 < (int)sizeof line)
-                        line[line_len++] = inbuf[i];
-                }
-            }
-            if (sock_closed)
-                break;
-        }
-        /* Publish after the pty goes quiet, so a redraw that is still
-         * arriving is not painted half-finished.  Keys still wake the wait.
-         * A continuous burst is published within 16 ms. */
-        if (ag_dirty && !vterm_screen_sync_active(ag_screen))
-        {
-            struct timeval began, now;
-            int ready = 0;
-
-            gettimeofday(&began, NULL);
-            while (!ready)
-            {
-                fd_set cf;
-                int cmax = ag_master;
-                struct timeval tv;
-                long elapsed;
-
-                FD_ZERO(&cf);
-                FD_SET(ag_master, &cf);
-                FD_SET(ag_sock, &cf);
-                if (ag_sock > cmax)
-                    cmax = ag_sock;
-                tv.tv_sec = 0;
-                tv.tv_usec = 2000;
-                pr = select(cmax + 1, &cf, NULL, NULL, &tv);
-                gettimeofday(&now, NULL);
-                elapsed = (long)(now.tv_sec - began.tv_sec) * 1000
-                    + (now.tv_usec - began.tv_usec) / 1000;
-                if (pr > 0 && FD_ISSET(ag_sock, &cf))
-                    break;
-                if (pr > 0 && FD_ISSET(ag_master, &cf))
-                {
-                    for (;;)
-                    {
-                        ssize_t n = read(ag_master, inbuf, sizeof inbuf);
-
-                        if (n > 0)
-                        {
-                            vterm_input_write(ag_vt, inbuf, (size_t)n);
-                            ag_dirty = 1;
-                            continue;
-                        }
-                        if (n < 0 && errno == EINTR)
-                            continue;
-                        break;
-                    }
-                    if (elapsed < 16)
-                        continue;
-                }
-                if (pr == 0 || pr < 0 || elapsed >= 16)
-                    ready = 1;
-            }
-            if (ready && !vterm_screen_sync_active(ag_screen))
-                ag_send_frame();
-        }
+        if (pr == 0)
+            ag_chld = 1;
+        if (pr > 0 && FD_ISSET(ag_sock, &rf) && !ag_read_sock())
+            break;
+        /* A closed pty is not the end, the exit status still comes. */
+        if (pr > 0 && pty_open && FD_ISSET(ag_master, &rf)
+                && !ag_read_pty(4 * AG_BUF))
+            pty_open = 0;
     }
 
+    if (ag_pid <= 0)
     {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "EXIT %d\n", status);
+        if (pty_open)
+            (void)ag_read_pty(64 * AG_BUF);
+        ag_send_exit(status);
+        for (i = 0; i < 100 && !queue_empty(&ag_to_comp); ++i)
+        {
+            struct timeval tv;
+            fd_set wf;
 
-        if (ag_write_all(ag_sock, msg, (size_t)n) < 0)
-            status = 1;
+            if (!queue_flush(&ag_to_comp, ag_sock))
+                break;
+            FD_ZERO(&wf);
+            FD_SET(ag_sock, &wf);
+            tv.tv_sec = 0;
+            tv.tv_usec = 20000;
+            (void)select(ag_sock + 1, NULL, &wf, NULL, &tv);
+        }
     }
     if (ag_vt != NULL)
         vterm_free(ag_vt);
@@ -698,19 +1872,26 @@ typedef void (WINAPI *fn_close_pseudo_console)(HPCON);
 static fn_create_pseudo_console pCreatePseudoConsole;
 static fn_resize_pseudo_console pResizePseudoConsole;
 static fn_close_pseudo_console pClosePseudoConsole;
-static VTerm *ag_vt;
-static VTermScreen *ag_screen;
 static HANDLE ag_in = NULL;
 static HANDLE ag_out = NULL;
 static HPCON ag_hpc = NULL;
 static HANDLE ag_proc = NULL;
 static SOCKET ag_sock = INVALID_SOCKET;
-static int ag_rows = 24;
-static int ag_cols = 80;
-static int ag_dirty = 1;
-static int ag_key_need = 0;
-static char ag_key_buf[AG_BUF];
-static int ag_key_got = 0;
+static HANDLE ag_sock_event = NULL;
+
+/* A pipe cannot be waited for.  A thread reads it and tells when there is
+ * something in "ag_got". */
+static HANDLE ag_got_event = NULL;
+static HANDLE ag_took_event = NULL;
+static char ag_got[AG_BUF];
+static volatile DWORD ag_got_len = 0;
+static volatile int ag_got_closed = 0;
+
+    static long
+ag_now(void)
+{
+    return (long)(GetTickCount() & 0x7fffffff);
+}
 
     static int
 load_conpty(void)
@@ -729,68 +1910,76 @@ load_conpty(void)
         && pClosePseudoConsole != NULL;
 }
 
-    static void
-ag_reply(const char *s, size_t len, void *user)
+    static DWORD WINAPI
+ag_reader(LPVOID arg UNUSED)
 {
-    DWORD wrote = 0;
+    for (;;)
+    {
+        DWORD n = 0;
 
-    (void)user;
-    if (ag_in != NULL && len > 0)
-        WriteFile(ag_in, s, (DWORD)len, &wrote, NULL);
+        if (!ReadFile(ag_out, ag_got, sizeof ag_got, &n, NULL) || n == 0)
+            break;
+        ag_got_len = n;
+        SetEvent(ag_got_event);
+        WaitForSingleObject(ag_took_event, INFINITE);
+    }
+    ag_got_closed = 1;
+    SetEvent(ag_got_event);
+    return 0;
 }
 
+/* Returns 0 when the compositor is gone. */
     static int
-ag_send(const char *s, int n)
+ag_flush_sock(void)
 {
-    int off = 0;
-
-    if (ag_sock == INVALID_SOCKET || n <= 0)
-        return -1;
-    while (off < n)
+    while (!queue_empty(&ag_to_comp))
     {
-        int w = send(ag_sock, s + off, n - off, 0);
+        int n = send(ag_sock, ag_to_comp.buf + ag_to_comp.off,
+                (int)(ag_to_comp.len - ag_to_comp.off), 0);
 
-        if (w == SOCKET_ERROR)
-        {
-            int err = WSAGetLastError();
-
-            if (err == WSAEWOULDBLOCK)
-            {
-                fd_set wf;
-                struct timeval tv;
-
-                FD_ZERO(&wf);
-                FD_SET(ag_sock, &wf);
-                tv.tv_sec = 0;
-                tv.tv_usec = 50000;
-                (void)select(0, NULL, &wf, NULL, &tv);
-                continue;
-            }
-            return -1;
-        }
-        if (w == 0)
-            return -1;
-        off += w;
+        if (n == SOCKET_ERROR)
+            return WSAGetLastError() == WSAEWOULDBLOCK;
+        if (n == 0)
+            return 0;
+        ag_to_comp.off += (size_t)n;
     }
-    return 0;
+    return 1;
+}
+
+    static void
+ag_flush_pty(void)
+{
+    while (ag_in != NULL && !queue_empty(&ag_to_pty))
+    {
+        DWORD wrote = 0;
+
+        if (!WriteFile(ag_in, ag_to_pty.buf + ag_to_pty.off,
+                    (DWORD)(ag_to_pty.len - ag_to_pty.off), &wrote, NULL)
+                || wrote == 0)
+        {
+            ag_to_pty.off = ag_to_pty.len;
+            return;
+        }
+        ag_to_pty.off += wrote;
+    }
 }
 
     static int
 ag_connect(void)
 {
     const char *port_s = getenv("AVIM_COMP_PORT");
-    const char *token = getenv("AVIM_COMP_TOKEN");
     struct sockaddr_in addr;
     SOCKET fd;
     char hello[128];
-    int port;
+    int port, len;
+    int on = 1;
     WSADATA wsa;
-    u_long nb = 1;
 
-    if (port_s == NULL || token == NULL)
+    if (port_s == NULL)
         return -1;
     port = atoi(port_s);
-    if (port <= 0)
+    len = ag_hello(hello, sizeof hello);
+    if (port <= 0 || len <= 0)
         return -1;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
         return -1;
@@ -806,22 +1995,28 @@ ag_connect(void)
         closesocket(fd);
         return -1;
     }
-    {
-        const char *role = getenv("AVIM_HELPER_ROLE");
-
-        if (role != NULL && strcmp(role, "shell") == 0)
-            snprintf(hello, sizeof hello, "HELLO shell %s\n", token);
-        else
-            snprintf(hello, sizeof hello, "HELLO agent %s\n", token);
-    }
-    if (send(fd, hello, (int)strlen(hello), 0) < 0)
-    {
-        closesocket(fd);
-        return -1;
-    }
-    ioctlsocket(fd, FIONBIO, &nb);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *)&on, sizeof on);
+    ag_sock_event = WSACreateEvent();
+    /* This also makes the socket non-blocking. */
+    WSAEventSelect(fd, ag_sock_event, FD_READ | FD_WRITE | FD_CLOSE);
     ag_sock = fd;
+    (void)queue_add(&ag_to_comp, hello, (size_t)len);
     return 0;
+}
+
+/*
+ * The connection to the compositor is not for programs that run in a panel.
+ */
+    static void
+ag_child_env(void)
+{
+    SetEnvironmentVariableA("AVIM_COMP_PORT", NULL);
+    SetEnvironmentVariableA("AVIM_COMP_TOKEN", NULL);
+    SetEnvironmentVariableA("AVIM_AGENT_ROWS", NULL);
+    SetEnvironmentVariableA("AVIM_AGENT_COLS", NULL);
+    SetEnvironmentVariableA("AVIM_AGENT_CMD", NULL);
+    SetEnvironmentVariableA("AVIM_HELPER_ROLE", NULL);
+    SetEnvironmentVariableA("COLORTERM", "truecolor");
 }
 
     static int
@@ -836,7 +2031,6 @@ ag_open_conpty(int rows, int cols)
     char cmd[4096];
     const char *shell;
     const char *job;
-    const char *role;
 
     if (!load_conpty())
         return -1;
@@ -863,9 +2057,8 @@ ag_open_conpty(int rows, int cols)
     shell = getenv("COMSPEC");
     if (shell == NULL || *shell == '\0')
         shell = "cmd.exe";
-    role = getenv("AVIM_HELPER_ROLE");
     job = getenv("AVIM_AGENT_CMD");
-    if (role != NULL && strcmp(role, "shell") == 0)
+    if (ag_is_shell)
         snprintf(cmd, sizeof cmd, "\"%s\"", shell);
     else
         snprintf(cmd, sizeof cmd, "\"%s\" /c %s", shell, job != NULL ? job : "");
@@ -886,6 +2079,7 @@ ag_open_conpty(int rows, int cols)
         CloseHandle(out_r);
         return -1;
     }
+    ag_child_env();
     memset(&pi, 0, sizeof pi);
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE,
                 EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
@@ -907,272 +2101,129 @@ ag_open_conpty(int rows, int cols)
 }
 
     static void
-ag_send_frame(void)
-{
-    char line[AG_BUF];
-    char plain[AG_BUF];
-    char msg[AG_BUF + 64];
-    VTermPos cur;
-    int r;
-    int n;
-
-    if (ag_sock == INVALID_SOCKET || ag_screen == NULL)
-        return;
-    n = snprintf(msg, sizeof msg, "BEGINFRAME %d %d\n", ag_rows, ag_cols);
-    if (ag_send(msg, n) < 0)
-        return;
-    for (r = 0; r < ag_rows; ++r)
-    {
-        row_payload(ag_screen, r, ag_cols, line, sizeof line, plain, sizeof plain);
-        n = snprintf(msg, sizeof msg, "ROW %d %s\n", r, line);
-        if (ag_send(msg, n) < 0)
-            return;
-        n = snprintf(msg, sizeof msg, "TEXT %d %s\n", r, plain);
-        if (ag_send(msg, n) < 0)
-            return;
-    }
-    vterm_state_get_cursorpos(vterm_obtain_state(ag_vt), &cur);
-    n = snprintf(msg, sizeof msg, "CURSOR %d %d %d\nENDFRAME\n", cur.row, cur.col,
-            vterm_state_get_cursorvisible(vterm_obtain_state(ag_vt)) ? 1 : 0);
-    if (ag_send(msg, n) < 0)
-        return;
-    ag_dirty = 0;
-}
-
-    static void
-ag_resize(int rows, int cols)
+ag_resize_child(void)
 {
     COORD sz;
 
-    if (rows < 1)
-        rows = 1;
-    if (cols < 1)
-        cols = 1;
-    ag_rows = rows;
-    ag_cols = cols;
-    if (ag_vt != NULL)
-        vterm_set_size(ag_vt, rows, cols);
-    if (ag_hpc != NULL && pResizePseudoConsole != NULL)
-    {
-        sz.X = (SHORT)cols;
-        sz.Y = (SHORT)rows;
-        pResizePseudoConsole(ag_hpc, sz);
-    }
-    ag_dirty = 1;
+    if (ag_hpc == NULL || pResizePseudoConsole == NULL)
+        return;
+    sz.X = (SHORT)ag_cols;
+    sz.Y = (SHORT)ag_rows;
+    pResizePseudoConsole(ag_hpc, sz);
 }
 
     static void
-ag_handle_line(char *line)
+ag_stop_child(void)
 {
-    if (strncmp(line, "RESIZE ", 7) == 0)
-    {
-        int rows = 0, cols = 0;
+    if (ag_proc != NULL)
+        TerminateProcess(ag_proc, 1);
+}
 
-        if (sscanf(line + 7, "%d %d", &rows, &cols) == 2)
-            ag_resize(rows, cols);
-    }
-    else if (strncmp(line, "KEY ", 4) == 0)
-    {
-        int n = atoi(line + 4);
+/* Returns 0 when the compositor is gone. */
+    static int
+ag_read_sock(void)
+{
+    static char buf[AG_BUF];
 
-        if (n < 0)
-            n = 0;
-        if (n > AG_BUF)
-            n = AG_BUF;
-        ag_key_need = n;
-        ag_key_got = 0;
+    for (;;)
+    {
+        int n = recv(ag_sock, buf, sizeof buf, 0);
+
+        if (n == SOCKET_ERROR)
+            return WSAGetLastError() == WSAEWOULDBLOCK;
         if (n == 0)
-            ag_key_need = 0;
+            return 0;
+        ag_feed(buf, n);
     }
-    else if (strcmp(line, "STOP") == 0)
-    {
-        if (ag_proc != NULL)
-            TerminateProcess(ag_proc, 1);
-    }
+}
+
+/* Take what the reader thread got.  Returns 0 when there was nothing. */
+    static int
+ag_take_output(DWORD wait)
+{
+    DWORD n;
+
+    if (WaitForSingleObject(ag_got_event, wait) != WAIT_OBJECT_0)
+        return 0;
+    n = ag_got_len;
+    ag_got_len = 0;
+    if (n == 0)
+        return 0;
+    ag_output(ag_got, n);
+    SetEvent(ag_took_event);
+    return 1;
 }
 
     static void
 agent_win(void)
 {
-    const char *rows_s = getenv("AVIM_AGENT_ROWS");
-    const char *cols_s = getenv("AVIM_AGENT_COLS");
-    char inbuf[AG_BUF];
-    char line[AG_BUF];
-    int line_len = 0;
     int status = 1;
+    int ended = 0;
+    HANDLE thread;
+    DWORD tid;
+    int i;
 
-    if (rows_s != NULL)
-        ag_rows = atoi(rows_s);
-    if (cols_s != NULL)
-        ag_cols = atoi(cols_s);
-    if (ag_rows < 1)
-        ag_rows = 1;
-    if (ag_cols < 1)
-        ag_cols = 1;
-
+    ag_read_env();
     if (ag_connect() != 0)
+        exit(127);
+    if (!ag_start_vterm())
         exit(127);
     if (ag_open_conpty(ag_rows, ag_cols) != 0)
         exit(127);
-
-    ag_vt = vterm_new(ag_rows, ag_cols);
-    if (ag_vt == NULL)
+    ag_got_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    ag_took_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (ag_got_event == NULL || ag_took_event == NULL)
         exit(127);
-    vterm_set_utf8(ag_vt, 1);
-    vterm_output_set_callback(ag_vt, ag_reply, NULL);
-    ag_screen = vterm_obtain_screen(ag_vt);
-    vterm_screen_enable_altscreen(ag_screen, 1);
-    {
-        VTermColor fg, bg;
+    thread = CreateThread(NULL, 0, ag_reader, NULL, 0, &tid);
+    if (thread == NULL)
+        exit(127);
 
-        vterm_color_rgb(&fg, 240, 240, 240);
-        vterm_color_rgb(&bg, 0x16, 0x18, 0x1d);
-        vterm_screen_set_default_colors(ag_screen, &fg, &bg);
-    }
-    vterm_screen_reset(ag_screen, 1);
-
-    while (ag_proc != NULL)
+    while (!ended)
     {
-        DWORD avail = 0;
-        DWORD n = 0;
+        HANDLE waits[3];
+        DWORD nwaits = 0;
+        long wait = ag_publish();
         DWORD code = 1;
-        int i;
 
+        if (!ag_flush_sock())
+            break;
+        ag_flush_pty();
+        waits[nwaits++] = ag_proc;
+        waits[nwaits++] = ag_sock_event;
+        if (!ag_got_closed)
+            waits[nwaits++] = ag_got_event;
+        (void)WaitForMultipleObjects(nwaits, waits, FALSE,
+                wait < 0 ? 1000 : (DWORD)wait);
+        ResetEvent(ag_sock_event);
+        if (!ag_read_sock())
+            break;
+        for (i = 0; i < 4 && ag_take_output(0); ++i)
+            ;
         if (WaitForSingleObject(ag_proc, 0) == WAIT_OBJECT_0)
         {
             if (GetExitCodeProcess(ag_proc, &code))
                 status = (int)code;
-            break;
+            ended = 1;
         }
-        if (ag_out != NULL)
-        {
-            for (;;)
-            {
-                avail = 0;
-                if (!PeekNamedPipe(ag_out, NULL, 0, NULL, &avail, NULL)
-                        || avail == 0)
-                    break;
-                if (avail > sizeof inbuf)
-                    avail = sizeof inbuf;
-                if (!ReadFile(ag_out, inbuf, avail, &n, NULL) || n == 0)
-                    break;
-                vterm_input_write(ag_vt, inbuf, (size_t)n);
-                ag_dirty = 1;
-            }
-        }
-        {
-            int sock_closed = 0;
-
-            for (;;)
-            {
-                int got = recv(ag_sock, inbuf, sizeof inbuf, 0);
-
-                if (got == 0)
-                {
-                    sock_closed = 1;
-                    break;
-                }
-                if (got < 0)
-                {
-                    if (WSAGetLastError() == WSAEWOULDBLOCK)
-                        break;
-                    sock_closed = 1;
-                    break;
-                }
-                for (i = 0; i < got; ++i)
-                {
-                    if (ag_key_need > 0)
-                    {
-                        DWORD wrote = 0;
-
-                        ag_key_buf[ag_key_got++] = inbuf[i];
-                        if (ag_key_got >= ag_key_need)
-                        {
-                            if (ag_in != NULL)
-                                WriteFile(ag_in, ag_key_buf, (DWORD)ag_key_need,
-                                        &wrote, NULL);
-                            ag_key_need = 0;
-                            ag_key_got = 0;
-                        }
-                        continue;
-                    }
-                    if (inbuf[i] == '\n')
-                    {
-                        line[line_len] = '\0';
-                        ag_handle_line(line);
-                        line_len = 0;
-                    }
-                    else if (line_len + 1 < (int)sizeof line)
-                        line[line_len++] = inbuf[i];
-                }
-            }
-            if (sock_closed)
-                break;
-        }
-        /* Same quiet-period publish as the Unix helper. */
-        if (ag_dirty && !vterm_screen_sync_active(ag_screen))
-        {
-            DWORD began = GetTickCount();
-            int ready = 0;
-
-            while (!ready)
-            {
-                DWORD avail = 0;
-                DWORD elapsed = GetTickCount() - began;
-                u_long pending = 0;
-
-                if (ag_out != NULL
-                        && PeekNamedPipe(ag_out, NULL, 0, NULL, &avail, NULL)
-                        && avail > 0)
-                {
-                    DWORD n = 0;
-
-                    if (avail > sizeof inbuf)
-                        avail = sizeof inbuf;
-                    if (!ReadFile(ag_out, inbuf, avail, &n, NULL) || n == 0)
-                        break;
-                    vterm_input_write(ag_vt, inbuf, (size_t)n);
-                    ag_dirty = 1;
-                    if (elapsed < 16)
-                        continue;
-                }
-                if (ioctlsocket(ag_sock, FIONREAD, &pending) == 0 && pending > 0)
-                    break;
-                if (avail == 0)
-                {
-                    Sleep(2);
-                    elapsed = GetTickCount() - began;
-                    if (ag_out == NULL
-                            || !PeekNamedPipe(ag_out, NULL, 0, NULL, &avail, NULL)
-                            || avail == 0)
-                        ready = 1;
-                }
-                if (elapsed >= 16)
-                    ready = 1;
-            }
-            if (ready && !vterm_screen_sync_active(ag_screen))
-                ag_send_frame();
-        }
-        else
-            Sleep(2);
     }
 
+    if (ended)
     {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "EXIT %d\n", status);
-
-        ag_send(msg, n);
+        /* The console host may still be drawing the last of it. */
+        for (i = 0; i < 64 && ag_take_output(50); ++i)
+            ;
+        ag_send_exit(status);
+        for (i = 0; i < 100 && ag_flush_sock() && !queue_empty(&ag_to_comp);
+                ++i)
+            Sleep(20);
     }
-    if (ag_vt != NULL)
-        vterm_free(ag_vt);
+    /* Closing the console ends the programs that still run in it.  The reader
+     * thread has to keep taking the output, or this would wait for it. */
+    SetEvent(ag_took_event);
     if (ag_hpc != NULL && pClosePseudoConsole != NULL)
         pClosePseudoConsole(ag_hpc);
     if (ag_in != NULL)
         CloseHandle(ag_in);
-    if (ag_out != NULL)
-        CloseHandle(ag_out);
-    if (ag_proc != NULL)
-        CloseHandle(ag_proc);
     if (ag_sock != INVALID_SOCKET)
         closesocket(ag_sock);
     exit(status);
@@ -1180,12 +2231,15 @@ agent_win(void)
 
 #endif
 
+#endif /* FEAT_TERMINAL */
+
     void
 avimagent_run(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
 
+#ifdef FEAT_TERMINAL
     /* The helper starts before option defaults are installed.  libvterm asks
      * utf_char2cells() for the width of every non-ASCII character, and that
      * reads 'ambiwidth' and 'emoji'.  A NULL 'ambiwidth' crashes on the first
@@ -1195,9 +2249,13 @@ avimagent_run(int argc, char **argv)
     if (p_emoji == NULL)
         p_emoji = (char_u *)TRUE;
 
-#ifndef _WIN32
+# ifndef _WIN32
     agent_unix();
-#else
+# else
     agent_win();
+# endif
+#else
+    /* No panels without the +terminal feature. */
+    exit(127);
 #endif
 }

@@ -164,7 +164,9 @@ Escape) do the same, but need a terminal that tells Vim about the modifier
 (kitty, WezTerm, foot, iTerm2, Ghostty, xterm with modifyOtherKeys).  Some
 desktops use CTRL-Esc themselves, then it does not reach aVim.  Many others send a plain <Esc> for it,
 which the Main Panel passes to the job.  CTRL-\ CTRL-N works as well.  To use
-any other key see |g:avim_leave_key|.  The Built-In Terminal does not show
+any other key see |g:avim_leave_key|.  The key of the Commit Dialog, see
+|g:avim_commit_key|, leaves the job too and opens the dialog.
+The Built-In Terminal does not show
 new output while in Terminal-Normal mode.  The panel you leave goes back to
 Terminal-Job mode, so that the shell keeps updating while the cursor is in
 another panel.  The Agent keeps drawing in Terminal-Normal mode, including
@@ -180,6 +182,14 @@ The error is "aVim: Cannot scroll the chat in Standard Mode. Switch to
 Input Mode first, or to another panel."  Press "i" or "a" to enter
 Input Mode, where the wheel scrolls the harness.  A wheel over another
 panel scrolls that panel.
+							*avim-scrollback*
+A harness that uses the mouse gets the wheel in Input Mode and scrolls by
+itself.  A job that uses the alternate screen but not the mouse gets the
+<Up> and <Down> keys for it.  For any other job, and for the shell, the wheel
+scrolls back through the last 10000 lines, three at a time, and <S-PageUp> and
+<S-PageDown> scroll by about the height of the panel.  Typing goes to the end
+again.  After leaving Input Mode the panel shows the same lines, the end is
+back when the cursor goes to another panel.
 
 						*avim-no-close* *EA1*
 A panel cannot be closed.  Every command that would close a panel fails with

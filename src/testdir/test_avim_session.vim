@@ -761,6 +761,391 @@ func Test_avim_session_shell_frame()
   endtry
 endfunc
 
+" Start aVim with a harness that runs the lines of "script" with "sh", and wait
+" for "ready" to show up.  "extra" is more arguments.
+func s:StartHarness(repo, script, ready, extra = [])
+  let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
+  let dir = a:repo .. '/.git/harness'
+  call mkdir(dir, 'p')
+  call writefile(a:script, dir .. '/agent.sh')
+  let buf = term_start([fnamemodify(GetVimProg(), ':p'), '-u', 'NORC', '-N', '-U', 'NONE', '-i', 'NONE',
+        \ '--cmd', 'set t_u7= termguicolors mouse=a',
+        \ '--cmd', 'let g:avim_harness = "sh .git/harness/agent.sh"'] + a:extra, #{
+        \ cwd: a:repo,
+        \ term_rows: 24,
+        \ term_cols: 100,
+        \ })
+  call WaitForAssert({-> assert_match(a:ready, s:Screen(buf))}, 20000)
+  return buf
+endfunc
+
+func s:EnterInput(buf)
+  call term_sendkeys(a:buf, 'i')
+  call WaitForAssert({-> assert_match('Input Mode', s:Screen(a:buf))}, 10000)
+endfunc
+
+func s:LeaveInput(buf)
+  call term_sendkeys(a:buf, "\<C-]>")
+  call WaitForAssert({-> assert_match('Standard Mode', s:Screen(a:buf))}, 10000)
+endfunc
+
+" The cell at the start of "word": its attributes by name.
+func s:WordAttr(buf, word, what)
+  let pos = s:Find(a:buf, a:word)
+  return pos[0] < 1 ? -1 : term_getattr(term_scrape(a:buf, pos[0])[pos[1] - 1].attr, a:what)
+endfunc
+
+" Wide and combining characters take the cells they take in any terminal.  The
+" border on the right used to move, and the rows of the Diff Explorer were
+" damaged.
+func Test_avim_session_helper_wide_chars()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wide = "| \u2705 ok \u65e5\u672c\u8a9e \U1F916 |WIDE"
+    let comb = "| cafe\u0301 e\u0301\u0302 |COMB"
+    let buf = s:StartHarness(repo, [
+          \ 'printf ''\033[2J\033[H''',
+          \ 'cat <<END', wide, comb, 'END',
+          \ 'printf ''\033[9mSTRIKE\033[0m \033[2mFAINT\033[0m PLAIN\n''',
+          \ 'exec sleep 9999'], 'PLAIN')
+    for mode in ['standard', 'input']
+      if mode == 'input'
+        call s:EnterInput(buf)
+      endif
+      call WaitForAssert({-> assert_equal(1, s:WordAttr(buf, 'STRIKE', 'strike'))}, 5000)
+      let top = s:Find(buf, 'WIDE')
+      let left = s:Find(buf, 'STRIKE')[1]
+      " 1 + 1 + 2 + 4 + 6 + 1 + 2 + 2 cells
+      call assert_equal(left + 19, top[1], mode)
+      call assert_equal([top[0] + 1, left + 10], s:Find(buf, 'COMB'), mode)
+      let line = join(map(term_scrape(buf, top[0]), 'v:val.chars'), '')
+      call assert_match("\u2705 ok \u65e5\u672c\u8a9e \U1F916 |WIDE", line, mode)
+      call assert_match("cafe\u0301 e\u0301\u0302 |COMB", term_getline(buf, top[0] + 1), mode)
+      call assert_notequal(s:WordFg(buf, 'PLAIN'), s:WordFg(buf, 'FAINT'), mode)
+    endfor
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" A harness that is always inside a synchronized update still updates, and one
+" that never ends an update does not freeze the panel.
+func Test_avim_session_helper_sync_output()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'printf ''\033[2J\033[H\033[?2026hREADY''',
+          \ 'i=0; while [ $i -lt 40 ]; do i=$((i+1)); printf ''\033[HFRAME%d.\033[?2026l\033[?2026h'' $i; sleep 0.02; done',
+          \ 'printf ''\033[HTHE-END\n''',
+          \ 'exec sleep 9999'], 'FRAME\d\+\.')
+    call WaitForAssert({-> assert_match('THE-END', s:Screen(buf))}, 5000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Only a new size is a reason for the harness to draw again.
+func Test_avim_session_helper_no_needless_resize()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'n=0; trap ''n=$((n+1)); echo RESIZED$n'' WINCH; echo READY',
+          \ 'while :; do sleep 0.05; done'], 'READY')
+    call s:EnterInput(buf)
+    call s:LeaveInput(buf)
+    call term_sendkeys(buf, "\<Tab>\<Tab>\<Tab>")
+    call s:EnterInput(buf)
+    call s:LeaveInput(buf)
+    sleep 200m
+    call assert_notmatch('RESIZED', s:Screen(buf))
+    call term_sendkeys(buf, ' t')
+    call WaitForAssert({-> assert_match('RESIZED1', s:Screen(buf))}, 5000)
+    sleep 200m
+    call assert_notmatch('RESIZED2', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Keys typed right after the "i" go to the harness in the order they were
+" typed, and CTRL-] among them leaves Input Mode.
+func Test_avim_session_helper_typed_ahead()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, ['stty raw -echo; printf ''READY:''; exec cat -v'], 'READY:')
+    for i in range(1, 5)
+      call term_sendkeys(buf, "i\<C-]>")
+      call term_sendkeys(buf, printf("iab%d\<Up>cd\<C-]>", i))
+    endfor
+    let want = join(map(range(1, 5), {_, i -> 'ab' .. i .. '^[[Acd'}), '')
+    call WaitForAssert({-> assert_match('READY:' .. escape(want, '[]^'), s:Screen(buf))}, 5000)
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 5000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" CTRL-\ CTRL-N and g:avim_leave_key leave Input Mode as well.  CTRL-\ before
+" another key goes to the harness.  The key of the Commit Dialog opens it.
+func Test_avim_session_helper_leave_keys()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, ['stty raw -echo; printf ''READY:''; exec cat -v'], 'READY:',
+          \ ['--cmd', "let g:avim_leave_key = ['<F9>', '<C-g>', '<C-Space>']"])
+    for key in ["\<C-\>\<C-N>", "\<Esc>[92;5u\<Esc>[110;5u", "\<Esc>[20~", "\<C-g>",
+          \ "\<Esc>[103;5u", "\<Esc>[32;5u", "\<Esc>[27;2u"]
+      call s:EnterInput(buf)
+      call term_sendkeys(buf, key)
+      call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf), key)}, 5000)
+    endfor
+    call s:EnterInput(buf)
+    call term_sendkeys(buf, "\<C-\>x\<C-N>")
+    call WaitForAssert({-> assert_match('READY:^\\x^N', s:Screen(buf))}, 5000)
+    call assert_match('Input Mode', s:Screen(buf))
+    call term_sendkeys(buf, "\<Esc>[99;6u")
+    call WaitForAssert({-> assert_match('nothing to commit', s:Screen(buf))}, 5000)
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 5000)
+    call assert_match('READY:^\\x^N\_s', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The terminal reports keys the way the editor asked for.  A harness that did
+" not ask for the same gets what a plain terminal sends.
+func Test_avim_session_helper_key_encoding()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, ['stty raw -echo; printf ''READY:''; exec cat -v'], 'READY:')
+    call s:EnterInput(buf)
+    " CTRL-C twice, Shift-Enter, a paste, focus lost, an answer of the terminal,
+    " the mouse
+    call term_sendkeys(buf, "\<Esc>[27;5;99~\<Esc>[99;5u\<Esc>[13;2u\<Esc>[200~pasted\<Esc>[201~"
+          \ .. "\<Esc>[O\<Esc>[?1;2c\<Esc>[<0;40;5M\<Esc>[<0;40;5mend")
+    call WaitForAssert({-> assert_match('READY:^C^C^\[^Mpastedend ', s:Screen(buf))}, 5000)
+    call s:Stop(buf, repo)
+
+    let repo = s:Repo()
+    let buf = s:StartHarness(repo, [
+          \ 'stty raw -echo; printf ''\033[>4;2m\033[?2004h\033[?1004hREADY:''; exec cat -v'], 'READY:')
+    call s:EnterInput(buf)
+    call term_sendkeys(buf, "\<Esc>[13;2u\<Esc>[200~pasted\<Esc>[201~\<Esc>[Oend")
+    call WaitForAssert({-> assert_match('READY:^\[\[27;2;13\~^\[\[200\~pasted^\[\[201\~^\[\[Oend ', s:Screen(buf))}, 5000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" A harness that does not use the mouse is scrolled back with the wheel.  Typing
+" goes to the end again.
+func Test_avim_session_helper_scrollback()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo LINE$i.; done; exec cat'], 'LINE100\.')
+    call s:EnterInput(buf)
+    let pos = s:Find(buf, 'LINE100.')
+    let up = printf("\<Esc>[<64;%d;%dM", pos[1], pos[0])
+    let down = printf("\<Esc>[<65;%d;%dM", pos[1], pos[0])
+    call term_sendkeys(buf, repeat(up, 10))
+    call WaitForAssert({-> assert_match('LINE60\.', s:Screen(buf))}, 5000)
+    call assert_notmatch('LINE100\.', s:Screen(buf))
+    call term_sendkeys(buf, repeat(up, 50))
+    call WaitForAssert({-> assert_match('LINE1\.', s:Screen(buf))}, 5000)
+    call term_sendkeys(buf, down)
+    call WaitForAssert({-> assert_notmatch('LINE3\.', s:Screen(buf))}, 5000)
+    call assert_match('LINE4\.', s:Screen(buf))
+    call term_sendkeys(buf, 'typed')
+    call WaitForAssert({-> assert_match('LINE100\.', s:Screen(buf))}, 5000)
+    call assert_match('typed', s:Screen(buf))
+    " Shift-PageUp.  In Standard Mode the same lines are there, to select and
+    " yank them, and the end comes back when the cursor leaves the panel.
+    call term_sendkeys(buf, "\<Esc>[5;2~")
+    call WaitForAssert({-> assert_notmatch('LINE100\.', s:Screen(buf))}, 5000)
+    call s:LeaveInput(buf)
+    sleep 100m
+    call assert_match('LINE80\.', s:Screen(buf))
+    call assert_notmatch('LINE100\.', s:Screen(buf))
+    call term_sendkeys(buf, "\<Tab>")
+    call WaitForAssert({-> assert_match('LINE100\.', s:Screen(buf))}, 5000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Lines that scroll off the screen inside a synchronized update are the ones
+" that were written, not what was on the screen before the update.
+func Test_avim_session_helper_sync_scrollback()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'printf ''OLD\nOLD\nOLD\nOLD\nOLD\nOLD\n\033[?2026h\033[2J\033[3J\033[H''',
+          \ 'i=0; while [ $i -lt 60 ]; do i=$((i+1)); echo LINE$i.; done',
+          \ 'printf ''\033[?2026l''; exec cat'], 'LINE60\.')
+    call s:EnterInput(buf)
+    let pos = s:Find(buf, 'LINE60.')
+    for i in range(4)
+      call term_sendkeys(buf, repeat(printf("\<Esc>[<64;%d;%dM", pos[1], pos[0]), 4))
+      let top = [40, 28, 16, 4][i]
+      call WaitForAssert({-> assert_match('LINE' .. (top - 1) .. '\.', s:Screen(buf))}, 5000)
+      call assert_match('LINE' .. top .. '\.', s:Screen(buf))
+      call assert_notmatch('OLD', s:Screen(buf))
+    endfor
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" What the harness wrote last is not lost when it ends.
+func Test_avim_session_helper_last_output()
+  for i in range(5)
+    let repo = s:Repo()
+    let buf = 0
+    try
+      let buf = s:StartHarness(repo, ['sleep 0.1; echo; echo THE-REASON; exit 3'], 'The agent ended')
+      call WaitForAssert({-> assert_match('exit status 3): THE-REASON', s:Screen(buf))}, 5000)
+    finally
+      call s:Stop(buf, repo)
+    endtry
+  endfor
+endfunc
+
+" The harness gets the name of the terminal it runs in, and nothing that lets
+" it act as a part of aVim.
+func Test_avim_session_helper_environment()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'echo "TERM=$TERM. COLOR=$COLORTERM."',
+          \ 'env | grep -c "^AVIM_\(COMP\|AGENT\|HELPER\)" | sed "s/^/COUNT=/"',
+          \ 'exec sleep 9999'], 'COUNT=')
+    call assert_match('TERM=xterm-256color\. COLOR=truecolor\.', s:Screen(buf))
+    call assert_match('COUNT=0', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" A harness that never stops writing does not keep CTRL-C waiting.
+func Test_avim_session_helper_flood()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'trap ''echo; echo STOPPED; exec sleep 9999'' INT',
+          \ 'while :; do echo FLOOD FLOOD FLOOD; done'], 'FLOOD')
+    call s:EnterInput(buf)
+    call term_sendkeys(buf, "\<C-C>")
+    call WaitForAssert({-> assert_match('STOPPED', s:Screen(buf))}, 5000)
+    call s:LeaveInput(buf)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The panels are not painted over what the editor shows on top of them:
+" messages, the completion menu and another tab page.
+func Test_avim_session_helper_covered()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'i=0; while :; do i=$((i+1)); printf ''\033[HAGENT%d \033[K'' $i; sleep 0.02; done'],
+          \ 'AGENT\d', ['--cmd', 'set wildmenu wildoptions=pum'])
+    " from the Diff Explorer, both helper panels do not have the cursor
+    call term_sendkeys(buf, "\<Tab>\<Tab>")
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:WordFg(buf, 'AGENT'))}, 5000)
+    call term_sendkeys(buf, ":for i in range(40) | echo 'MESSAGE' .. i | endfor\<CR>")
+    call WaitForAssert({-> assert_match('-- More --\|Press ENTER', s:Screen(buf))}, 5000)
+    " longer than it takes the Diff Explorer to refresh, that took them away
+    for i in range(12)
+      sleep 200m
+      call assert_match('MESSAGE5\>', s:Screen(buf))
+      call assert_notmatch('AGENT\d', s:Screen(buf))
+    endfor
+    call term_sendkeys(buf, 'q')
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_match('AGENT\d', s:Screen(buf))}, 5000)
+    call WaitForAssert({-> assert_notmatch('MESSAGE', s:Screen(buf))}, 5000)
+
+    " The menu goes over the Built-In Terminal.
+    call term_sendkeys(buf, ":silent! silent! silent! silent! set wrap\<Tab>")
+    call WaitForAssert({-> assert_match(' wrapscan ', s:Screen(buf))}, 5000)
+    for i in range(5)
+      sleep 50m
+      call assert_match(' wrapscan ', s:Screen(buf))
+    endfor
+    call term_sendkeys(buf, "\<C-U>\<Esc>")
+    call WaitForAssert({-> assert_notmatch(' wrapscan ', s:Screen(buf))}, 5000)
+
+    call term_sendkeys(buf, ":tabnew\<CR>")
+    call WaitForAssert({-> assert_notmatch('AGENT\d', s:Screen(buf))}, 5000)
+    call term_sendkeys(buf, ":tabclose\<CR>")
+    call WaitForAssert({-> assert_match('AGENT\d', s:Screen(buf))}, 5000)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The matchparen plugin highlighted a parenthesis of the shell.  Other text
+" that came in its place was highlighted too.
+func Test_avim_session_helper_matchparen()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'stty raw -echo; printf ''\033[H(READY)\033[H''; head -c 1 > /dev/null',
+          \ 'printf ''\033[HOTHERTEXT''; exec sleep 9999'], '(READY)')
+    call s:EnterInput(buf)
+    call s:LeaveInput(buf)
+    call term_sendkeys(buf, 'lh')
+    sleep 100m
+    call s:EnterInput(buf)
+    call term_sendkeys(buf, "x")
+    call WaitForAssert({-> assert_match('OTHERTEXT', s:Screen(buf))}, 5000)
+    let want = s:WordFg(buf, 'OTHERTEXT')
+    call s:LeaveInput(buf)
+    call WaitForAssert({-> assert_equal(want, s:WordFg(buf, 'OTHERTEXT'))}, 5000)
+    sleep 100m
+    call assert_equal(want, s:WordFg(buf, 'OTHERTEXT'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Ending the shell in Input Mode starts another one, and what is typed in the
+" meantime is for that one.
+func Test_avim_session_shell_restart_keeps_keys()
+  let repo = s:Repo()
+  let buf = 0
+  let save_shell = $SHELL
+  try
+    let $SHELL = '/bin/sh'
+    let buf = s:StartHarness(repo, ['echo READY; exec sleep 9999'], 'READY')
+    " a shell that ends at once is not started again
+    sleep 3100m
+    call term_sendkeys(buf, "\<Tab>")
+    call s:EnterInput(buf)
+    call term_sendkeys(buf, "exit\<CR>")
+    sleep 20m
+    call term_sendkeys(buf, "echo AGAIN$((20+2))\<CR>")
+    call WaitForAssert({-> assert_match('AGAIN22', s:Screen(buf))}, 5000)
+    call assert_match('Input Mode', s:Screen(buf))
+  finally
+    let $SHELL = save_shell
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 func Test_avim_session_names()
   call assert_equal('new', fullcommand('new'))
   call assert_equal('newsession', fullcommand('news'))

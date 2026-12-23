@@ -52,6 +52,9 @@ def Define(name: string, fg: string, bg: string, flags: number)
   if and(flags, 4) != 0
     add(attrs, 'underline')
   endif
+  if and(flags, 8) != 0
+    add(attrs, 'strikethrough')
+  endif
   var attr = empty(attrs) ? 'NONE' : join(attrs, ',')
   execute 'highlight ' .. name
         .. ' ctermfg=' .. Cterm(fg) .. ' ctermbg=' .. Cterm(bg)
@@ -78,16 +81,25 @@ def Group(fg: string, bg: string, flags: number): string
 enddef
 
 # Color the lines of buffer "nr".  "rows" has, for each line, the runs that
-# the compositor sends: "col,len,fg,bg,attr;".
-export def Paint(nr: number, rows: list<string>)
+# the compositor sends: "col,len,fg,bg,attr;".  With "only" the other lines,
+# counted from zero, are left alone.
+export def Paint(nr: number, rows: list<string>, only: list<number> = [])
   var lines = getbufline(nr, 1, '$')
   var found: dict<list<list<number>>> = {}
 
   if empty(lines)
     return
   endif
-  prop_clear(1, len(lines), {bufnr: nr})
-  for i in range(min([len(rows), len(lines)]))
+  if empty(only)
+    prop_clear(1, len(lines), {bufnr: nr})
+  endif
+  for i in empty(only) ? range(min([len(rows), len(lines)])) : only
+    if i >= len(rows) || i >= len(lines)
+      continue
+    endif
+    if !empty(only)
+      prop_clear(i + 1, i + 1, {bufnr: nr})
+    endif
     var past = len(lines[i]) + 1
     for run in split(rows[i], ';')
       var f = split(run, ',', true)

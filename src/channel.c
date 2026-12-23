@@ -46,6 +46,7 @@ typedef struct sockaddr_un {
 #else
 # include <netdb.h>
 # include <netinet/in.h>
+# include <netinet/tcp.h>
 # include <arpa/inet.h>
 # include <sys/socket.h>
 # include <sys/un.h>
@@ -1078,6 +1079,20 @@ channel_open(
     }
 
     ch_log(channel, "Connection made");
+
+#ifdef TCP_NODELAY
+    {
+	char	*avim_port = getenv("AVIM_COMP_PORT");
+	int	on = 1;
+
+	// The aVim compositor has to know where a panel is before it sees
+	// what is drawn there.  Do not let a short message wait for an answer
+	// to the one before it.
+	if (avim_port != NULL && atoi(avim_port) == port)
+	    (void)setsockopt((sock_T)sd, IPPROTO_TCP, TCP_NODELAY,
+						    (char *)&on, sizeof(on));
+    }
+#endif
 
     channel->CH_SOCK_FD = (sock_T)sd;
     channel->ch_nb_close_cb = nb_close_cb;
@@ -5223,6 +5238,26 @@ channel_send(
 	channel->ch_error = FALSE;
 	return OK;
     }
+}
+
+/*
+ * Send "msg" to the aVim compositor, when this is the editor of an aVim
+ * session.  The script opened the channel, it is found by its port.
+ */
+    void
+channel_send_avim_comp(char *msg)
+{
+    char	*port = getenv("AVIM_COMP_PORT");
+    channel_T	*ch;
+
+    if (port == NULL || atoi(port) <= 0)
+	return;
+    FOR_ALL_CHANNELS(ch)
+	if (ch->ch_port == atoi(port) && channel_can_write_to(ch))
+	{
+	    channel_send(ch, PART_SOCK, (char_u *)msg, (int)STRLEN(msg), NULL);
+	    return;
+	}
 }
 
 /*

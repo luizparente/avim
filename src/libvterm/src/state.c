@@ -406,9 +406,8 @@ static int on_text(const char bytes[], size_t len, void *user)
       if(!vterm_unicode_is_combining(codepoints[glyph_ends]))
         break;
 
-    uint32_t *chars = vterm_allocator_malloc(state->vt, (VTERM_MAX_CHARS_PER_CELL + 1) * sizeof(uint32_t));
-    if (chars == NULL)
-      break;
+    // VIM: not allocated, this is done for every character.
+    uint32_t chars[VTERM_MAX_CHARS_PER_CELL + 1];
 
     for( ; i < glyph_ends; i++) {
       int this_width;
@@ -490,7 +489,6 @@ static int on_text(const char bytes[], size_t len, void *user)
     else {
       state->pos.col += width;
     }
-    vterm_allocator_free(state->vt, chars);
   }
 
   updatecursor(state, &oldpos, 0);
@@ -2036,7 +2034,7 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
   switch(tmp[0] | tmp[1]<<8 | tmp[2]<<16) {
     case 'm': {
       // Query SGR
-      long args[20];
+      long args[24];
       int argc = vterm_state_getpen(state, args, sizeof(args)/sizeof(args[0]));
       size_t cur = 0;
 

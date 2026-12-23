@@ -298,7 +298,7 @@ def Layout()
 
   win_gotoid(win_ids.main)
   RedrawTabs()
-  CompLayout()
+  CompFocus()
 enddef
 
 # The options and keys of the buffer of a view of the left panel.
@@ -461,7 +461,6 @@ var comp_ch: channel = null_channel
 var comp_agent = 0
 var helper_input = false
 var shell_input = false
-var shell_overlay = false
 var agent_mode_ok = false
 var shell_mode_ok = false
 var agent_entering = false
@@ -470,15 +469,18 @@ var agent_mode_seq = 0
 var shell_mode_seq = 0
 var agent_mode_want = 0
 var shell_mode_want = 0
-var shadow_lines: list<string> = []
-var shell_shadow: list<string> = []
-# The colors of those lines, see autoload/avim/shadow.vim.
-var shadow_colors: list<string> = []
-var shell_colors: list<string> = []
-var shadow_pending = false
-var shell_shadow_pending = false
-var shadow_timer = 0
-var shell_shadow_timer = 0
+# What the compositor was told last, "" when it has to be told again.
+var agent_mode_sent = ''
+var shell_mode_sent = ''
+var layout_sent = ''
+# The copy of the screen of a helper, that the editor shows in Standard Mode.
+# The compositor sends the rows that changed, "colors" is for
+# autoload/avim/shadow.vim.  "changed" has the rows that are not in the buffer
+# yet, "pending" is set when there are any that could not be put there.
+var shadows: dict<dict<any>> = {
+  main: {rows: [], colors: [], changed: {}, pending: false},
+  term: {rows: [], colors: [], changed: {}, pending: false},
+}
 
 def CompOpen(): bool
   return ch_status(comp_ch) == 'open'
@@ -493,25 +495,43 @@ enddef
 # The compositor owns the window body while this is set.  The editor then
 # leaves those cells alone so a redraw cannot paint over a live frame.
 def SetHelperOverlay(nr: number, on: bool)
-  if nr != 0 && bufexists(nr)
-    setbufvar(nr, 'avim_overlay', on ? 1 : 0)
+  if nr == 0 || !bufexists(nr) || getbufvar(nr, 'avim_overlay', 0) == (on ? 1 : 0)
+    return
   endif
+  setbufvar(nr, 'avim_overlay', on ? 1 : 0)
+  # The text is the same, and who draws it is not.  Setting an option redraws
+  # the whole window.
+  for win in win_findbuf(nr)
+    setwinvar(win, '&list', false)
+  endfor
 enddef
 
+# Tell the compositor where the panels are.  This is also done just before
+# the screen is drawn, see CompPopups(), so that a panel is never painted at
+# its old place.
 def CompLayout()
   if !CompOpen() || !has_key(win_ids, 'main')
     return
   endif
-  var info = getwininfo(win_ids.main)[0]
-  var show = AgentBuf() != 0 && winbufnr(win_ids.main) == AgentBuf() ? 1 : 0
-  CompSend($'LAYOUT {info.winrow} {info.wincol} {info.height} {info.width} {show}')
+  var msg = ''
+  # A panel can be in another tab page.
+  if win_id2win(win_ids.main) > 0
+    var info = getwininfo(win_ids.main)[0]
+    var show = comp_agent != 0 && info.bufnr == comp_agent ? 1 : 0
+    msg = $'LAYOUT {info.winrow} {info.wincol} {info.height} {info.width} {show}'
+  else
+    msg = 'LAYOUT 1 1 0 0 0'
+  endif
   if has_key(win_ids, 'term') && win_id2win(win_ids.term) > 0
     var tinfo = getwininfo(win_ids.term)[0]
-    CompSend($'LAYOUTSHELL {tinfo.winrow} {tinfo.wincol} {tinfo.height} {tinfo.width} 1')
+    msg ..= $"\nLAYOUTSHELL {tinfo.winrow} {tinfo.wincol} {tinfo.height} {tinfo.width} 1"
   else
-    CompSend('LAYOUTSHELL 1 1 0 0 0')
+    msg ..= "\nLAYOUTSHELL 1 1 0 0 0"
   endif
-  CompPopups()
+  if msg != layout_sent
+    layout_sent = msg
+    CompSend(msg)
+  endif
 enddef
 
 # The shell and the Agent paint after the editor frame.  A popup is part of
@@ -522,6 +542,7 @@ export def CompPopups()
   if !CompOpen()
     return
   endif
+  CompLayout()
   var parts: list<string> = []
   for id in popup_list()
     var pos = popup_getpos(id)
@@ -534,10 +555,16 @@ export def CompPopups()
     var width = pos.width + (shadow ? 2 : 0)
     var height = pos.height + (shadow ? 1 : 0)
     add(parts, $'{pos.line} {pos.col} {height} {width}')
-    if len(parts) >= 32
+    if len(parts) >= 31
       break
     endif
   endfor
+  # The completion menu goes over the panels as well.
+  var pum = pum_getpos()
+  if !empty(pum)
+    add(parts, printf('%d %d %d %d', float2nr(pum.row) + 1,
+          float2nr(pum.col), float2nr(pum.height), float2nr(pum.width) + 2))
+  endif
   var msg = 'POPUPS ' .. len(parts)
   if len(parts) > 0
     msg ..= ' ' .. join(parts, ' ')
@@ -547,13 +574,6 @@ export def CompPopups()
   endif
   popup_sent = msg
   CompSend(msg)
-enddef
-
-def CompSendKeys(shell: bool, keys: string)
-  if CompOpen() && keys != ''
-    ch_sendraw(comp_ch, (shell ? 'KEYSHELL ' : 'KEYAGENT ')
-          .. strlen(keys) .. "\n" .. keys)
-  endif
 enddef
 
 def WaitCompMode(shell: bool): bool
@@ -566,6 +586,25 @@ def WaitCompMode(shell: bool): bool
   return shell ? shell_mode_ok : agent_mode_ok
 enddef
 
+# What a terminal sends for keys that getcharstr() returns as a special key.
+const KEY_BYTES = {
+  '<Up>': "\e[A", '<Down>': "\e[B", '<Right>': "\e[C", '<Left>': "\e[D",
+  '<Home>': "\e[H", '<End>': "\e[F", '<Insert>': "\e[2~", '<Del>': "\e[3~",
+  '<PageUp>': "\e[5~", '<PageDown>': "\e[6~", '<BS>': "\x7f",
+  '<S-Tab>': "\e[Z", '<Esc>': "\e", '<CR>': "\r", '<NL>': "\n",
+  '<Tab>': "\t", '<Space>': ' ', '<lt>': '<',
+  '<F1>': "\eOP", '<F2>': "\eOQ", '<F3>': "\eOR", '<F4>': "\eOS",
+  '<F5>': "\e[15~", '<F6>': "\e[17~", '<F7>': "\e[18~", '<F8>': "\e[19~",
+  '<F9>': "\e[20~", '<F10>': "\e[21~", '<F11>': "\e[23~", '<F12>': "\e[24~",
+  '<PasteStart>': "\e[200~", '<PasteEnd>': "\e[201~",
+  # Defined in SetupMappings().
+  '<F20>': "\e[99;6u", '<F21>': "\e[99;6u", '<F22>': "\e[99;6u",
+  '<F23>': "\e[27;2u", '<F24>': "\e[27;2u",
+  '<F25>': "\e[27;5u", '<F26>': "\e[27;5u",
+}
+
+# Keys that were typed right after the "i" arrived here.  The compositor waits
+# for them before it uses the keys that came later, also when there are none.
 def DrainTypedKeys(shell: bool)
   var keys = ''
 
@@ -574,235 +613,253 @@ def DrainTypedKeys(shell: bool)
     if c == ''
       break
     endif
+    if char2nr(c[0]) == 0x80 || c[0] == "\x80"
+      c = get(KEY_BYTES, keytrans(c), '')
+    endif
     keys ..= c
   endwhile
-  CompSendKeys(shell, keys)
+  if CompOpen()
+    ch_sendraw(comp_ch, (shell ? 'KEYSHELL ' : 'KEYAGENT ')
+          .. strlen(keys) .. "\n" .. keys)
+  endif
 enddef
 
+# Who draws the Agent, and where the keys go: "input" is Input Mode, with
+# "overlay" the compositor only paints it, and "standard" makes it send a copy
+# for the editor.  The editor takes over when it has that copy.
+def SetAgentMode(what: string)
+  if agent_mode_sent == what
+    return
+  endif
+  agent_mode_sent = what
+  if what != 'standard'
+    SetHelperOverlay(comp_agent, true)
+  endif
+  CompSend('MODE ' .. what)
+enddef
+
+def SetShellMode(what: string)
+  if shell_mode_sent == what
+    return
+  endif
+  shell_mode_sent = what
+  if what != 'standard'
+    SetHelperOverlay(term_buf, true)
+  endif
+  CompSend('MODESHELL ' .. what)
+enddef
+
+# Tell the compositor which panel has the cursor.  A helper panel without it is
+# painted by the compositor, so that its output does not have to go through
+# the editor.
 def CompFocus()
   var panel = get(w:, 'avim_panel', '')
 
-  # The unfocused shell stays in MODESHELL input.  FOCUS term before
-  # MODESHELL standard would route the next key to the shell.
-  # A later focus event on the same terminal must not cancel Input Mode.
-  if CompOpen() && HelperShellBuf() && panel == 'term'
-    if shell_input || shell_entering
-      CompSend('FOCUS term')
-      if shell_input
-        CompSend('MODESHELL input')
-      endif
-      CompLayout()
-      SyncCursor()
-      return
+  CompSend('FOCUS ' .. (panel == '' ? 'other' : panel))
+  if CompOpen() && comp_agent != 0 && bufexists(comp_agent) && !agent_entering
+    if panel != 'main' && helper_input
+      helper_input = false
+      setbufvar(comp_agent, 'avim_helper_input', 0)
     endif
-    shell_input = false
-    shell_overlay = false
-    setbufvar(term_buf, 'avim_helper_input', 0)
-    SetHelperOverlay(term_buf, false)
-    CompSend('MODESHELL standard')
-    FillShellShadow()
+    SetAgentMode(helper_input ? 'input'
+          : panel == 'main' ? 'standard' : 'overlay')
   endif
-  CompSend('FOCUS ' .. (panel == '' ? 'main' : panel))
-  if CompOpen() && HelperShellBuf() && panel != 'term'
-    # Unfocused, the shell keeps painting, like Terminal-Job.
-    # Leave the terminal before that input mode is restored.
-    shell_input = false
-    shell_entering = false
-    shell_overlay = true
-    SetHelperOverlay(term_buf, true)
-    CompSend('MODESHELL input')
+  if HelperShellBuf()
+    if panel != 'term'
+      shell_entering = false
+      if shell_input
+        shell_input = false
+        setbufvar(term_buf, 'avim_helper_input', 0)
+      endif
+    endif
+    if !shell_entering
+      SetShellMode(shell_input ? 'input'
+            : panel == 'term' ? 'standard' : 'overlay')
+    endif
   endif
   CompLayout()
   SyncCursor()
 enddef
 
-def OnCompMsg(ch: channel, msg: string)
-  if msg == 'MODEOK' || msg =~# '^MODEOK '
-    if str2nr(matchstr(msg, '\d\+')) == agent_mode_want
-      agent_mode_ok = true
-    endif
+# "SHADOW row text" and the like: the row and what comes after it.
+def ShadowRow(panel: string, what: string, msg: string)
+  var at = stridx(msg, ' ')
+  var next = stridx(msg, ' ', at + 1)
+  var row = str2nr(msg[at + 1 : next - 1])
+  var list: list<string> = shadows[panel][what]
+
+  if next < 0 || row >= len(list)
     return
   endif
-  if msg == 'SHELLMODEOK' || msg =~# '^SHELLMODEOK '
-    if str2nr(matchstr(msg, '\d\+')) == shell_mode_want
-      shell_mode_ok = true
-    endif
-    return
-  endif
-  if msg == 'REDRAW'
-    redraw!
-    return
-  endif
-  if msg == 'LEAVE'
-    helper_input = false
-    if comp_agent != 0
-      setbufvar(comp_agent, 'avim_helper_input', 0)
-      SetHelperOverlay(comp_agent, false)
-    endif
-    CompSend('MODE standard')
-    FillShadow()
-    redrawstatus!
-    SyncCursor()
-    return
-  endif
-  if msg =~# '^SHADOW '
-    var parts = split(msg, ' ', true)
-    if len(parts) >= 2
-      var row = str2nr(parts[1])
-      var text = join(parts[2 :], ' ')
-      while len(shadow_lines) <= row
-        add(shadow_lines, '')
-      endwhile
-      shadow_lines[row] = text
-    endif
-    return
-  endif
-  if msg =~# '^SHADOWHL '
-    var parts = split(msg, ' ', true)
-    var row = str2nr(parts[1])
-    while len(shadow_colors) <= row
-      add(shadow_colors, '')
-    endwhile
-    shadow_colors[row] = get(parts, 2, '')
-    return
-  endif
-  if msg == 'ENDSHADOW' || msg == 'BEGINSHADOW'
-    if !helper_input
-      ScheduleShadow()
-    endif
-    return
-  endif
-  if msg =~# '^AGENTEXIT '
-    var status = str2nr(matchstr(msg, '\d\+'))
-    if comp_agent != 0
-      AgentEnded(comp_agent, status)
-    endif
-    return
-  endif
-  if msg == 'LEAVESHELL'
-    shell_input = false
-    shell_overlay = false
-    if term_buf != 0
-      setbufvar(term_buf, 'avim_helper_input', 0)
-      SetHelperOverlay(term_buf, false)
-    endif
-    CompSend('MODESHELL standard')
-    FillShellShadow()
-    redrawstatus!
-    SyncCursor()
-    return
-  endif
-  if msg =~# '^SHELLTEXT '
-    var parts = split(msg, ' ', true)
-    if len(parts) >= 2
-      var row = str2nr(parts[1])
-      var text = join(parts[2 :], ' ')
-      while len(shell_shadow) <= row
-        add(shell_shadow, '')
-      endwhile
-      shell_shadow[row] = text
-    endif
-    return
-  endif
-  if msg =~# '^SHELLHL '
-    var parts = split(msg, ' ', true)
-    var row = str2nr(parts[1])
-    while len(shell_colors) <= row
-      add(shell_colors, '')
-    endwhile
-    shell_colors[row] = get(parts, 2, '')
-    return
-  endif
-  if msg == 'ENDSHELL' || msg == 'BEGINSHELL'
-    if !shell_input && !shell_overlay
-      ScheduleShellShadow()
-    endif
-    return
-  endif
-  if msg =~# '^SHELLEXIT '
-    var status = str2nr(matchstr(msg, '\d\+'))
-    if term_buf != 0
-      RestartHelperShell(status)
-    endif
-  endif
+  list[row] = strpart(msg, next + 1)
+  shadows[panel].changed[row] = true
 enddef
 
-def ReplaceAgentLines(lines: list<string>)
-  var save_shm = &shortmess
-  var buf_lines = copy(lines)
-  var n: number
+# A copy starts.  Rows that did not change are not in it.
+def ShadowBegin(panel: string, count: number)
+  var shadow = shadows[panel]
 
-  if comp_agent == 0 || !bufexists(comp_agent)
-    return
+  for what in ['rows', 'colors']
+    var list: list<string> = shadow[what]
+    if len(list) > count
+      remove(list, count, -1)
+    elseif len(list) < count
+      extend(list, repeat([''], count - len(list)))
+    endif
+  endfor
+enddef
+
+def OnCompMsg(ch: channel, msg: string)
+  if msg =~# '^SHADOW '
+    ShadowRow('main', 'rows', msg)
+  elseif msg =~# '^SHADOWHL '
+    ShadowRow('main', 'colors', msg)
+  elseif msg =~# '^BEGINSHADOW '
+    ShadowBegin('main', str2nr(msg[12 :]))
+  elseif msg == 'ENDSHADOW'
+    TakeShadow('main')
+  elseif msg =~# '^SHELLTEXT '
+    ShadowRow('term', 'rows', msg)
+  elseif msg =~# '^SHELLHL '
+    ShadowRow('term', 'colors', msg)
+  elseif msg =~# '^BEGINSHELL '
+    ShadowBegin('term', str2nr(msg[11 :]))
+  elseif msg == 'ENDSHELL'
+    TakeShadow('term')
+  elseif msg =~# '^MODEOK '
+    if str2nr(msg[7 :]) == agent_mode_want
+      agent_mode_ok = true
+    endif
+  elseif msg =~# '^SHELLMODEOK '
+    if str2nr(msg[12 :]) == shell_mode_want
+      shell_mode_ok = true
+    endif
+  elseif msg == 'LEAVE'
+    # The copy comes right after this.
+    helper_input = false
+    agent_mode_sent = 'standard'
+    if comp_agent != 0
+      setbufvar(comp_agent, 'avim_helper_input', 0)
+    endif
+    RedrawStatus()
+    SyncCursor()
+  elseif msg == 'LEAVESHELL'
+    shell_input = false
+    shell_mode_sent = 'standard'
+    if term_buf != 0
+      setbufvar(term_buf, 'avim_helper_input', 0)
+    endif
+    RedrawStatus()
+    SyncCursor()
+  elseif msg == 'BELL'
+    if &belloff !~ '\<all\>\|\<term\>'
+      echoraw("\x07")
+    endif
+  elseif msg =~# '^AGENTEXIT '
+    if comp_agent != 0
+      var nr = comp_agent
+      comp_agent = 0
+      helper_input = false
+      agent_mode_sent = ''
+      AgentEnded(nr, str2nr(msg[10 :]))
+      CompFocus()
+    endif
+  elseif msg =~# '^SHELLEXIT '
+    if term_buf != 0
+      RestartHelperShell(str2nr(msg[10 :]))
+    endif
   endif
-  if empty(buf_lines)
-    buf_lines = ['']
-  endif
-  &shortmess ..= 'F'
-  setbufvar(comp_agent, '&modifiable', true)
-  setbufline(comp_agent, 1, buf_lines)
-  n = len(buf_lines)
-  if getbufinfo(comp_agent)[0].linecount > n
-    deletebufline(comp_agent, n + 1, '$')
-  endif
-  setbufvar(comp_agent, '&modifiable', false)
-  &shortmess = save_shm
 enddef
 
 def InCmdline(): bool
   return mode()[0] == 'c'
 enddef
 
-def ScheduleShadow()
-  if helper_input || shadow_timer != 0
-    return
-  endif
-  shadow_timer = timer_start(16, (_) => {
-    shadow_timer = 0
-    FillShadow()
-  })
-enddef
-
-def ScheduleShellShadow()
-  if shell_input || shell_overlay || shell_shadow_timer != 0
-    return
-  endif
-  shell_shadow_timer = timer_start(16, (_) => {
-    shell_shadow_timer = 0
-    FillShellShadow()
-  })
-enddef
-
-def FillShadow()
-  var lines = copy(shadow_lines)
-  var h = has_key(win_ids, 'main') ? winheight(win_ids.main) : 1
-
-  if helper_input
-    return
-  endif
+# Put the copy that arrived in the buffer.  The compositor sends the next one
+# after this is done, so that they never pile up here.
+def TakeShadow(panel: string)
   if InCmdline()
-    shadow_pending = true
+    # Changing a buffer now would draw over the command line.
+    shadows[panel].pending = true
     return
   endif
-  shadow_pending = false
-  if comp_agent == 0 || !bufexists(comp_agent)
-    return
-  endif
-
-  if empty(lines)
-    lines = ['']
-  endif
-  while len(lines) < h
-    add(lines, '')
-  endwhile
-  ReplaceAgentLines(lines)
-  avim#shadow#Paint(comp_agent, shadow_colors)
+  try
+    FillShadow(panel)
+    # The matchparen plugin highlights a position, which has other text now.
+    if winbufnr(0) == (panel == 'main' ? comp_agent : term_buf)
+          && !empty(get(w:, 'matchparen_ids', []))
+      silent! doautocmd <nomodeline> matchparen TextChanged
+    endif
+  finally
+    shadows[panel].pending = false
+    if panel == 'main'
+      if agent_mode_sent == 'standard'
+        SetHelperOverlay(comp_agent, false)
+      endif
+      CompSend('SHADOWOK')
+    else
+      if shell_mode_sent == 'standard'
+        SetHelperOverlay(term_buf, false)
+      endif
+      CompSend('SHELLSHADOWOK')
+    endif
+  endtry
 enddef
 
-def FillHole()
-  var h = has_key(win_ids, 'main') ? winheight(win_ids.main) : 1
+# Update the rows of the buffer that changed.  There are as many lines as the
+# window has, so that it does not end in "~" lines.
+def FillShadow(panel: string)
+  var nr = panel == 'main' ? comp_agent : term_buf
+  var shadow = shadows[panel]
+  var rows: list<string> = shadow.rows
+  var win = get(win_ids, panel, 0)
+  var count = max([1, len(rows), win_id2win(win) > 0 ? winheight(win) : 1])
 
-  ReplaceAgentLines(repeat([''], max([1, h])))
+  if nr == 0 || !bufexists(nr)
+    return
+  endif
+  var changed = sort(mapnew(keys(shadow.changed), (_, v) => str2nr(v)), 'n')
+  shadow.changed = {}
+  if getbufinfo(nr)[0].linecount != count
+    ReplaceLines(nr, rows + repeat([''], count - len(rows)))
+    avim#shadow#Paint(nr, shadow.colors)
+    return
+  endif
+  if empty(changed)
+    return
+  endif
+  setbufvar(nr, '&modifiable', true)
+  for row in changed
+    if row < len(rows)
+      setbufline(nr, row + 1, rows[row])
+    endif
+  endfor
+  setbufvar(nr, '&modifiable', false)
+  avim#shadow#Paint(nr, shadow.colors, changed)
+enddef
+
+def ReplaceLines(nr: number, lines: list<string>)
+  var save_shm = &shortmess
+
+  &shortmess ..= 'F'
+  setbufvar(nr, '&modifiable', true)
+  setbufline(nr, 1, lines)
+  if getbufinfo(nr)[0].linecount > len(lines)
+    deletebufline(nr, len(lines) + 1, '$')
+  endif
+  setbufvar(nr, '&modifiable', false)
+  &shortmess = save_shm
+enddef
+
+# Start with an empty copy.
+def ClearShadow(panel: string)
+  var nr = panel == 'main' ? comp_agent : term_buf
+  var win = get(win_ids, panel, 0)
+
+  shadows[panel] = {rows: [], colors: [], changed: {}, pending: false}
+  if nr != 0 && bufexists(nr)
+    ReplaceLines(nr, repeat([''], win_id2win(win) > 0 ? winheight(win) : 1))
+  endif
 enddef
 
 def CompConnect()
@@ -844,12 +901,11 @@ def StartHelperAgent(cmd: string): number
     &shortmess = save_shm
   endtry
   comp_agent = nr
-  shadow_lines = []
-  shadow_colors = []
-  FillHole()
-  CompSend($'START {info.height} {info.width} {cmd}')
-  CompSend('MODE standard')
+  helper_input = false
+  agent_mode_sent = ''
+  ClearShadow('main')
   CompLayout()
+  CompSend($'START {info.height} {info.width} {cmd}')
   return nr
 enddef
 
@@ -862,17 +918,16 @@ def EnterAgentInput()
   agent_mode_seq += 1
   agent_mode_want = agent_mode_seq
   agent_mode_ok = false
-  FillHole()
   # Own the hole before the compositor starts painting it.  A redraw while
   # MODEOK is still in flight must not put the shadow back on those cells.
-  SetHelperOverlay(comp_agent, true)
-  CompSend($'MODE input {agent_mode_want}')
   CompLayout()
+  SetAgentMode($'input {agent_mode_want}')
   if !WaitCompMode(false)
     agent_entering = false
-    SetHelperOverlay(comp_agent, false)
+    CompFocus()
     return
   endif
+  agent_mode_sent = 'input'
   helper_input = true
   agent_entering = false
   setbufvar(comp_agent, 'avim_helper_input', 1)
@@ -896,61 +951,6 @@ def IsShellBuf(nr: number): bool
   endif
   return CompOpen() && getbufvar(nr, '&buftype') == 'nofile'
         && getbufvar(nr, 'avim_panel', '') == 'term'
-enddef
-
-def ReplaceShellLines(lines: list<string>)
-  var save_shm = &shortmess
-  var buf_lines = copy(lines)
-  var n: number
-
-  if term_buf == 0 || !bufexists(term_buf)
-    return
-  endif
-  if empty(buf_lines)
-    buf_lines = ['']
-  endif
-  &shortmess ..= 'F'
-  setbufvar(term_buf, '&modifiable', true)
-  setbufline(term_buf, 1, buf_lines)
-  n = len(buf_lines)
-  if getbufinfo(term_buf)[0].linecount > n
-    deletebufline(term_buf, n + 1, '$')
-  endif
-  setbufvar(term_buf, '&modifiable', false)
-  &shortmess = save_shm
-enddef
-
-def FillShellShadow()
-  var lines = copy(shell_shadow)
-  var h = has_key(win_ids, 'term') && win_id2win(win_ids.term) > 0
-        ? winheight(win_ids.term) : 1
-
-  if shell_input || shell_overlay
-    return
-  endif
-  if InCmdline()
-    shell_shadow_pending = true
-    return
-  endif
-  shell_shadow_pending = false
-  if term_buf == 0 || !bufexists(term_buf)
-    return
-  endif
-  if empty(lines)
-    lines = ['']
-  endif
-  while len(lines) < h
-    add(lines, '')
-  endwhile
-  ReplaceShellLines(lines)
-  avim#shadow#Paint(term_buf, shell_colors)
-enddef
-
-def FillShellHole()
-  var h = has_key(win_ids, 'term') && win_id2win(win_ids.term) > 0
-        ? winheight(win_ids.term) : 1
-
-  ReplaceShellLines(repeat([''], max([1, h])))
 enddef
 
 def StartHelperShell(): number
@@ -978,15 +978,14 @@ def StartHelperShell(): number
   term_height = winheight(0)
   term_started = reltime()
   ProtectTerminalBuffer(nr)
-  shell_shadow = []
-  shell_colors = []
-  FillShellHole()
+  shell_input = false
+  shell_mode_sent = ''
+  ClearShadow('term')
+  LeaveJobMapping()
   CompSend($'STARTSHELL {winheight(0)} {winwidth(0)}')
   # The cursor leaves this window at the end of Layout(), so the shell
-  # starts unfocused and keeps painting.
-  shell_overlay = true
-  SetHelperOverlay(term_buf, true)
-  CompSend('MODESHELL input')
+  # starts unfocused.
+  SetShellMode('overlay')
   CompLayout()
   return nr
 enddef
@@ -1000,16 +999,14 @@ def EnterShellInput()
   shell_mode_seq += 1
   shell_mode_want = shell_mode_seq
   shell_mode_ok = false
-  shell_overlay = true
-  FillShellHole()
-  SetHelperOverlay(term_buf, true)
-  CompSend($'MODESHELL input {shell_mode_want}')
   CompLayout()
+  SetShellMode($'input {shell_mode_want}')
   if !WaitCompMode(true)
     shell_entering = false
-    SetHelperOverlay(term_buf, false)
+    CompFocus()
     return
   endif
+  shell_mode_sent = 'input'
   shell_input = true
   shell_entering = false
   setbufvar(term_buf, 'avim_helper_input', 1)
@@ -1025,23 +1022,11 @@ def RestartHelperShell(status: number)
     echohl None
     return
   endif
-  shell_shadow = []
-  shell_colors = []
-  FillShellShadow()
   var rows = TermIsOpen() ? winheight(win_ids.term) : max([6, &lines / 4])
   var cols = TermIsOpen() ? winwidth(win_ids.term) : &columns
+  # The mode stays as it was, also Input Mode.
   CompSend($'STARTSHELL {rows} {cols}')
   term_started = reltime()
-  if TermIsOpen() && win_getid() == win_ids.term && !shell_input
-    shell_overlay = false
-    SetHelperOverlay(term_buf, false)
-    CompSend('MODESHELL standard')
-  else
-    shell_overlay = true
-    SetHelperOverlay(term_buf, true)
-    CompSend('MODESHELL input')
-  endif
-  CompLayout()
 enddef
 
 # Start "cmd" in the Main Panel, in place of the choice (if it is shown), as
@@ -1093,7 +1078,7 @@ export def StartAgent(cmd: string)
     win_gotoid(from)
   endif
   RedrawTabs()
-  CompLayout()
+  CompFocus()
 enddef
 
 # When the job of the Agent or of the Built-In Terminal ends the panel would
@@ -1816,6 +1801,15 @@ enddef
 # uses it.  The sequences of such terminals are keys that are not used for
 # anything else.
 def LeaveJobMapping()
+  if CompOpen()
+    # In Input Mode the compositor has the keys.  It knows the ones below
+    # that are not from the user.
+    var KeyNames = (keys: list<string>) =>
+      join(map(keys, (_, k) => k =~ '^<.*>$' ? k : keytrans(k)), ' ')
+    CompSend('LEAVEKEYS ' .. KeyNames(UserKeys('avim_leave_key')))
+    CompSend('EDITORKEYS ' .. KeyNames(['<C-S-c>'] + UserKeys('avim_commit_key')))
+    return
+  endif
   for key in ['<S-Esc>', '<F23>', '<F24>', '<C-Esc>', '<F25>', '<F26>', '<C-]>'] + UserKeys('avim_leave_key')
     execute 'tnoremap <buffer> <silent> ' .. key .. ' <C-\><C-N>'
   endfor
@@ -2399,9 +2393,28 @@ enddef
 # terminal mode() says Terminal-Job mode, whatever the mode really is.
 var current_mode = 'n'
 
+# At the hit-enter prompt and the more prompt drawing the screen would take
+# away the messages that the prompt is for.
+def AtPrompt(): bool
+  return mode(1) =~ '^r'
+enddef
+
+augroup AvimRedraw
+augroup END
+
+# Draw the status lines, for a caller that can be a callback: when a prompt is
+# there wait until it is gone.
+def RedrawStatus()
+  if AtPrompt()
+    autocmd! AvimRedraw SafeState * ++once redrawstatus!
+  else
+    redrawstatus!
+  endif
+enddef
+
 def OnModeChanged()
   current_mode = get(v:event, 'new_mode', mode())
-  redrawstatus!
+  RedrawStatus()
   CompFocus()
   SyncCursor()
 enddef
@@ -2451,7 +2464,11 @@ export def SyncCursor()
     if standard_hid_cursor
       &t_ve = saved_t_ve
       standard_hid_cursor = false
-      redraw
+      if AtPrompt()
+        echoraw(saved_t_ve)
+      else
+        redraw
+      endif
     endif
     CompSend('CURSOR show')
   else
@@ -2470,19 +2487,19 @@ enddef
 def FlushHelperShadows()
   # CmdlineLeave still reports command-line mode.  Repaint after it closes.
   timer_start(0, (_) => {
-    if shadow_pending
-      FillShadow()
-    endif
-    if shell_shadow_pending
-      FillShellShadow()
-    endif
+    for panel in ['main', 'term']
+      if shadows[panel].pending
+        TakeShadow(panel)
+      endif
+    endfor
     # A helper callback while the command line is open can leave the typed
     # command on the screen.  Repaint when that row is empty or still shows
     # the command, and leave an :echo or :pwd message alone.
     var row = trim(screenstring(&lines, 1))
     var last = histget(':', -1)
-    if row == '' || row == ':' || row == last || row == ':' .. last
-          || (last != '' && stridx(row, ':' .. last) >= 0)
+    if !AtPrompt() && (row == '' || row == ':' || row == last
+          || row == ':' .. last
+          || (last != '' && stridx(row, ':' .. last) >= 0))
       redraw!
     endif
     # CmdlineLeave still reports command-line mode.  Hide the cursor again
@@ -2892,7 +2909,7 @@ def Show(data: dict<any>)
   last_data = data
   RedrawView('diff')
   # the branch is in the status line
-  redrawstatus!
+  RedrawStatus()
   if changed
     # HEAD may have changed
     ReloadHeads()

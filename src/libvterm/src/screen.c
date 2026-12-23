@@ -28,6 +28,7 @@ typedef struct
   unsigned int font      : 4; /* 0 to 9 */
   unsigned int small     : 1;
   unsigned int baseline  : 2;
+  unsigned int dim       : 1;
 
   /* Extra state storage that isn't strictly pen-related */
   unsigned int protected_cell : 1;
@@ -69,6 +70,11 @@ struct VTermScreen
   /* buffer will == buffers[0] or buffers[1], depending on altscreen */
   ScreenCell *buffer;
 
+  /* VIM: the row of "buffer" that is the first row of the screen, the rows
+   * before it come after the last one.  Scrolling the whole screen changes
+   * this instead of moving all the cells.  Zero for the other buffer. */
+  int top;
+
   /* buffer for a single screen row used in scrollback storage callbacks */
   VTermScreenCell *sb_buffer;
 
@@ -77,6 +83,9 @@ struct VTermScreen
   /* DEC mode 2026: cells stay on sync_front until the update ends. */
   int sync;
   ScreenCell *sync_front;
+  unsigned int sync_count;
+  VTermPos sync_cursor;
+  int sync_cursor_visible;
 };
 
 static void damagescreen(VTermScreen *screen);
@@ -95,7 +104,33 @@ static ScreenCell *getcell(const VTermScreen *screen, int row, int col)
     return NULL;
   if (screen->buffer == NULL)
     return NULL;
+  row += screen->top;
+  if(row >= screen->rows)
+    row -= screen->rows;
   return screen->buffer + (screen->cols * row) + col;
+}
+
+static void reverse_rows(VTermScreen *screen, int start, int end)
+{
+  size_t len = screen->cols;
+
+  for(--end; start < end; start++, end--)
+    for(size_t col = 0; col < len; col++) {
+      ScreenCell tmp = screen->buffer[start * len + col];
+      screen->buffer[start * len + col] = screen->buffer[end * len + col];
+      screen->buffer[end * len + col] = tmp;
+    }
+}
+
+/* Put the first row of the screen at the start of the buffer. */
+static void unroll_buffer(VTermScreen *screen)
+{
+  if(screen->top == 0 || screen->buffer == NULL)
+    return;
+  reverse_rows(screen, 0, screen->top);
+  reverse_rows(screen, screen->top, screen->rows);
+  reverse_rows(screen, 0, screen->rows);
+  screen->top = 0;
 }
 
 /* Cells the caller is allowed to see.  During a synchronized update that is
@@ -134,8 +169,16 @@ void vterm_screen_set_sync(VTermScreen *screen, int val)
     screen->sync_front = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * n);
     if(screen->sync_front == NULL)
       return;
-    memcpy(screen->sync_front, screen->buffer, sizeof(ScreenCell) * n);
+    {
+      size_t before = (size_t)screen->top * screen->cols;
+
+      memcpy(screen->sync_front, screen->buffer + before, sizeof(ScreenCell) * (n - before));
+      memcpy(screen->sync_front + (n - before), screen->buffer, sizeof(ScreenCell) * before);
+    }
     screen->sync = 1;
+    screen->sync_count++;
+    vterm_state_get_cursorpos(screen->state, &screen->sync_cursor);
+    screen->sync_cursor_visible = vterm_state_get_cursorvisible(screen->state);
     return;
   }
 
@@ -148,6 +191,20 @@ void vterm_screen_set_sync(VTermScreen *screen, int val)
 int vterm_screen_sync_active(const VTermScreen *screen)
 {
   return screen != NULL && screen->sync;
+}
+
+unsigned int vterm_screen_sync_count(const VTermScreen *screen)
+{
+  return screen == NULL ? 0 : screen->sync_count;
+}
+
+int vterm_screen_sync_cursor(const VTermScreen *screen, VTermPos *pos, int *visible)
+{
+  if(screen == NULL || !screen->sync)
+    return 0;
+  *pos = screen->sync_cursor;
+  *visible = screen->sync_cursor_visible;
+  return 1;
 }
 
 void vterm_screen_sync_end(VTermScreen *screen)
@@ -280,9 +337,24 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
 static void sb_pushline_from_row(VTermScreen *screen, int row, int continuation)
 {
   VTermPos pos;
+  int sync = screen->sync;
+  ScreenCell *cells = getcell(screen, row, 0);
+
+  /* The line that goes away is the one that was written, also when an update
+   * is held and the caller still sees the screen from before it. */
+  screen->sync = 0;
   pos.row = row;
-  for(pos.col = 0; pos.col < screen->cols; pos.col++)
-    vterm_screen_get_cell(screen, pos, screen->sb_buffer + pos.col);
+  for(pos.col = 0; pos.col < screen->cols; pos.col++) {
+    /* Most of a line can be empty, do not convert the same cell every time. */
+    if(cells != NULL && pos.col > 0 && pos.col < screen->cols - 1 &&
+       cells[pos.col].chars[0] == 0 && cells[pos.col - 1].chars[0] == 0 &&
+       cells[pos.col + 1].chars[0] == 0 &&
+       memcmp(&cells[pos.col].pen, &cells[pos.col - 1].pen, sizeof(ScreenPen)) == 0)
+      screen->sb_buffer[pos.col] = screen->sb_buffer[pos.col - 1];
+    else
+      vterm_screen_get_cell(screen, pos, screen->sb_buffer + pos.col);
+  }
+  screen->sync = sync;
 
   if(screen->callbacks_has_pushline4 && screen->callbacks->sb_pushline4)
     (screen->callbacks->sb_pushline4)(screen->cols, screen->sb_buffer, continuation, screen->cbdata);
@@ -314,6 +386,13 @@ static int moverect_internal(VTermRect dest, VTermRect src, void *user)
 
   int cols = src.end_col - src.start_col;
   int downward = src.start_row - dest.start_row;
+
+  if(downward > 0 && cols == screen->cols &&
+     dest.start_row == 0 && src.end_row == screen->rows) {
+    /* The caller erases the rows at the bottom. */
+    screen->top = (screen->top + downward) % screen->rows;
+    return 1;
+  }
 
   int init_row, test_row, inc_row;
   if(downward < 0) {
@@ -537,6 +616,10 @@ static int setpenattr(VTermAttr attr, VTermValue *val, void *user)
     screen->pen.baseline = val->number;
     return 1;
 
+  case VTERM_ATTR_DIM:
+    screen->pen.dim = val->boolean;
+    return 1;
+
   case VTERM_N_ATTRS:
     return 0;
   }
@@ -553,6 +636,7 @@ static int settermprop(VTermProp prop, VTermValue *val, void *user)
     if(val->boolean && !screen->buffers[BUFIDX_ALTSCREEN])
       return 0;
 
+    unroll_buffer(screen);
     screen->buffer = val->boolean ? screen->buffers[BUFIDX_ALTSCREEN] : screen->buffers[BUFIDX_PRIMARY];
     /* only send a damage event on disable; because during enable there's an
      * erase that sends a damage anyway
@@ -801,6 +885,7 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
         dst->pen.reverse   = src->attrs.reverse ^ screen->global_reverse;
         dst->pen.conceal   = src->attrs.conceal;
         dst->pen.strike    = src->attrs.strike;
+        dst->pen.dim       = src->attrs.dim;
         dst->pen.font      = src->attrs.font;
         dst->pen.small     = src->attrs.small;
         dst->pen.baseline  = src->attrs.baseline;
@@ -859,6 +944,7 @@ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *us
    * snapshot cannot be read at the old size. */
   if(screen->sync)
     vterm_screen_set_sync(screen, 0);
+  unroll_buffer(screen);
 
   if(new_cols > old_cols) {
     /* Ensure that ->sb_buffer is large enough for a new or and old row */
@@ -1003,6 +1089,8 @@ static VTermScreen *screen_new(VTerm *vt)
   screen->reflow = FALSE;
   screen->sync = 0;
   screen->sync_front = NULL;
+  screen->sync_count = 0;
+  screen->top = 0;
 
   screen->callbacks = NULL;
   screen->cbdata    = NULL;
@@ -1137,6 +1225,7 @@ int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCe
   cell->attrs.font      = intcell->pen.font;
   cell->attrs.small     = intcell->pen.small;
   cell->attrs.baseline  = intcell->pen.baseline;
+  cell->attrs.dim       = intcell->pen.dim;
 
   cell->attrs.dwl = intcell->pen.dwl;
   cell->attrs.dhl = intcell->pen.dhl;

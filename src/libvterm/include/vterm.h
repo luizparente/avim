@@ -246,6 +246,7 @@ typedef enum {
   VTERM_ATTR_BACKGROUND, // color:  40-49 100-107
   VTERM_ATTR_SMALL,      // bool:   73, 74, 75
   VTERM_ATTR_BASELINE,   // number: 73, 74, 75
+  VTERM_ATTR_DIM,        // bool:   2, 22  VIM: added
 
   VTERM_N_ATTRS
 } VTermAttr;
@@ -547,6 +548,7 @@ typedef struct {
     unsigned int dhl       : 2; /* On a DECDHL line (1=top 2=bottom) */
     unsigned int small     : 1;
     unsigned int baseline  : 2;
+    unsigned int dim       : 1; // VIM: added
 } VTermScreenCellAttrs;
 
 enum {
@@ -663,6 +665,10 @@ int vterm_screen_is_eol(const VTermScreen *screen, VTermPos pos);
  * return the screen as it was when the update began. */
 int  vterm_screen_sync_active(const VTermScreen *screen);
 void vterm_screen_sync_end(VTermScreen *screen);
+/* Changes every time an update begins, to tell one held update from the next. */
+unsigned int vterm_screen_sync_count(const VTermScreen *screen);
+/* The cursor as it was when the update began.  Returns 0 without an update. */
+int  vterm_screen_sync_cursor(const VTermScreen *screen, VTermPos *pos, int *visible);
 
 /**
  * Same as vterm_state_convert_color_to_rgb(), but takes a `screen` instead of a `state`

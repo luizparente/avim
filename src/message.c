@@ -2881,6 +2881,7 @@ inc_msg_scrolled(void)
     }
 #endif
     ++msg_scrolled;
+    avim_comp_note_messages(TRUE);
     set_must_redraw(UPD_VALID);
 }
 

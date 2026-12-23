@@ -1140,6 +1140,14 @@ func Test_avim_panel_colors()
   call avim#shadow#Redefine()
   call assert_equal('#e06c75', hlget(first[0].type)[0].guifg)
 
+  " Only the second line is painted, the first keeps its colors.  A line that
+  " is not there does no harm.
+  call avim#shadow#Paint(bufnr(), ['1,1,ffffff,,0;', '2,2,e06c75,,8;'], [1, 7])
+  call assert_equal(first, prop_list(1))
+  let second = prop_list(2)
+  call assert_equal([[2, 2]], map(copy(second), '[v:val.col, v:val.length]'))
+  call assert_equal(#{strikethrough: v:true}, hlget(second[0].type)[0].gui)
+
   " painting again takes the old colors away
   call avim#shadow#Paint(bufnr(), [''])
   call assert_equal([], prop_list(1))
@@ -2592,7 +2600,7 @@ func Test_avim_terminal_toggle_no_panels()
 endfunc
 
 " :toggleterminal hides the Built-In Terminal and shows it again.
-" The shell keeps running.  There is no key for this.
+" The shell keeps running.  <Space>t does the same.
 func Test_avim_terminal_toggle()
   call avim#Setup()
   let panels = s:Panels()
@@ -2621,7 +2629,7 @@ func Test_avim_terminal_toggle()
   call assert_equal(0, exists(':HideTerminal'))
   call assert_equal(0, exists(':ShowTerminal'))
   call assert_fails('ToggleTerminal', 'E492:')
-  call assert_equal('', maparg('<Space>t', 'n'))
+  call assert_match('ToggleTerminal()', maparg('<Space>t', 'n'))
   for key in ['<F27>', '<F28>', '<F29>', '<C-S-T>', '<C-T>']
     call assert_equal('', maparg(key, 'n'), key)
     call assert_equal('', maparg(key, 't'), key)

@@ -999,6 +999,9 @@ pum_redraw(void)
     bool	override_success;
     int		opacity_active = (p_po > 0 && p_po < 100);
 
+    // The menu can be over a panel that the compositor paints.
+    avim_comp_note_popups();
+
     // Use current window for highlight overrides when using 'winhighlight'
     override_success = push_highlight_overrides(curwin->w_hl, curwin->w_hl_len);
 

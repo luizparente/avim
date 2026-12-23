@@ -14,6 +14,8 @@ Modifications:
 - Converted some code from C99 to C90.
 - Other changes to support embedding in Vim.
 - DEC mode 2026 holds the previous screen until the synchronized update ends.
+- SGR 2 (faint) is stored in the pen and in the cells.
+- Scrolling the whole screen does not move the cells in memory.
 
 To get the latest version of libvterm you need the "bzr" command and do:
    bzr co http://bazaar.leonerd.org.uk/c/libvterm/

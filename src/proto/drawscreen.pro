@@ -1,4 +1,6 @@
 // drawscreen.c
+void avim_comp_note_popups(void);
+void avim_comp_note_messages(int shown);
 int update_screen(int type_arg);
 int statusline_row(win_T *wp);
 void win_redr_status(win_T *wp, int ignore_pum);

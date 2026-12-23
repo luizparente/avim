@@ -70,7 +70,6 @@ static void win_update(win_T *wp);
 static void redraw_custom_statusline(win_T *wp);
 #endif
 static void borrow_stl_vsep_hl(void);
-static void avim_comp_note_popups(void);
 #if defined(FEAT_SEARCH_EXTRA) || defined(FEAT_CLIPBOARD)
 static int  did_update_one_window;
 #endif
@@ -85,17 +84,40 @@ static void invoke_redraw_listener_start_or_end(bool start);
  * so the compositor has to be told which cells to leave alone before this
  * frame is written.
  */
-    static void
+    void
 avim_comp_note_popups(void)
 {
 #ifdef FEAT_EVAL
     static int busy = FALSE;
+    int save_KeyTyped = KeyTyped;
+    long save_p_verbose = p_verbose;
 
     if (busy || getenv("AVIM_COMP_PORT") == NULL)
         return;
     busy = TRUE;
+    // A message here would be on the screen that is being drawn.
+    p_verbose = 0;
     do_cmdline_cmd((char_u *)"if exists('*avim#CompPopups')|call avim#CompPopups()|endif");
+    p_verbose = save_p_verbose;
     busy = FALSE;
+    KeyTyped = save_KeyTyped;
+#endif
+}
+
+/*
+ * Messages that scroll the screen go over the windows, and stay there until
+ * the next redraw.  The compositor must not paint a panel over them.
+ */
+    void
+avim_comp_note_messages(int shown)
+{
+#if defined(FEAT_EVAL) && defined(FEAT_JOB_CHANNEL)
+    static int noted = FALSE;
+
+    if (shown == noted)
+	return;
+    noted = shown;
+    channel_send_avim_comp(shown ? "MESSAGES 1\n" : "MESSAGES 0\n");
 #endif
 }
 
@@ -254,6 +276,7 @@ update_screen(int type_arg)
 	msg_scrolled = 0;
 	need_wait_return = FALSE;
     }
+    avim_comp_note_messages(FALSE);
 
     // reset cmdline_row now (may have been changed temporarily)
     compute_cmdrow();
@@ -1759,6 +1782,14 @@ win_update(win_T *wp)
     // in place; the status line and the separator are drawn by the caller.
     if (buf_avim_overlay(buf))
     {
+	int	row;
+
+	// What the terminal shows here is not known.  Whatever is drawn here
+	// next, such as a popup, must be drawn completely.
+	for (row = 0; row < wp->w_height; ++row)
+	    if (W_WINROW(wp) + row < screen_Rows)
+		vim_memset(ScreenAttrs + LineOffset[W_WINROW(wp) + row]
+			   + wp->w_wincol, -1, sizeof(sattr_T) * wp->w_width);
 	draw_vsep_win(wp, 0);
 	wp->w_redr_type = 0;
 	if (override_success)

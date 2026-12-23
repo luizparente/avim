@@ -2732,7 +2732,8 @@ screen_char(unsigned off, int row, int col)
 		&& utf_char2cells(ScreenLinesUC[off]) == 2)
 	    unmark_suppressed_cell(row, col + 1);
 #endif
-	if (redo)
+	// Moving the cursor may have stopped the highlighting.
+	if (redo || screen_attr != attr)
 	{
 	    if (attr != 0)
 		screen_start_highlight(attr);

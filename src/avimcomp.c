@@ -6,6 +6,14 @@
  * own pty.  The compositor starts the editor on an inner pty and copies
  * bytes both ways.  Keys, resize, and the editor frame stay as they are.
  * The editor stays in this process group, so closing the session ends both.
+ *
+ * The Agent and the Built-In Terminal run in helper processes, see
+ * avimagent.c.  Their cells are painted here, over the frame of the editor,
+ * and only the cells that changed.  In Input Mode the keys go straight to the
+ * helper.  The editor is not involved in either.
+ *
+ * Only processes, ptys, sockets and the main loop differ between systems.
+ * Everything else is shared.
  */
 
 #ifndef _WIN32
@@ -13,6 +21,7 @@
 #endif
 
 #include "avimcomp.h"
+#include "avimagent.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +61,7 @@
 # include <errno.h>
 # include <fcntl.h>
 # include <netinet/in.h>
+# include <netinet/tcp.h>
 # include <signal.h>
 # include <stdlib.h>
 # include <sys/ioctl.h>
@@ -135,122 +145,63 @@ self_exe(const char *argv0)
 #endif
 }
 
-/* The background of a helper panel, as avimagent.c sets it. */
-#define HELPER_BG 0x16181dU
+/*
+ * Processes, sockets and the clock {{{1
+ */
+typedef struct comp_panel_S comp_panel_T;
+
+#ifndef _WIN32
+typedef int comp_sock_T;
+# define NO_SOCK (-1)
+# define close_sock(s) close(s)
+#else
+typedef SOCKET comp_sock_T;
+# define NO_SOCK INVALID_SOCKET
+# define close_sock(s) closesocket(s)
+#endif
+
+static char comp_token[40];
+static comp_sock_T listen_fd = NO_SOCK;
 
 /*
- * The colors of one helper row, for the Standard Mode copy of a panel:
- * "col,len,fg,bg,attr;" for each run of cells.  "col" is a byte column from
- * one and "len" a byte count, as text properties take them.  "bg" is empty
- * for the background of the panel, so that the cursor line and a selection
- * still show there.  "attr" adds 1 for bold, 2 for italic and 4 for
- * underline.  "row" is a ROW line of the helper: cell_sgr() of avimagent.c
- * before every character.
+ * The token keeps other users of this computer out: they can connect to the
+ * port as well.
  */
     static void
-shadow_colors(const char *row, char *out, size_t outlen)
+make_token(void)
 {
-    const char *s = row;
-    size_t used = 0;
-    size_t col = 1;
-    size_t start = 0;		/* zero: no run is open */
-    size_t len = 0;
-    unsigned run_fg = 0, run_bg = 0;
-    int run_attr = 0;
+    unsigned char raw[16];
+    int ok = 0;
+    int i;
 
-    out[0] = '\0';
-    for (;;)
+#ifndef _WIN32
+    int fd = open("/dev/urandom", O_RDONLY);
+
+    if (fd >= 0)
     {
-        unsigned fg = 0, bg = HELPER_BG;
-        int attr = 0, reverse = 0;
-        size_t n = 0;
-        int blank = 0, same = 0, end;
-
-        end = !(s[0] == '\033' && s[1] == '[');
-        if (!end)
-        {
-            const char *p = s + 2;
-
-            while (*p != '\0' && *p != 'm')
-            {
-                char *next;
-                long v = strtol(p, &next, 10);
-
-                if (next == p)
-                    break;
-                p = next;
-                if (v == 1)
-                    attr |= 1;
-                else if (v == 3)
-                    attr |= 2;
-                else if (v == 4)
-                    attr |= 4;
-                else if (v == 7)
-                    reverse = 1;
-                else if (v == 38 || v == 48)
-                {
-                    unsigned r, g, b;
-                    int skip = 0;
-
-                    if (sscanf(p, ";2;%u;%u;%u%n", &r, &g, &b, &skip) < 3)
-                        break;
-                    p += skip;
-                    if (v == 38)
-                        fg = (r << 16) | (g << 8) | b;
-                    else
-                        bg = (r << 16) | (g << 8) | b;
-                }
-                if (*p == ';')
-                    ++p;
-            }
-            if (*p == 'm')
-                ++p;
-            n = strcspn(p, "\033");
-            blank = n == 1 && *p == ' ';
-            s = p + n;
-            if (reverse)
-            {
-                unsigned swap = fg;
-
-                fg = bg;
-                bg = swap;
-            }
-            /* The color of the text does not show on a blank cell. */
-            same = start != 0 && bg == run_bg
-                && ((fg == run_fg && attr == run_attr)
-                        || (blank && ((attr | run_attr) & 4) == 0));
-        }
-        if (start != 0 && !same)
-        {
-            char bghex[8];
-            char span[64];
-            int m;
-
-            bghex[0] = '\0';
-            if (run_bg != HELPER_BG)
-                snprintf(bghex, sizeof bghex, "%06x", run_bg);
-            m = snprintf(span, sizeof span, "%u,%u,%06x,%s,%d;",
-                    (unsigned)start, (unsigned)len, run_fg, bghex, run_attr);
-            if (m < 0 || used + (size_t)m >= outlen)
-                return;
-            memcpy(out + used, span, (size_t)m + 1);
-            used += (size_t)m;
-            start = 0;
-        }
-        if (end)
-            return;
-        if (same)
-            len += n;
-        else if (!blank || bg != HELPER_BG || (attr & 4) != 0)
-        {
-            start = col;
-            len = n;
-            run_fg = fg;
-            run_bg = bg;
-            run_attr = attr;
-        }
-        col += n;
+        ok = read(fd, raw, sizeof raw) == (ssize_t)sizeof raw;
+        close(fd);
     }
+    if (!ok)
+        snprintf(comp_token, sizeof comp_token, "%ld%ld",
+                (long)getpid(), (long)time(NULL));
+#else
+    typedef BOOLEAN (APIENTRY *fn_gen_random)(PVOID, ULONG);
+    HMODULE dll = LoadLibraryA("advapi32.dll");
+    fn_gen_random gen = NULL;
+
+    if (dll != NULL)
+        gen = (fn_gen_random)(void *)GetProcAddress(dll, "SystemFunction036");
+    if (gen != NULL)
+        ok = gen(raw, sizeof raw);
+    if (!ok)
+        snprintf(comp_token, sizeof comp_token, "%lu%lu",
+                (unsigned long)GetCurrentProcessId(),
+                (unsigned long)GetTickCount());
+#endif
+    if (ok)
+        for (i = 0; i < (int)sizeof raw; ++i)
+            sprintf(comp_token + i * 2, "%02x", raw[i]);
 }
 
 #ifndef _WIN32
@@ -281,7 +232,6 @@ editor_argv(int argc, char **argv)
     return a;
 }
 
-
 static volatile sig_atomic_t got_winch;
 static volatile sig_atomic_t got_term;
 static volatile sig_atomic_t got_chld;
@@ -289,155 +239,17 @@ static pid_t editor_pid = -1;
 static int inner_master = -1;
 static int wake_rd = -1;
 static int wake_wr = -1;
-static int listen_fd = -1;
-static int editor_fd = -1;
-static int agent_fd = -1;
-static int shell_fd = -1;
-static int pending_fd[4] = { -1, -1, -1, -1 };
-static int pending_n = 0;
-static int shell_esc_hold = 0;
-static pid_t agent_pid = -1;
-static pid_t shell_pid = -1;
-static char comp_token[32];
-static int hole_row = 1, hole_col = 1, hole_h = 0, hole_w = 0;
-static int show_agent = 0;
-static int input_mode = 0;
-static int focus_main = 1;
-static int overlay_on = 0;
-static int overlay_dirty = 0;
-static int shell_row = 1, shell_col = 1, shell_h = 0, shell_w = 0;
-static int show_shell = 0;
-static int shell_input = 0;
-static int focus_term = 0;
-static int shell_overlay = 0;
-static int cursor_hidden = 0;
-#define COMP_POPUPS 32
-static int popup_n = 0;
-static int popup_rect[COMP_POPUPS][4];
-static int screen_rows = 24;
-static int screen_cols = 80;
-#define COMP_ROWS 256
-#define COMP_LINE 32768
-static char agent_rows[COMP_ROWS][COMP_LINE];
-static int agent_nrows = 0;
-static char agent_build[COMP_ROWS][COMP_LINE];
-static int agent_build_nrows = 0;
-static int agent_building = 0;
-static char agent_text[COMP_ROWS][4096];
-static int agent_cur_row = 0;
-static int agent_cur_col = 0;
-static int agent_cur_vis = 1;
-static int agent_shadow_due = 0;
-static long agent_shadow_ms = 0;
-static char shell_rows[COMP_ROWS][COMP_LINE];
-static int shell_nrows = 0;
-static char shell_build[COMP_ROWS][COMP_LINE];
-static int shell_build_nrows = 0;
-static int shell_building = 0;
-static char shell_text[COMP_ROWS][4096];
-static int shell_cur_row = 0;
-static int shell_cur_col = 0;
-static int shell_cur_vis = 1;
-static int shell_shadow_due = 0;
-static long shell_shadow_ms = 0;
-static char ed_line[COMP_LINE];
-static int ed_line_len = 0;
-static char ed_key_buf[COMP_BUF];
-static int ed_key_need = 0;
-static int ed_key_got = 0;
-static int ed_key_shell = 0;
-static char ag_line[COMP_LINE];
-static int ag_line_len = 0;
-static char sh_line[COMP_LINE];
-static int sh_line_len = 0;
-static char mouse_hold[64];
-static int mouse_hold_len = 0;
-static char pend_line[4][128];
-static int pend_len[4];
-static int host_esc = 0;
-
-    static void
-host_esc_feed(const char *s, int n)
-{
-    int i;
-
-    for (i = 0; i < n; ++i)
-    {
-        unsigned char c = (unsigned char)s[i];
-
-        switch (host_esc)
-        {
-        case 0:
-            if (c == 0x1b)
-                host_esc = 1;
-            break;
-        case 1:
-            if (c == '[')
-                host_esc = 2;
-            else if (c == ']')
-                host_esc = 3;
-            else if (c == 'P' || c == 'X' || c == '^' || c == '_')
-                host_esc = 5;
-            else if (c == '(' || c == ')' || c == '*' || c == '+')
-                host_esc = 7;
-            else
-                host_esc = 0;
-            break;
-        case 2:
-            if (c >= 0x40 && c <= 0x7e)
-                host_esc = 0;
-            break;
-        case 3:
-            if (c == 0x07)
-                host_esc = 0;
-            else if (c == 0x1b)
-                host_esc = 4;
-            break;
-        case 4:
-            host_esc = (c == '\\') ? 0 : 3;
-            break;
-        case 5:
-            if (c == 0x07)
-                host_esc = 0;
-            else if (c == 0x1b)
-                host_esc = 6;
-            break;
-        case 6:
-            host_esc = (c == '\\') ? 0 : 5;
-            break;
-        default:
-            host_esc = 0;
-            break;
-        }
-    }
-}
-
-    static void
-note_host_written(char *buf, int before_off, int before_len,
-        int after_off, int after_len)
-{
-    int n;
-
-    if (after_len == 0)
-        n = before_len - before_off;
-    else
-        n = after_off - before_off;
-    if (n > 0)
-        host_esc_feed(buf + before_off, n);
-}
 
     static void
 wake_loop(void)
 {
     char b = 'w';
+    int saved = errno;
 
-    if (wake_wr >= 0)
-    {
-        if (write(wake_wr, &b, 1) < 0)
-        {
-            return;
-        }
-    }
+    /* When the pipe is full the loop wakes up anyway. */
+    if (wake_wr >= 0 && write(wake_wr, &b, 1) < 0)
+        b = 0;
+    errno = saved;
 }
 
     static void
@@ -497,41 +309,58 @@ set_nonblock(int fd)
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
-    static int
-start_listen(void)
+    static void
+set_cloexec(int fd)
 {
-    struct sockaddr_in addr;
-    socklen_t alen = sizeof addr;
-    int fd;
-    int port;
+    int fl = fcntl(fd, F_GETFD);
 
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
-        return -1;
-    memset(&addr, 0, sizeof addr);
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0
-            || listen(fd, 4) != 0
-            || getsockname(fd, (struct sockaddr *)&addr, &alen) != 0)
-    {
-        close(fd);
-        return -1;
-    }
-    port = ntohs(addr.sin_port);
-    snprintf(comp_token, sizeof comp_token, "%ld%ld",
-            (long)getpid(), (long)time(NULL));
-    {
-        char portbuf[16];
+    if (fl >= 0)
+        fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
 
-        snprintf(portbuf, sizeof portbuf, "%d", port);
-        setenv("AVIM_COMP_PORT", portbuf, 1);
-    }
-    setenv("AVIM_COMP_TOKEN", comp_token, 1);
+    static long
+now_ms(void)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    return (long)tv.tv_sec * 1000 + (long)(tv.tv_usec / 1000);
+}
+
+    static void
+comp_setenv(const char *name, const char *val)
+{
+    if (val == NULL)
+        unsetenv(name);
+    else
+        setenv(name, val, 1);
+}
+
+    static void
+sock_setup(int fd)
+{
+    int on = 1;
+
     set_nonblock(fd);
-    listen_fd = fd;
-    return port;
+    set_cloexec(fd);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+}
+
+/* Read from a socket.  Returns 0 when there is nothing now, -1 when it is
+ * closed. */
+    static int
+sock_read(int fd, char *buf, int size)
+{
+    for (;;)
+    {
+        ssize_t n = read(fd, buf, (size_t)size);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 0;
+        return n <= 0 ? -1 : (int)n;
+    }
 }
 
     static void
@@ -539,7 +368,7 @@ comp_write(int fd, const char *buf, size_t len)
 {
     size_t off = 0;
 
-    if (fd < 0 || len == 0)
+    if (fd < 0)
         return;
     while (off < len)
     {
@@ -559,9 +388,184 @@ comp_write(int fd, const char *buf, size_t len)
                 tv.tv_sec = 0;
                 tv.tv_usec = 50000;
                 (void)select(fd + 1, NULL, &wf, NULL, &tv);
+                if (got_term)
+                    return;
                 continue;
             }
             return;
+        }
+        if (n == 0)
+            return;
+        off += (size_t)n;
+    }
+}
+
+/* Returns the process, 0 when it could not be started. */
+    static long
+start_helper(void)
+{
+    pid_t pid = fork();
+
+    if (pid == 0)
+    {
+        char *av[3];
+
+        av[0] = exe_path;
+        av[1] = "--avim-agent";
+        av[2] = NULL;
+        execve(exe_path, av, environ);
+        _exit(127);
+    }
+    return pid > 0 ? (long)pid : 0;
+}
+
+#else /* _WIN32 */
+
+typedef HRESULT (WINAPI *fn_create_pseudo_console)(COORD, HANDLE, HANDLE,
+        DWORD, HPCON *);
+typedef HRESULT (WINAPI *fn_resize_pseudo_console)(HPCON, COORD);
+typedef void (WINAPI *fn_close_pseudo_console)(HPCON);
+
+static fn_create_pseudo_console pCreatePseudoConsole;
+static fn_resize_pseudo_console pResizePseudoConsole;
+static fn_close_pseudo_console pClosePseudoConsole;
+
+    static int
+load_conpty(void)
+{
+    HMODULE dll = GetModuleHandleA("kernel32.dll");
+
+    if (dll == NULL)
+        return 0;
+    pCreatePseudoConsole = (fn_create_pseudo_console)
+        GetProcAddress(dll, "CreatePseudoConsole");
+    pResizePseudoConsole = (fn_resize_pseudo_console)
+        GetProcAddress(dll, "ResizePseudoConsole");
+    pClosePseudoConsole = (fn_close_pseudo_console)
+        GetProcAddress(dll, "ClosePseudoConsole");
+    return pCreatePseudoConsole != NULL && pResizePseudoConsole != NULL
+        && pClosePseudoConsole != NULL;
+}
+
+    static void
+win_size(int *rows, int *cols)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+
+    if (GetConsoleScreenBufferInfo(out, &info))
+    {
+        int r = info.srWindow.Bottom - info.srWindow.Top + 1;
+        int c = info.srWindow.Right - info.srWindow.Left + 1;
+
+        if (r > 0)
+            *rows = r;
+        if (c > 0)
+            *cols = c;
+    }
+}
+
+    static char *
+editor_cmdline(void)
+{
+    const char *src = GetCommandLineA();
+    size_t n;
+    char *dst, *p;
+
+    if (src == NULL)
+        return NULL;
+    n = strlen(src) + 32;
+    dst = malloc(n);
+    if (dst == NULL)
+        return NULL;
+    memcpy(dst, src, strlen(src) + 1);
+    p = strstr(dst, "--avim-compositor");
+    if (p != NULL)
+    {
+        /* "--avim-compositor" is 17 bytes, "--avim-session" is 14. */
+        memmove(p + 14, p + 17, strlen(p + 17) + 1);
+        memcpy(p, "--avim-session", 14);
+        return dst;
+    }
+    if (strstr(dst, "--avim-session") == NULL)
+    {
+        size_t len = strlen(dst);
+
+        if (len + 16 < n)
+            memcpy(dst + len, " --avim-session", 16);
+    }
+    return dst;
+}
+
+static HANDLE host_out = NULL;
+static HANDLE host_in = NULL;
+static HANDLE ed_in = NULL;
+static HANDLE ed_out = NULL;
+static HPCON ed_hpc = NULL;
+static HANDLE editor_proc = NULL;
+static HANDLE helper_proc[2] = { NULL, NULL };
+static HANDLE sock_event = NULL;
+
+    static long
+now_ms(void)
+{
+    return (long)(GetTickCount() & 0x7fffffff);
+}
+
+    static void
+comp_setenv(const char *name, const char *val)
+{
+    SetEnvironmentVariableA(name, val);
+}
+
+    static void
+sock_setup(SOCKET fd)
+{
+    int on = 1;
+
+    /* This also makes the socket non-blocking. */
+    WSAEventSelect(fd, sock_event, FD_READ | FD_WRITE | FD_ACCEPT | FD_CLOSE);
+    SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *)&on, sizeof on);
+}
+
+    static int
+sock_read(SOCKET fd, char *buf, int size)
+{
+    int n = recv(fd, buf, size, 0);
+
+    if (n == SOCKET_ERROR)
+        return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+    return n == 0 ? -1 : n;
+}
+
+    static void
+comp_write(SOCKET fd, const char *buf, size_t len)
+{
+    size_t off = 0;
+
+    if (fd == INVALID_SOCKET)
+        return;
+    while (off < len)
+    {
+        int n = send(fd, buf + off, (int)(len - off), 0);
+
+        if (n == SOCKET_ERROR)
+        {
+            fd_set wf;
+            struct timeval tv;
+
+            if (WSAGetLastError() != WSAEWOULDBLOCK)
+                return;
+            FD_ZERO(&wf);
+            FD_SET(fd, &wf);
+            tv.tv_sec = 0;
+            tv.tv_usec = 50000;
+            (void)select(0, NULL, &wf, NULL, &tv);
+            if (editor_proc != NULL
+                    && WaitForSingleObject(editor_proc, 0) == WAIT_OBJECT_0)
+                return;
+            continue;
         }
         if (n == 0)
             return;
@@ -574,85 +578,159 @@ host_write(const char *buf, size_t len)
 {
     size_t off = 0;
 
-    if (len == 0)
-        return;
-    while (off < len)
+    while (host_out != NULL && off < len)
     {
-        ssize_t n = write(STDOUT_FILENO, buf + off, len - off);
+        DWORD wrote = 0;
 
-        if (n < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                fd_set wf;
-                struct timeval tv;
-
-                FD_ZERO(&wf);
-                FD_SET(STDOUT_FILENO, &wf);
-                tv.tv_sec = 0;
-                tv.tv_usec = 50000;
-                (void)select(STDOUT_FILENO + 1, NULL, &wf, NULL, &tv);
-                continue;
-            }
+        if (!WriteFile(host_out, buf + off, (DWORD)(len - off), &wrote, NULL)
+                || wrote == 0)
             return;
-        }
-        if (n == 0)
-            return;
-        off += (size_t)n;
+        off += wrote;
     }
 }
 
-#define PAINT_BUF (256 * 1024)
-#define HOST_PEND (512 * 1024)
-static char paint_buf[PAINT_BUF];
-static size_t paint_len = 0;
-static char host_pend[HOST_PEND];
-static int host_pend_len = 0;
-static int host_pend_off = 0;
+static HANDLE started_proc = NULL;
 
-    static void
-paint_flush(void)
+    static long
+start_helper(void)
 {
-    if (paint_len == 0)
-        return;
-    if (host_pend_off > 0)
-    {
-        if (host_pend_len > host_pend_off)
-            memmove(host_pend, host_pend + host_pend_off,
-                    (size_t)(host_pend_len - host_pend_off));
-        host_pend_len -= host_pend_off;
-        if (host_pend_len < 0)
-            host_pend_len = 0;
-        host_pend_off = 0;
-    }
-    if (host_pend_len + (int)paint_len > HOST_PEND)
-    {
-        host_write(host_pend, (size_t)host_pend_len);
-        host_pend_len = 0;
-        host_pend_off = 0;
-    }
-    memcpy(host_pend + host_pend_len, paint_buf, paint_len);
-    host_pend_len += (int)paint_len;
-    paint_len = 0;
+    char cmdline[COMP_PATH + 32];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+
+    snprintf(cmdline, sizeof cmdline, "\"%s\" --avim-agent", exe_path);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA(exe_path, cmdline, NULL, NULL, FALSE,
+                CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return 0;
+    CloseHandle(pi.hThread);
+    started_proc = pi.hProcess;
+    return 1;
 }
 
-    static void
-paint_add(const char *s, size_t n)
-{
-    while (n > 0)
-    {
-        size_t room = PAINT_BUF - paint_len;
-        size_t chunk = n < room ? n : room;
+#endif
 
-        memcpy(paint_buf + paint_len, s, chunk);
-        paint_len += chunk;
-        s += chunk;
-        n -= chunk;
-        if (paint_len == PAINT_BUF)
-            paint_flush();
+    static int
+start_listen(void)
+{
+    struct sockaddr_in addr;
+#ifndef _WIN32
+    socklen_t alen = sizeof addr;
+#else
+    int alen = sizeof addr;
+    WSADATA wsa;
+#endif
+    comp_sock_T fd;
+    char portbuf[16];
+
+#ifdef _WIN32
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+        return 0;
+#endif
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == NO_SOCK)
+        return 0;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0
+            || listen(fd, 4) != 0
+            || getsockname(fd, (struct sockaddr *)&addr, &alen) != 0)
+    {
+        close_sock(fd);
+        return 0;
     }
+    make_token();
+    snprintf(portbuf, sizeof portbuf, "%d", ntohs(addr.sin_port));
+    comp_setenv("AVIM_COMP_PORT", portbuf);
+    comp_setenv("AVIM_COMP_TOKEN", comp_token);
+    sock_setup(fd);
+    listen_fd = fd;
+    return 1;
+}
+
+/*
+ * The panels {{{1
+ */
+/* Standard Mode with the cursor in the panel: the editor draws a copy. */
+#define PANEL_STANDARD 0
+/* The panel is painted here, the keys go to the editor. */
+#define PANEL_OVERLAY  1
+/* Input Mode: painted here, and the keys go to the helper. */
+#define PANEL_INPUT    2
+
+struct comp_panel_S
+{
+    const char  *who;		/* in the HELLO line */
+    const char  *mode_ok;	/* the messages for the editor */
+    const char  *leave;
+    const char  *begin;
+    const char  *text;
+    const char  *colors;
+    const char  *end;
+    const char  *exited;
+
+    comp_sock_T fd;
+    long        pid;		/* zero: not started */
+    long        gone;		/* when the process was found to be gone */
+    long        ended;		/* when the last helper ended */
+    char        *line;		/* what was received of a line */
+    size_t      line_len;
+    size_t      line_size;
+
+    int         row, col, h, w;	/* where the window is, from one */
+    int         show;
+    int         mode;
+    int         handover;	/* PANEL_STANDARD, not drawn by the editor yet */
+
+    avim_cell_T *cells;		/* the screen of the helper */
+    int         nrows, ncols;
+    int         building;	/* in the middle of a frame */
+    int         cur_row, cur_col, cur_vis;
+
+    avim_cell_T *shown;		/* what the terminal shows in the window */
+    int         shown_row, shown_col, shown_h, shown_w;
+    int         on;		/* "shown" is valid */
+
+    char        **sent;		/* the rows that the editor has */
+    int         nsent;
+    int         copy_due;
+    int         copy_wait;	/* the editor did not take the last one yet */
+    long        copy_ms;
+};
+
+static comp_panel_T panels[2] = {
+    { "agent", "MODEOK", "LEAVE\n", "BEGINSHADOW", "SHADOW", "SHADOWHL",
+        "ENDSHADOW\n", "AGENTEXIT", NO_SOCK, 0, 0, 0, NULL, 0, 0, 1, 1, 0, 0, 0,
+        0, 0, NULL, 0, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0 },
+    { "shell", "SHELLMODEOK", "LEAVESHELL\n", "BEGINSHELL", "SHELLTEXT",
+        "SHELLHL", "ENDSHELL\n", "SHELLEXIT", NO_SOCK, 0, 0, 0, NULL, 0, 0, 1, 1,
+        0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, NULL, 0,
+        0, 0, 0 }
+};
+#define agent_panel (&panels[0])
+#define shell_panel (&panels[1])
+#define FOR_PANELS(p) for ((p) = panels; (p) < panels + 2; ++(p))
+
+static comp_sock_T editor_fd = NO_SOCK;
+static comp_panel_T *focus_panel = agent_panel;	/* NULL for other windows */
+static int cursor_hidden = 0;
+static int overlay_dirty = 0;
+/* Messages of the editor scrolled over the windows. */
+static int messages_shown = 0;
+#define COMP_POPUPS 32
+static int popup_n = 0;
+static int popup_rect[COMP_POPUPS][4];
+static int screen_rows = 24;
+static int screen_cols = 80;
+
+    static void
+send_editor(const char *msg)
+{
+    comp_write(editor_fd, msg, strlen(msg));
 }
 
     static int
@@ -674,488 +752,855 @@ cell_covered(int row, int col)
     return 0;
 }
 
-    /* The helper sends 24-bit SGR.  Grey the foreground.  The background
-     * stays, so an unfocused panel is the same color as the others. */
-    static size_t
-dim_color_sgr(const char *in, size_t inlen, char *out, size_t outlen)
+    static int
+in_hole(const comp_panel_T *p, int row, int col)
 {
-    unsigned fr, fg, fb, br, bg, bb;
-    const char *p;
-    int fy, n;
-
-    p = strstr(in, "38;2;");
-    if (p != NULL && sscanf(p, "38;2;%u;%u;%u;48;2;%u;%u;%u",
-                &fr, &fg, &fb, &br, &bg, &bb) == 6)
-    {
-        fy = 0x6c;
-        n = snprintf(out, outlen, "%.*s38;2;%d;%d;%d;48;2;%u;%u;%um",
-                (int)(p - in), in, fy, fy, fy, br, bg, bb);
-        if (n > 0 && (size_t)n < outlen)
-            return (size_t)n;
-    }
-    if (inlen >= outlen)
-        return 0;
-    memcpy(out, in, inlen);
-    out[inlen] = '\0';
-    return inlen;
+    return p->show && row >= p->row && row < p->row + p->h
+        && col >= p->col && col < p->col + p->w;
 }
 
-    /* Paint one helper row, skipping cells a popup covers.  Each visible run
-     * starts with a cursor move so the dialog drawn by the editor stays put.
-     * "dim" greys the row: the panel does not have the cursor. */
+/* A cell in "shown" that has to be painted, whatever it should show. */
+#define LEN_UNKNOWN 255
+
+/* Forget what the terminal shows in part of a row, in screen columns. */
     static void
-overlay_row(int screen_row, int screen_col, const char *s, int maxcells,
-        int dim)
+touch_cells(int row, int from, int to)
 {
-    char seq[64];
-    char sgr[96];
-    char last[96];
-    size_t sgr_len = 0;
-    size_t last_len = 0;
-    int cells = 0;
-    int run = 0;
+    comp_panel_T *p;
 
-    last[0] = '\0';
-    while (*s != '\0' && cells < maxcells)
+    FOR_PANELS(p)
     {
-        if (s[0] == '\033' && s[1] == '[')
-        {
-            const char *p = s + 2;
-            size_t n;
+        int c = from - p->shown_col - 1;
+        int end = to - p->shown_col + 1;
+        int r = row - p->shown_row;
 
-            while (*p != '\0' && (*p < '@' || *p > '~'))
-                ++p;
-            if (*p != '\0')
-                ++p;
-            n = (size_t)(p - s);
-            if (n >= sizeof sgr)
-                n = sizeof sgr - 1;
-            memcpy(sgr, s, n);
-            sgr[n] = '\0';
-            if (dim)
-            {
-                char greyed[128];
-                size_t gn = dim_color_sgr(sgr, n, greyed, sizeof greyed);
-
-                if (gn > 0 && gn < sizeof sgr)
-                {
-                    memcpy(sgr, greyed, gn);
-                    sgr[gn] = '\0';
-                    n = gn;
-                }
-            }
-            sgr_len = n;
-            memcpy(last, sgr, n + 1);
-            last_len = n;
-            s = p;
+        if (!p->on || r < 0 || r >= p->shown_h)
             continue;
-        }
-        {
-            unsigned char c = (unsigned char)*s;
-            int n = 1;
-            int i;
-            int covered;
-
-            if ((c & 0xe0) == 0xc0)
-                n = 2;
-            else if ((c & 0xf0) == 0xe0)
-                n = 3;
-            else if ((c & 0xf8) == 0xf0)
-                n = 4;
-            for (i = 1; i < n; ++i)
-            {
-                if (s[i] == '\0')
-                {
-                    n = i;
-                    break;
-                }
-            }
-            covered = cell_covered(screen_row, screen_col + cells);
-            if (!covered)
-            {
-                if (!run)
-                {
-                    int cn = snprintf(seq, sizeof seq, "\033[%d;%dH",
-                            screen_row, screen_col + cells);
-
-                    if (cn > 0)
-                        paint_add(seq, (size_t)cn);
-                    run = 1;
-                    if (sgr_len == 0 && last_len > 0)
-                        paint_add(last, last_len);
-                }
-                if (sgr_len > 0)
-                {
-                    paint_add(sgr, sgr_len);
-                    sgr_len = 0;
-                }
-                paint_add(s, (size_t)n);
-            }
-            else
-            {
-                run = 0;
-                sgr_len = 0;
-            }
-            s += n;
-            ++cells;
-        }
-    }
-    while (cells < maxcells)
-    {
-        if (!cell_covered(screen_row, screen_col + cells))
-        {
-            if (!run)
-            {
-                int cn = snprintf(seq, sizeof seq, "\033[%d;%dH",
-                        screen_row, screen_col + cells);
-
-                if (cn > 0)
-                    paint_add(seq, (size_t)cn);
-                run = 1;
-                if (last_len > 0)
-                    paint_add(last, last_len);
-            }
-            paint_add(" ", 1);
-        }
-        else
-            run = 0;
-        ++cells;
+        /* One more on both sides: half a wide character may be gone. */
+        if (c < 0)
+            c = 0;
+        if (end >= p->shown_w)
+            end = p->shown_w - 1;
+        if (from > p->shown_col + p->shown_w - 1 || to < p->shown_col)
+            continue;
+        for (; c <= end; ++c)
+            p->shown[r * p->shown_w + c].len = LEN_UNKNOWN;
+        overlay_dirty = 1;
     }
 }
 
     static void
-overlay_rect(int row, int col, int h, int w, char rows[][COMP_LINE], int nrows,
-        int dim)
+touch_all(void)
 {
-    int r;
-    int maxw;
+    int row;
 
-    if (h < 1 || w < 1)
-        return;
-    maxw = w;
-    if (col + maxw - 1 > screen_cols)
-        maxw = screen_cols - col + 1;
-    if (maxw < 1)
-        return;
-    for (r = 0; r < h; ++r)
+    for (row = 1; row <= screen_rows; ++row)
+        touch_cells(row, 1, screen_cols);
+}
+
+/*
+ * The output of the editor {{{1
+ *
+ * It goes to the terminal as it is.  Here it is followed, to know when
+ * another escape sequence can be put in between, and which cells of the
+ * panels it may have changed.  Where that is not certain all are painted
+ * again.
+ */
+#define ED_GROUND   0
+#define ED_ESC	    1
+#define ED_CSI	    2
+#define ED_STRING   3	/* OSC, DCS and the like */
+#define ED_STRING_ESC 4
+#define ED_CHARSET  5
+
+static int ed_state = ED_GROUND;
+static int ed_utf8 = 0;		/* bytes missing in a character */
+static char ed_csi[64];
+static int ed_csi_len = 0;
+static long ed_ms = 0;		/* when the last output came */
+static int ed_row = 0;		/* zero: not known */
+static int ed_col = 1;		/* the cursor is between these */
+static int ed_col_max = 1;
+static int ed_bottom = 0;	/* of the scroll region, zero: the screen */
+static int ed_vis = 1;		/* the editor shows the cursor */
+static int ed_sync = 0;		/* in a synchronized update */
+static int ed_left = 0;		/* it left the alternate screen */
+
+    static void
+ed_text(int wide)
+{
+    if (ed_row < 1 || ed_col_max > screen_cols)
     {
-        if (row + r > screen_rows)
-            break;
-        if (r < nrows)
-            overlay_row(row + r, col, rows[r], maxw, dim);
-        else
-            overlay_row(row + r, col, "", maxw, dim);
+        touch_all();
+        ed_row = 0;
+        return;
     }
+    touch_cells(ed_row, ed_col, ed_col_max + wide);
+    if (!wide)
+        ++ed_col;
+    ed_col_max += 1 + wide;
+}
+
+    static void
+ed_line_feed(void)
+{
+    if (ed_row < 1 || ed_row >= (ed_bottom > 0 ? ed_bottom : screen_rows))
+        touch_all();
+    else
+        ++ed_row;
+}
+
+    static void
+ed_csi_done(int final)
+{
+    int arg[2] = { 0, 0 };
+    int n = 0;
+    char *s = ed_csi;
+    int one;
+
+    ed_csi[ed_csi_len] = '\0';
+    if (*s == '?' && (final == 'h' || final == 'l'))
+    {
+        int on = final == 'h';
+
+        for (++s; *s != '\0'; ++s)
+        {
+            int mode = (int)strtol(s, &s, 10);
+
+            if (mode == 25)
+                ed_vis = on;
+            else if (mode == 2026)
+                ed_sync = on;
+            else if (mode == 47 || mode == 1047 || mode == 1049)
+            {
+                ed_left = !on;
+                ed_row = 0;
+                touch_all();
+                overlay_dirty = 1;
+            }
+            if (*s != ';')
+                break;
+        }
+        return;
+    }
+    if (*s != '\0' && (*s < '0' || *s > ';'))
+        return;		/* a private sequence, does not draw */
+    if (final == 'm' || final == 'h' || final == 'l' || final == 'n'
+            || final == 'c' || final == 'q' || final == 't' || final == 's')
+        return;
+    while (n < 2 && *s != '\0')
+    {
+        arg[n++] = (int)strtol(s, &s, 10);
+        if (*s != ';')
+            break;
+        ++s;
+    }
+    one = arg[0] > 0 ? arg[0] : 1;
+    switch (final)
+    {
+        case 'H':
+        case 'f':
+            ed_row = one;
+            ed_col = ed_col_max = arg[1] > 0 ? arg[1] : 1;
+            return;
+        case 'A':
+            ed_row = ed_row > one ? ed_row - one : ed_row > 0;
+            return;
+        case 'B':
+            if (ed_row > 0)
+                ed_row = ed_row + one > screen_rows ? screen_rows
+                    : ed_row + one;
+            return;
+        case 'C':
+            ed_col += one;
+            ed_col_max += one;
+            return;
+        case 'D':
+            ed_col = ed_col > one ? ed_col - one : 1;
+            ed_col_max = ed_col_max > one ? ed_col_max - one : 1;
+            return;
+        case 'G':
+            ed_col = ed_col_max = one;
+            return;
+        case 'd':
+            ed_row = one;
+            return;
+        case 'K':
+            if (ed_row > 0)
+            {
+                touch_cells(ed_row, arg[0] == 0 ? ed_col : 1,
+                        arg[0] == 1 ? ed_col_max : screen_cols);
+                return;
+            }
+            break;
+        case 'X':
+        case 'b':
+            if (ed_row > 0)
+            {
+                touch_cells(ed_row, ed_col, ed_col_max + one);
+                if (final == 'b')
+                {
+                    ed_col += one;
+                    ed_col_max += 2 * one;
+                }
+                return;
+            }
+            break;
+        case '@':
+        case 'P':
+            if (ed_row > 0)
+            {
+                touch_cells(ed_row, ed_col, screen_cols);
+                return;
+            }
+            break;
+        case 'r':
+            ed_bottom = arg[1];
+            ed_row = ed_col = ed_col_max = 1;
+            return;
+    }
+    touch_all();
+    if (final != 'J' && final != 'L' && final != 'M' && final != 'S'
+            && final != 'T')
+        ed_row = 0;
+}
+
+    static void
+ed_track(const char *s, int n)
+{
+    int i;
+
+    ed_ms = now_ms();
+    for (i = 0; i < n; ++i)
+    {
+        unsigned char c = (unsigned char)s[i];
+
+        switch (ed_state)
+        {
+        case ED_GROUND:
+            if (ed_utf8 > 0 && (c & 0xc0) == 0x80)
+            {
+                --ed_utf8;
+                break;
+            }
+            ed_utf8 = 0;
+            if (c == 0x1b)
+                ed_state = ED_ESC;
+            else if (c >= 0xc0)
+            {
+                ed_utf8 = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1;
+                ed_text(1);
+            }
+            else if (c >= 0x20)
+                ed_text(0);
+            else if (c == '\r')
+                ed_col = ed_col_max = 1;
+            else if (c == '\n')
+                ed_line_feed();
+            else if (c == '\b')
+            {
+                ed_col -= ed_col > 1;
+                ed_col_max -= ed_col_max > 1;
+            }
+            else if (c == '\t')
+                ed_col_max = screen_cols;
+            break;
+        case ED_ESC:
+            ed_state = ED_GROUND;
+            if (c == '[')
+            {
+                ed_state = ED_CSI;
+                ed_csi_len = 0;
+            }
+            else if (c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_')
+                ed_state = ED_STRING;
+            else if (c == '(' || c == ')' || c == '*' || c == '+' || c == '#'
+                    || c == '%' || c == ' ')
+                ed_state = ED_CHARSET;
+            else if (c == '8')
+                ed_row = 0;
+            else if (c == 'M' || c == 'D' || c == 'E' || c == 'c')
+            {
+                touch_all();
+                ed_row = 0;
+            }
+            break;
+        case ED_CSI:
+            if (c >= 0x40 && c <= 0x7e)
+            {
+                ed_state = ED_GROUND;
+                ed_csi_done(c);
+            }
+            else if (ed_csi_len + 1 < (int)sizeof ed_csi)
+                ed_csi[ed_csi_len++] = (char)c;
+            break;
+        case ED_STRING:
+            if (c == 0x07)
+                ed_state = ED_GROUND;
+            else if (c == 0x1b)
+                ed_state = ED_STRING_ESC;
+            break;
+        case ED_STRING_ESC:
+            ed_state = c == '\\' ? ED_GROUND : ED_STRING;
+            break;
+        default:
+            ed_state = ED_GROUND;
+            break;
+        }
+    }
+}
+
+/* The editor stopped in the middle of something.  The rest normally is there
+ * at once, do not wait for it forever. */
+#define ED_PARTIAL_MAX 100
+
+    static int
+ed_partial(void)
+{
+    return ed_state != ED_GROUND || ed_utf8 > 0;
+}
+
+/*
+ * Painting {{{1
+ */
+static char *paint_buf = NULL;
+static size_t paint_len = 0;
+#ifndef _WIN32
+static size_t paint_off = 0;	/* what was written already */
+#endif
+static size_t paint_size = 0;
+
+/* The colors that the terminal has now. */
+static int pen_known = 0;
+static unsigned int pen_fg, pen_bg;
+static int pen_attr;
+
+/* The cursor.  While it is in a panel, the place where the editor left it is
+ * saved in the terminal, and has to be restored before the editor goes on. */
+static int cursor_moved = 0;
+static int cursor_row = 0;
+static int cursor_col = 0;
+static int cursor_vis = -1;	/* -1: not known */
+
+    static void
+paint_add(const char *s, size_t n)
+{
+    if (paint_len + n > paint_size)
+    {
+        size_t size = paint_size > 0 ? paint_size : 65536;
+        char *grown;
+
+        while (size < paint_len + n)
+            size *= 2;
+        grown = realloc(paint_buf, size);
+        if (grown == NULL)
+            return;
+        paint_buf = grown;
+        paint_size = size;
+    }
+    memcpy(paint_buf + paint_len, s, n);
+    paint_len += n;
+}
+
+    static void
+paint_str(const char *s)
+{
+    paint_add(s, strlen(s));
+}
+
+    static void
+paint_move(int row, int col)
+{
+    char seq[32];
+
+    paint_add(seq, (size_t)snprintf(seq, sizeof seq, "\033[%d;%dH", row, col));
+}
+
+/* Some terminals show 24-bit colors as something else. */
+    static int
+has_truecolor(void)
+{
+    static int known = -1;
+
+    if (known < 0)
+    {
+        const char *color = getenv("COLORTERM");
+        const char *prog = getenv("TERM_PROGRAM");
+        const char *term = getenv("TERM");
+
+        known = (color != NULL && (strcmp(color, "truecolor") == 0
+                        || strcmp(color, "24bit") == 0))
+            || !((prog != NULL && strcmp(prog, "Apple_Terminal") == 0)
+                    || (getenv("STY") != NULL && term != NULL
+                        && strncmp(term, "screen", 6) == 0));
+    }
+    return known;
+}
+
+/* The nearest of the 256 colors, not one that a theme changes. */
+    static int
+color_256(unsigned int rgb)
+{
+    static const int cube[] = { 0, 95, 135, 175, 215, 255 };
+    int v[3], at[3];
+    int i, grey, level, far_cube = 0, far_grey = 0;
+
+    for (i = 0; i < 3; ++i)
+    {
+        v[i] = (int)(rgb >> (16 - 8 * i) & 0xff);
+        at[i] = v[i] < 48 ? 0 : v[i] < 115 ? 1 : (v[i] - 35) / 40;
+    }
+    grey = ((v[0] + v[1] + v[2]) / 3 - 3) / 10;
+    grey = grey < 0 ? 0 : grey > 23 ? 23 : grey;
+    level = 8 + 10 * grey;
+    for (i = 0; i < 3; ++i)
+    {
+        far_cube += (v[i] - cube[at[i]]) * (v[i] - cube[at[i]]);
+        far_grey += (v[i] - level) * (v[i] - level);
+    }
+    return far_grey < far_cube ? 232 + grey
+        : 16 + 36 * at[0] + 6 * at[1] + at[2];
+}
+
+    static void
+paint_pen(const avim_cell_T *cell)
+{
+    char seq[96];
+    int n;
+
+    if (pen_known && pen_fg == cell->fg && pen_bg == cell->bg
+            && pen_attr == cell->attr)
+        return;
+    pen_known = 1;
+    pen_fg = cell->fg;
+    pen_bg = cell->bg;
+    pen_attr = cell->attr;
+    n = snprintf(seq, sizeof seq, "\033[0%s%s%s%s",
+            (pen_attr & AVIM_ATTR_BOLD) ? ";1" : "",
+            (pen_attr & AVIM_ATTR_ITALIC) ? ";3" : "",
+            (pen_attr & AVIM_ATTR_UNDERLINE) ? ";4" : "",
+            (pen_attr & AVIM_ATTR_STRIKE) ? ";9" : "");
+    if (has_truecolor())
+        n += snprintf(seq + n, sizeof seq - (size_t)n,
+                ";38;2;%u;%u;%u;48;2;%u;%u;%um",
+                pen_fg >> 16 & 0xff, pen_fg >> 8 & 0xff, pen_fg & 0xff,
+                pen_bg >> 16 & 0xff, pen_bg >> 8 & 0xff, pen_bg & 0xff);
+    else
+        n += snprintf(seq + n, sizeof seq - (size_t)n, ";38;5;%d;48;5;%dm",
+                color_256(pen_fg), color_256(pen_bg));
+    paint_add(seq, (size_t)n);
 }
 
     static int
-place_helper_cursor(void);
+cell_is_space(const avim_cell_T *cell)
+{
+    return cell->len == 1 && cell->text[0] == ' '
+        && (cell->attr & (AVIM_ATTR_UNDERLINE | AVIM_ATTR_STRIKE)) == 0;
+}
+
+/*
+ * Get what the window of "p" has to show at "r" and "c", which are from zero.
+ */
+    static void
+want_cell(const comp_panel_T *p, int r, int c, avim_cell_T *cell)
+{
+    int half = 0;
+
+    if (r < p->nrows && c < p->ncols)
+        *cell = p->cells[r * p->ncols + c];
+    else
+        avim_cell_blank(cell);
+    /* Half a wide character cannot be painted. */
+    if (cell->width == 2)
+        half = c + 1 >= p->w || p->col + c >= screen_cols
+            || cell_covered(p->row + r, p->col + c + 1);
+    else if (cell->width == 0)
+        half = c == 0 || cell_covered(p->row + r, p->col + c - 1);
+    if (half)
+    {
+        unsigned int bg = cell->bg;
+
+        avim_cell_blank(cell);
+        cell->bg = bg;
+    }
+    if (cell_is_space(cell))
+    {
+        /* These do not show. */
+        cell->fg = AVIM_CELL_FG;
+        cell->attr = 0;
+    }
+    else if (p != focus_panel)
+        cell->fg = 0x6c6c6c;
+}
+
+/*
+ * Whether terminals agree about the width of the character in "cell".  After
+ * another one the cursor has to be placed.
+ */
+    static int
+width_is_certain(const avim_cell_T *cell)
+{
+    const unsigned char *s = (const unsigned char *)cell->text;
+    unsigned int c;
+
+    if (cell->len == 1)
+        return 1;
+    if (cell->len == 2 && s[0] < 0xcc)
+        return 1;		/* before U+0300 */
+    if (cell->len != 3)
+        return 0;
+    c = (unsigned int)(s[0] & 0x0f) << 12 | (unsigned int)(s[1] & 0x3f) << 6
+        | (s[2] & 0x3f);
+    if (cell->width == 2)
+        return (c >= 0x3041 && c < 0xa000) || (c >= 0xac00 && c < 0xd7a4);
+    return (c >= 0x2010 && c < 0x2028) || (c >= 0x2500 && c < 0x25a0)
+        || (c >= 0x2800 && c < 0x2900);
+}
+
+static int paint_begun = 0;
+
+    static void
+paint_begin(void)
+{
+    if (paint_begun)
+        return;
+    paint_begun = 1;
+    pen_known = 0;
+    /* Hide before the first cursor move.  A terminal that ignores
+     * synchronized updates would otherwise flash the cursor. */
+    paint_str("\033[?25l");
+    if (!ed_sync)
+        paint_str("\033[?2026h");
+    if (!cursor_moved)
+        paint_str("\0337");
+}
+
+    static void
+paint_panel(comp_panel_T *p)
+{
+    int r, c;
+
+    for (r = 0; r < p->h && p->row + r <= screen_rows; ++r)
+    {
+        int at = -1;		/* where the cursor is */
+        int force = -1;
+
+        for (c = 0; c < p->w && p->col + c <= screen_cols; ++c)
+        {
+            avim_cell_T *shown = p->shown + r * p->w + c;
+            avim_cell_T cell, second;
+
+            if (cell_covered(p->row + r, p->col + c))
+            {
+                shown->len = LEN_UNKNOWN;
+                continue;
+            }
+            want_cell(p, r, c, &cell);
+            if (cell.width == 2)
+                want_cell(p, r, c + 1, &second);
+            if (force != c && memcmp(shown, &cell, sizeof cell) == 0
+                    && (cell.width != 2
+                        || memcmp(shown + 1, &second, sizeof second) == 0))
+            {
+                if (cell.width == 2)
+                    ++c;
+                continue;
+            }
+            paint_begin();
+            if (at != c)
+                paint_move(p->row + r, p->col + c);
+            paint_pen(&cell);
+            if (cell.width == 2 && !width_is_certain(&cell))
+            {
+                /* The terminal may use one cell for it. */
+                paint_str("  ");
+                paint_move(p->row + r, p->col + c);
+            }
+            paint_add(cell.text, cell.len);
+            at = width_is_certain(&cell) ? c + cell.width : -1;
+            *shown = cell;
+            if (cell.width == 2)
+            {
+                shown[1] = second;
+                ++c;
+            }
+            else if (at < 0)
+                force = c + 1;	/* or two */
+        }
+    }
+}
+
+/* Whether "p" is painted here now. */
+    static int
+panel_painted(const comp_panel_T *p)
+{
+    return p->show && p->h > 0 && p->w > 0
+        && (p->mode != PANEL_STANDARD || p->handover)
+        && !messages_shown && !ed_left;
+}
 
     static void
 overlay_paint(void)
 {
-    int painted = 0;
+    comp_panel_T *p;
+    int row = 0, col = 0, vis;
+    int in_panel = 0;
 
-    if (overlay_on && show_agent && hole_h > 0 && hole_w > 0)
+    overlay_dirty = 0;
+    paint_begun = 0;
+    FOR_PANELS(p)
     {
-        if (!painted)
+        if (!panel_painted(p))
         {
-            /* Hide before the first cursor move.  A terminal that ignores
-             * synchronized updates would otherwise flash the cursor on every
-             * row of the panel, and again on the saved editor cursor. */
-            paint_add("\033[?25l", 6);
-            paint_add("\033[?2026h", 8);
-            paint_add("\0337", 2);
+            p->on = 0;
+            continue;
         }
-        overlay_rect(hole_row, hole_col, hole_h, hole_w, agent_rows, agent_nrows,
-                !focus_main);
-        painted = 1;
-    }
-    if (shell_overlay && show_shell && shell_h > 0 && shell_w > 0)
-    {
-        if (!painted)
+        if (p->building)
+            continue;		/* there is more when the frame is complete */
+        if (!p->on || p->shown_row != p->row || p->shown_col != p->col
+                || p->shown_h != p->h || p->shown_w != p->w)
         {
-            /* Hide before the first cursor move.  A terminal that ignores
-             * synchronized updates would otherwise flash the cursor on every
-             * row of the panel, and again on the saved editor cursor. */
-            paint_add("\033[?25l", 6);
-            paint_add("\033[?2026h", 8);
-            paint_add("\0337", 2);
+            size_t n = (size_t)p->h * (size_t)p->w;
+            avim_cell_T *grown = realloc(p->shown, n * sizeof *grown);
+            size_t i;
+
+            if (grown == NULL)
+                continue;
+            for (i = 0; i < n; ++i)
+                grown[i].len = LEN_UNKNOWN;
+            p->shown = grown;
+            p->shown_row = p->row;
+            p->shown_col = p->col;
+            p->shown_h = p->h;
+            p->shown_w = p->w;
+            p->on = 1;
         }
-        overlay_rect(shell_row, shell_col, shell_h, shell_w, shell_rows,
-                shell_nrows, !focus_term);
-        painted = 1;
+        paint_panel(p);
     }
-    if (painted)
-    {
-        paint_add("\033[0m\0338", 6);
-        /* Standard Mode keeps the host cursor hidden.  The unfocused shell
-         * still paints here, and showing the cursor after that paint would
-         * undo the hide. */
-        if (cursor_hidden)
-            paint_add("\033[?25l", 6);
-        else if (!place_helper_cursor() && popup_n == 0)
-            paint_add("\033[?25h", 6);
-        paint_add("\033[?2026l", 8);
-        paint_flush();
-    }
-    else if (cursor_hidden)
-    {
-        /* The editor frame may have shown the cursor.  Hide it again after
-         * that frame, including when no helper overlay is painted. */
-        paint_add("\033[?25l", 6);
-        paint_flush();
-    }
-}
 
-    static int
-place_helper_cursor(void)
-{
-    char seq[48];
-    int row;
-    int col;
-    int vis;
-    int n;
-
-    if (cursor_hidden)
-        return 0;
-    if (overlay_on && show_agent && focus_main && hole_h > 0 && hole_w > 0)
+    vis = ed_vis && !cursor_hidden;
+    p = focus_panel;
+    if (p != NULL && p->mode == PANEL_INPUT && panel_painted(p)
+            && !cursor_hidden)
     {
-        row = hole_row + agent_cur_row;
-        col = hole_col + agent_cur_col;
-        vis = agent_cur_vis;
+        row = p->row + (p->cur_row < p->h ? p->cur_row : p->h - 1);
+        col = p->col + (p->cur_col < p->w ? p->cur_col : p->w - 1);
+        if (cell_covered(row, col))
+            vis = 0;
+        else
+        {
+            in_panel = 1;
+            vis = p->cur_vis;
+        }
     }
-    else if (shell_overlay && show_shell && focus_term
-            && shell_h > 0 && shell_w > 0)
+    if (!paint_begun && in_panel == cursor_moved && vis == cursor_vis
+            && (!in_panel || (row == cursor_row && col == cursor_col)))
+        return;
+    if (in_panel)
     {
-        row = shell_row + shell_cur_row;
-        col = shell_col + shell_cur_col;
-        vis = shell_cur_vis;
+        if (!paint_begun && !cursor_moved)
+            paint_str("\0337");
+        if (paint_begun)
+            paint_str("\033[0m");
+        paint_move(row, col);
     }
-    else
-        return 0;
-
-    if (row < 1)
-        row = 1;
-    if (col < 1)
-        col = 1;
-    if (row > screen_rows)
-        row = screen_rows;
-    if (col > screen_cols)
-        col = screen_cols;
-    if (cell_covered(row, col))
-        return 0;
-    n = snprintf(seq, sizeof seq, "\033[%d;%dH", row, col);
-    if (n > 0)
-        paint_add(seq, (size_t)n);
+    else if (paint_begun || cursor_moved)
+        paint_str("\033[0m\0338");
     if (vis)
-        paint_add("\033[?25h", 6);
-    else
-        paint_add("\033[?25l", 6);
-    return 1;
+        paint_str("\033[?25h");
+    else if (!paint_begun)
+        paint_str("\033[?25l");
+    if (paint_begun && !ed_sync)
+        paint_str("\033[?2026l");
+    cursor_moved = in_panel;
+    cursor_row = row;
+    cursor_col = col;
+    cursor_vis = vis;
 }
 
+/* Call this with every piece of editor output, before it is written. */
     static void
-send_agent_keys(char *buf, int len)
+editor_output(const char *s, int n)
 {
-    char hdr[32];
-    int n;
-
-    if (agent_fd < 0 || len <= 0)
-        return;
-    n = snprintf(hdr, sizeof hdr, "KEY %d\n", len);
-    comp_write(agent_fd, hdr, (size_t)n);
-    comp_write(agent_fd, buf, (size_t)len);
+    if (cursor_moved)
+    {
+        paint_str("\033[?25l\0338");
+        cursor_moved = 0;
+    }
+    ed_track(s, n);
+    /* The editor may have shown the cursor again. */
+    cursor_vis = -1;
+    overlay_dirty = 1;
 }
 
-    static void
-send_agent_resize(void)
-{
-    char msg[64];
-    int n;
-
-    if (agent_fd < 0 || hole_h < 1 || hole_w < 1)
-        return;
-    n = snprintf(msg, sizeof msg, "RESIZE %d %d\n", hole_h, hole_w);
-    comp_write(agent_fd, msg, (size_t)n);
-}
+/*
+ * The copy for the editor {{{1
+ *
+ * In Standard Mode the editor draws the panel, so that the cursor line, a
+ * selection and a search work there.  Only rows that changed are sent, and
+ * the next ones after the editor took the last.
+ */
+static char *copy_buf = NULL;
+static size_t copy_size = 0;
 
     static void
-send_shell_resize(void)
-{
-    char msg[64];
-    int n;
-
-    if (shell_fd < 0 || shell_h < 1 || shell_w < 1)
-        return;
-    n = snprintf(msg, sizeof msg, "RESIZE %d %d\n", shell_h, shell_w);
-    comp_write(shell_fd, msg, (size_t)n);
-}
-
-    static void
-send_shell_keys(char *buf, int len)
-{
-    char hdr[32];
-    int n;
-
-    if (shell_fd < 0 || len <= 0)
-        return;
-    n = snprintf(hdr, sizeof hdr, "KEY %d\n", len);
-    comp_write(shell_fd, hdr, (size_t)n);
-    comp_write(shell_fd, buf, (size_t)len);
-}
-
-    static void
-dump_agent_shadow(void)
+copy_free(comp_panel_T *p)
 {
     int r;
-    char msg[4200];
-    static char colors[COMP_LINE];
-    static char hlmsg[COMP_LINE + 32];
-    int n;
 
-    if (editor_fd < 0)
-        return;
-    comp_write(editor_fd, "BEGINSHADOW\n", 12);
-    for (r = 0; r < agent_nrows; ++r)
+    for (r = 0; r < p->nsent; ++r)
+        free(p->sent[r]);
+    free(p->sent);
+    p->sent = NULL;
+    p->nsent = 0;
+}
+
+/*
+ * Put row "r" of "p" in "copy_buf": a SHADOW line with the text and a
+ * SHADOWHL line with the colors, "col,len,fg,bg,attr;" for each run of cells.
+ * "col" is a byte column from one and "len" a byte count, as text properties
+ * take them.  "bg" is empty for the background of the panel, so that the
+ * cursor line and a selection still show there.
+ */
+    static size_t
+copy_row(const comp_panel_T *p, int r)
+{
+    const avim_cell_T *row = p->cells + r * p->ncols;
+    int ncols = p->ncols;
+    size_t need = (size_t)ncols * (AVIM_CELL_TEXT + 64) + 128;
+    size_t n, col = 1, start = 0, len = 0;
+    unsigned int fg = 0, bg = 0;
+    int attr = 0;
+    int c;
+
+    if (need > copy_size)
     {
-        n = snprintf(msg, sizeof msg, "SHADOW %d %s\n", r, agent_text[r]);
-        comp_write(editor_fd, msg, (size_t)n);
-        shadow_colors(agent_rows[r], colors, sizeof colors);
-        n = snprintf(hlmsg, sizeof hlmsg, "SHADOWHL %d %s\n", r, colors);
-        comp_write(editor_fd, hlmsg, (size_t)n);
+        char *grown = realloc(copy_buf, need);
+
+        if (grown == NULL)
+            return 0;
+        copy_buf = grown;
+        copy_size = need;
     }
-    comp_write(editor_fd, "ENDSHADOW\n", 10);
+    while (ncols > 0 && cell_is_space(row + ncols - 1)
+            && row[ncols - 1].bg == AVIM_CELL_BG)
+        --ncols;
+    n = (size_t)sprintf(copy_buf, "%s %d ", p->text, r);
+    for (c = 0; c < ncols; ++c)
+    {
+        memcpy(copy_buf + n, row[c].text, row[c].len);
+        n += row[c].len;
+    }
+    n += (size_t)sprintf(copy_buf + n, "\n%s %d ", p->colors, r);
+    for (c = 0; c <= ncols; ++c)
+    {
+        const avim_cell_T *cell = row + c;
+        int more = c < ncols;
+
+        /* The color of the text does not show on a blank cell. */
+        if (more && start != 0 && cell->bg == bg
+                && ((cell->fg == fg && cell->attr == attr)
+                    || (cell_is_space(cell)
+                        && (attr & (AVIM_ATTR_UNDERLINE | AVIM_ATTR_STRIKE))
+                                                                      == 0)))
+        {
+            len += cell->len;
+            col += cell->len;
+            continue;
+        }
+        if (start != 0)
+        {
+            n += (size_t)sprintf(copy_buf + n, "%u,%u,%06x,", (unsigned)start,
+                    (unsigned)len, fg);
+            if (bg != AVIM_CELL_BG)
+                n += (size_t)sprintf(copy_buf + n, "%06x", bg);
+            n += (size_t)sprintf(copy_buf + n, ",%d;", attr);
+            start = 0;
+        }
+        if (!more)
+            break;
+        if (!cell_is_space(cell) || cell->bg != AVIM_CELL_BG)
+        {
+            start = col;
+            len = cell->len;
+            fg = cell->fg;
+            bg = cell->bg;
+            attr = cell->attr;
+        }
+        col += cell->len;
+    }
+    copy_buf[n++] = '\n';
+    copy_buf[n] = '\0';
+    return n;
 }
 
     static void
-dump_shell_shadow(void)
+copy_send(comp_panel_T *p, int all)
 {
+    char msg[48];
     int r;
-    char msg[4200];
-    static char colors[COMP_LINE];
-    static char hlmsg[COMP_LINE + 32];
-    int n;
 
-    if (editor_fd < 0)
+    p->copy_due = 0;
+    p->copy_ms = now_ms();
+    if (editor_fd == NO_SOCK)
         return;
-    comp_write(editor_fd, "BEGINSHELL\n", 11);
-    for (r = 0; r < shell_nrows; ++r)
+    if (all || p->nsent != p->nrows)
     {
-        n = snprintf(msg, sizeof msg, "SHELLTEXT %d %s\n", r, shell_text[r]);
-        comp_write(editor_fd, msg, (size_t)n);
-        shadow_colors(shell_rows[r], colors, sizeof colors);
-        n = snprintf(hlmsg, sizeof hlmsg, "SHELLHL %d %s\n", r, colors);
-        comp_write(editor_fd, hlmsg, (size_t)n);
+        copy_free(p);
+        p->sent = calloc((size_t)p->nrows + 1, sizeof(char *));
+        if (p->sent == NULL)
+            return;
+        p->nsent = p->nrows;
     }
-    comp_write(editor_fd, "ENDSHELL\n", 9);
+    p->copy_wait = 1;
+    snprintf(msg, sizeof msg, "%s %d\n", p->begin, p->nrows);
+    send_editor(msg);
+    for (r = 0; r < p->nrows; ++r)
+    {
+        size_t n = copy_row(p, r);
+
+        if (n == 0 || (p->sent[r] != NULL && strcmp(p->sent[r], copy_buf) == 0))
+            continue;
+        comp_write(editor_fd, copy_buf, n);
+        free(p->sent[r]);
+        p->sent[r] = malloc(n + 1);
+        if (p->sent[r] != NULL)
+            memcpy(p->sent[r], copy_buf, n + 1);
+    }
+    send_editor(p->end);
 }
 
-    static long
-now_ms(void)
-{
-    struct timeval tv;
-
-    gettimeofday(&tv, NULL);
-    return (long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-}
-
-    static void
-flush_shadows(void)
-{
-    long now = now_ms();
-
-    if (agent_shadow_due && !input_mode && now - agent_shadow_ms >= 30)
-    {
-        dump_agent_shadow();
-        agent_shadow_due = 0;
-        agent_shadow_ms = now;
-    }
-    if (shell_shadow_due && !shell_overlay && now - shell_shadow_ms >= 30)
-    {
-        dump_shell_shadow();
-        shell_shadow_due = 0;
-        shell_shadow_ms = now;
-    }
-}
-
-    static void
-spawn_agent(int rows, int cols, const char *cmd)
-{
-    char rowsbuf[16], colsbuf[16];
-
-    if (agent_pid > 0)
-        return;
-    if (hole_h > 0)
-        rows = hole_h;
-    if (hole_w > 0)
-        cols = hole_w;
-    snprintf(rowsbuf, sizeof rowsbuf, "%d", rows > 0 ? rows : 24);
-    snprintf(colsbuf, sizeof colsbuf, "%d", cols > 0 ? cols : 80);
-    setenv("AVIM_AGENT_ROWS", rowsbuf, 1);
-    setenv("AVIM_AGENT_COLS", colsbuf, 1);
-    setenv("AVIM_AGENT_CMD", cmd != NULL ? cmd : "", 1);
-    unsetenv("AVIM_HELPER_ROLE");
-    agent_pid = fork();
-    if (agent_pid == 0)
-    {
-        char *av[3];
-
-        if (listen_fd >= 0)
-            close(listen_fd);
-        if (inner_master >= 0)
-            close(inner_master);
-        av[0] = exe_path;
-        av[1] = "--avim-agent";
-        av[2] = NULL;
-        execve(exe_path, av, environ);
-        _exit(127);
-    }
-}
-
-    static void
-spawn_shell(int rows, int cols)
-{
-    char rowsbuf[16], colsbuf[16];
-
-    if (shell_pid > 0)
-        return;
-    if (shell_h > 0)
-        rows = shell_h;
-    if (shell_w > 0)
-        cols = shell_w;
-    snprintf(rowsbuf, sizeof rowsbuf, "%d", rows > 0 ? rows : 6);
-    snprintf(colsbuf, sizeof colsbuf, "%d", cols > 0 ? cols : 80);
-    setenv("AVIM_AGENT_ROWS", rowsbuf, 1);
-    setenv("AVIM_AGENT_COLS", colsbuf, 1);
-    setenv("AVIM_AGENT_CMD", "", 1);
-    setenv("AVIM_HELPER_ROLE", "shell", 1);
-    shell_pid = fork();
-    if (shell_pid == 0)
-    {
-        char *av[3];
-
-        if (listen_fd >= 0)
-            close(listen_fd);
-        if (inner_master >= 0)
-            close(inner_master);
-        av[0] = exe_path;
-        av[1] = "--avim-agent";
-        av[2] = NULL;
-        execve(exe_path, av, environ);
-        _exit(127);
-    }
-    unsetenv("AVIM_HELPER_ROLE");
-}
+#define COPY_INTERVAL 30
 
     static int
-in_hole(int row, int col, int hr, int hc, int hh, int hw)
+copy_wanted(const comp_panel_T *p)
 {
-    return hh > 0 && hw > 0
-        && row >= hr && row < hr + hh
-        && col >= hc && col < hc + hw;
+    return p->copy_due && !p->copy_wait && !p->building
+        && p->mode == PANEL_STANDARD;
 }
 
+/* The time since "then", which may have been before the clock was set back. */
+    static long
+since(long then)
+{
+    long ms = now_ms() - then;
+
+    return ms < 0 ? 100000 : ms;
+}
+
+    static void
+flush_copies(void)
+{
+    comp_panel_T *p;
+
+    FOR_PANELS(p)
+        if (copy_wanted(p) && since(p->copy_ms) >= COPY_INTERVAL)
+            copy_send(p, 0);
+}
+
+/*
+ * Keys and the mouse {{{1
+ */
     static int
 mouse_seq(const unsigned char *p, int n, int *btn, int *col, int *row,
         int *press, int *kind)
@@ -1265,883 +1710,1075 @@ mouse_seq(const unsigned char *p, int n, int *btn, int *col, int *row,
     return 0;
 }
 
-    static int
-encode_mouse(char *out, int outlen, int kind, int btn, int col, int row,
-        int press)
+/* What was typed and not given to anyone yet. */
+static unsigned char key_buf[2 * COMP_BUF];
+static int key_len = 0;
+static long key_ms = 0;		/* when the last of it came */
+static int key_paste = 0;	/* in a bracketed paste */
+static unsigned char key_slash[16];	/* CTRL-\ that waits for CTRL-N */
+static int key_slash_len = 0;
+/* Input Mode began.  What was typed before that comes from the editor, and
+ * has to go first. */
+static int key_hold = 0;
+static long key_hold_ms = 0;
+#define KEY_HOLD_MAX 500
+
+/* Keys for the editor. */
+static char ed_keys[3 * COMP_BUF];
+static int ed_keys_off = 0;
+static int ed_keys_len = 0;
+
+static comp_panel_T *mouse_grab = NULL;	/* a button was pressed there */
+static int mouse_button = 0;
+
+    static void
+queue_editor(const unsigned char *s, int n)
 {
-    if (kind == 1)
-        return snprintf(out, (size_t)outlen, "\033[<%d;%d;%d%c",
-                btn, col, row, press ? 'M' : 'm');
-    if (kind == 2)
+    if (ed_keys_off > 0)
     {
-        if (outlen < 6)
-            return 0;
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'M';
-        out[3] = (char)btn;
-        out[4] = (char)(col + 32);
-        out[5] = (char)(row + 32);
-        return 6;
+        memmove(ed_keys, ed_keys + ed_keys_off,
+                (size_t)(ed_keys_len - ed_keys_off));
+        ed_keys_len -= ed_keys_off;
+        ed_keys_off = 0;
     }
-    return snprintf(out, (size_t)outlen, "\033[%d;%d;%dM", btn, col, row);
+    if (n > (int)sizeof ed_keys - ed_keys_len)
+        n = (int)sizeof ed_keys - ed_keys_len;
+    memcpy(ed_keys + ed_keys_len, s, (size_t)n);
+    ed_keys_len += n;
 }
 
     static void
-queue_editor(char *dst, int *dn, char *src, int n)
+send_helper_keys(comp_panel_T *p, const unsigned char *s, int n)
 {
-    if (n <= 0)
+    char hdr[32];
+
+    if (p->fd == NO_SOCK || n <= 0)
         return;
-    if (*dn + n > COMP_BUF)
-        n = COMP_BUF - *dn;
-    if (n <= 0)
-        return;
-    memcpy(dst + *dn, src, (size_t)n);
-    *dn += n;
+    while (n > 0)
+    {
+        int part = n < COMP_BUF ? n : COMP_BUF;
+
+        comp_write(p->fd, hdr,
+                (size_t)snprintf(hdr, sizeof hdr, "KEY %d\n", part));
+        comp_write(p->fd, (const char *)s, (size_t)part);
+        s += part;
+        n -= part;
+    }
 }
 
-    static void
-send_helper_keys(int shell, char *buf, int len)
+/* The panel has the keys, and its helper is not there: the shell ended and a
+ * new one is started.  What is typed now is for that one. */
+#define START_WAIT 500
+
+    static int
+panel_starting(void)
 {
-    if (shell)
-        send_shell_keys(buf, len);
-    else
-        send_agent_keys(buf, len);
+    comp_panel_T *p = focus_panel;
+
+    return p != NULL && p->mode == PANEL_INPUT && p->fd == NO_SOCK
+        && panel_painted(p)
+        && (p->pid != 0 || (p->ended != 0 && since(p->ended) < START_WAIT));
+}
+
+/* The panel that gets the keys, NULL when the editor gets them. */
+    static comp_panel_T *
+input_panel(void)
+{
+    comp_panel_T *p = focus_panel;
+
+    return p != NULL && p->mode == PANEL_INPUT && p->fd != NO_SOCK
+        && panel_painted(p) ? p : NULL;
 }
 
     static void
-route_mouse(int btn, int col, int row, int press, int kind,
-        const char *raw, int rawlen, char *ed, int *edn)
+leave_input(comp_panel_T *p)
+{
+    p->mode = PANEL_STANDARD;
+    /* Keep painting until the editor has the text. */
+    p->handover = 1;
+    overlay_dirty = 1;
+    send_editor(p->leave);
+    copy_send(p, 1);
+}
+
+/* Names of keys that are not characters, as Vim has them. */
+#define KEY_NAMED 0x200000
+static const struct
+{
+    const char  *name;
+    char        final;
+    int         number;		/* for "~" */
+} key_names[] = {
+    { "Up", 'A', 0 }, { "Down", 'B', 0 }, { "Right", 'C', 0 },
+    { "Left", 'D', 0 }, { "Home", 'H', 1 }, { "End", 'F', 4 },
+    { "Insert", 0, 2 }, { "Del", 0, 3 }, { "PageUp", 0, 5 },
+    { "PageDown", 0, 6 }, { "F1", 'P', 11 }, { "F2", 'Q', 12 },
+    { "F3", 'R', 13 }, { "F4", 'S', 14 }, { "F5", 0, 15 }, { "F6", 0, 17 },
+    { "F7", 0, 18 }, { "F8", 0, 19 }, { "F9", 0, 20 }, { "F10", 0, 21 },
+    { "F11", 0, 23 }, { "F12", 0, 24 }
+};
+#define KEY_NAMES ((int)(sizeof key_names / sizeof key_names[0]))
+
+#define KMOD_SHIFT 1
+#define KMOD_ALT   2
+#define KMOD_CTRL  4
+
+/* Keys that leave Input Mode, besides the ones that always do.  The second
+ * list has keys that the editor gets then: they open the Commit Dialog. */
+#define USER_KEYS 16
+typedef struct
+{
+    int n;
+    int code[USER_KEYS];
+    int mod[USER_KEYS];
+} comp_keys_T;
+static comp_keys_T leave_keys;
+static comp_keys_T editor_keys;
+
+/* Terminals have more than one way to report some keys with CTRL. */
+    static void
+normal_key(int *code, int mod)
+{
+    if ((mod & KMOD_CTRL) == 0)
+        return;
+    if (*code >= 'A' && *code <= 'Z')
+        *code += 'a' - 'A';
+    else if (*code == ' ')
+        *code = '@';
+}
+
+    static int
+same_name(const char *a, const char *b)
+{
+    for (; *a != '\0' && *b != '\0'; ++a, ++b)
+        if ((*a | 0x20) != (*b | 0x20))
+            return 0;
+    return *a == *b;
+}
+
+/* "<C-g> <S-F5>": the names of keys, separated by a space. */
+    static void
+set_user_keys(comp_keys_T *keys, char *s)
+{
+    keys->n = 0;
+    while (*s != '\0' && keys->n < USER_KEYS)
+    {
+        char name[32];
+        int len = (int)strcspn(s, " ");
+        int code = 0, mod = 0;
+        char *n = name;
+        int i;
+
+        if (len > 2 && len < (int)sizeof name && s[0] == '<'
+                && s[len - 1] == '>')
+        {
+            memcpy(name, s + 1, (size_t)(len - 2));
+            name[len - 2] = '\0';
+            while (n[0] != '\0' && n[1] == '-' && n[2] != '\0')
+            {
+                int c = n[0] | 0x20;
+
+                mod |= c == 's' ? KMOD_SHIFT : c == 'c' ? KMOD_CTRL
+                    : c == 'm' || c == 'a' ? KMOD_ALT : 0;
+                n += 2;
+            }
+            if (n[1] == '\0')
+                code = (unsigned char)n[0];
+            else if (same_name(n, "Esc"))
+                code = 0x1b;
+            else if (same_name(n, "Tab"))
+                code = '\t';
+            else if (same_name(n, "CR"))
+                code = '\r';
+            else if (same_name(n, "BS"))
+                code = 0x7f;
+            else if (same_name(n, "Space"))
+                code = ' ';
+            else if (same_name(n, "Bslash"))
+                code = '\\';
+            else
+                for (i = 0; i < KEY_NAMES; ++i)
+                    if (same_name(n, key_names[i].name))
+                        code = KEY_NAMED + i;
+            normal_key(&code, mod);
+        }
+        /* Not a key that types text. */
+        if (code >= KEY_NAMED || (code != 0 && (code < 0x20 || code == 0x7f
+                        || (mod & (KMOD_CTRL | KMOD_ALT)) != 0)))
+        {
+            keys->code[keys->n] = code;
+            keys->mod[keys->n++] = mod;
+        }
+        s += len;
+        while (*s == ' ')
+            ++s;
+    }
+}
+
+/* Get the key and the modifiers of one token.  Returns 0 for other things,
+ * -1 when the key is released. */
+    static int
+token_key(const unsigned char *s, int n, int *code, int *mod)
+{
+    int got = avim_key_decode(s, n, code, mod);
+    int final, number = 0, m = 0, i;
+
+    if (got != 0)
+        return got;
+    if (n < 2 || s[0] != 0x1b)
+        return 0;
+    if (n == 2)
+    {
+        got = avim_key_decode(s + 1, 1, code, mod);
+        if (got == 0)
+            *mod = 0;
+        if (got == 0)
+            *code = s[1];
+        *mod |= KMOD_ALT;
+        return 1;
+    }
+    final = s[n - 1];
+    if (s[1] == '[')
+        (void)sscanf((const char *)s + 2, "%d;%d", &number, &m);
+    else if (s[1] != 'O' || n != 3)
+        return 0;
+    for (i = 0; i < KEY_NAMES; ++i)
+        if (final == '~' ? key_names[i].number == number
+                : key_names[i].final == final)
+        {
+            *code = KEY_NAMED + i;
+            *mod = m > 0 ? (m - 1) & 7 : 0;
+            return 1;
+        }
+    return 0;
+}
+
+    static int
+has_key(const comp_keys_T *keys, int code, int mod)
+{
+    int i;
+
+    for (i = 0; i < keys->n; ++i)
+        if (keys->code[i] == code && keys->mod[i] == mod)
+            return 1;
+    return 0;
+}
+
+    static int
+is_leave_key(int code, int mod)
+{
+    return (code == ']' && mod == KMOD_CTRL)
+        || (code == 0x1b && (mod == KMOD_SHIFT || mod == KMOD_CTRL))
+        || has_key(&leave_keys, code, mod);
+}
+
+/* Give a mouse event to the helper of "p", at its place in the window. */
+    static void
+send_mouse(comp_panel_T *p, int btn, int row, int col, int press)
 {
     char seq[64];
     int n;
-    int prow, pcol;
 
-    if (overlay_on && show_agent && agent_fd >= 0
-            && in_hole(row, col, hole_row, hole_col, hole_h, hole_w))
-    {
-        prow = row - hole_row + 1;
-        pcol = col - hole_col + 1;
-        n = encode_mouse(seq, (int)sizeof seq, kind, btn, pcol, prow, press);
-        if (n > 0)
-            send_agent_keys(seq, n);
-        return;
-    }
-    if (shell_overlay && show_shell && shell_fd >= 0
-            && in_hole(row, col, shell_row, shell_col, shell_h, shell_w))
-    {
-        prow = row - shell_row + 1;
-        pcol = col - shell_col + 1;
-        n = encode_mouse(seq, (int)sizeof seq, kind, btn, pcol, prow, press);
-        if (n > 0)
-            send_shell_keys(seq, n);
-        return;
-    }
-    queue_editor(ed, edn, (char *)raw, rawlen);
+    row -= p->row - 1;
+    col -= p->col - 1;
+    row = row < 1 ? 1 : row > p->h ? p->h : row;
+    col = col < 1 ? 1 : col > p->w ? p->w : col;
+    n = snprintf(seq, sizeof seq, "\033[<%d;%d;%d%c", btn, col, row,
+            press ? 'M' : 'm');
+    send_helper_keys(p, (unsigned char *)seq, n);
 }
 
-    static char leave_hold[64];
-    static int leave_hold_len = 0;
-
-    /* CTRL-] leaves Input Mode.  Ghostty and other kitty-protocol terminals
-     * send it as CSI u, and modifyOtherKeys sends CSI 27;5;29~.  Shift+Esc
-     * and Ctrl+Esc are the same leave keys.  A bare ESC is not held here:
-     * the shell treats that on its own, and the agent must receive it.
-     * Returns the length, 0 when these bytes are not a leave key, or -1 when
-     * the sequence is not finished. */
-    static int
-leave_key_len(const unsigned char *s, int n)
-    {
-        int i;
-
-        if (n <= 0)
-            return 0;
-        if (s[0] == 0x1d)
-            return 1;
-        if (s[0] != 0x1b)
-            return 0;
-        if (n < 2)
-            return -1;
-        if (s[1] != '[')
-            return 0;
-        for (i = 2; i < n; ++i)
-        {
-            unsigned char c = s[i];
-
-            if (c < 0x40 || c > 0x7e)
-                continue;
-            {
-                int body = i - 2;
-
-                if (c == 'u' && body >= 4
-                        && (memcmp(s + 2, "93;5", 4) == 0
-                            || memcmp(s + 2, "29;5", 4) == 0
-                            || memcmp(s + 2, "27;2", 4) == 0
-                            || memcmp(s + 2, "27;5", 4) == 0))
-                {
-                    char next = (body == 4) ? (char)c : (char)s[6];
-
-                    if (body == 4 || next == ';' || next == ':')
-                        return i + 1;
-                }
-                if (c == '~' && body == 7
-                        && (memcmp(s + 2, "27;5;29", 7) == 0
-                            || memcmp(s + 2, "27;5;93", 7) == 0
-                            || memcmp(s + 2, "27;2;27", 7) == 0
-                            || memcmp(s + 2, "27;5;27", 7) == 0))
-                    return i + 1;
-            }
-            return 0;
-        }
-        return -1;
-    }
-
+/*
+ * Give the mouse event "s" to who it is for: the helper that has the keys
+ * when it is in its window, the editor otherwise.
+ */
     static void
-leave_helper(int shell)
+route_mouse(comp_panel_T *input, const unsigned char *s, int n)
+{
+    int btn = 0, col = 0, row = 0, press = 0, kind = 0;
+    comp_panel_T *p = input;
+    int wheel, move;
+
+    if (mouse_seq(s, n, &btn, &col, &row, &press, &kind) <= 0)
+        return;
+    if (kind != 1)
     {
-        if (shell)
-        {
-            shell_input = 0;
-            shell_overlay = 0;
-            overlay_dirty = 1;
-            dump_shell_shadow();
-            if (editor_fd >= 0)
-                comp_write(editor_fd, "LEAVESHELL\n", 11);
-        }
-        else
-        {
-            input_mode = 0;
-            overlay_on = 0;
-            overlay_dirty = 1;
-            dump_agent_shadow();
-            if (editor_fd >= 0)
-                comp_write(editor_fd, "LEAVE\n", 6);
-        }
+        /* The old encodings do not tell which button is released. */
+        btn -= 32;
+        press = (btn & 0x40) != 0 || (btn & 3) != 3 || (btn & 0x20) != 0;
+        if (!press)
+            btn = (btn & ~3) | mouse_button;
     }
-
-    static void
-route_helper_keys(int shell, char *keys, int kn, char *ed, int *edn)
+    wheel = (btn & 0x40) != 0;
+    move = (btn & 0x20) != 0;
+    if (!wheel && !move && press)
+        mouse_button = btn & 3;
+    if (wheel)
     {
-        unsigned char buf[COMP_BUF + 64];
-        int n = 0;
-        int i = 0;
-        int start = 0;
-
-        if (leave_hold_len > 0)
-        {
-            memcpy(buf, leave_hold, (size_t)leave_hold_len);
-            n = leave_hold_len;
-            leave_hold_len = 0;
-        }
-        if (kn > 0 && n < (int)sizeof buf)
-        {
-            if (n + kn > (int)sizeof buf)
-                kn = (int)sizeof buf - n;
-            memcpy(buf + n, keys, (size_t)kn);
-            n += kn;
-        }
-        while (i < n)
-        {
-            int L = leave_key_len(buf + i, n - i);
-
-            if (L < 0 && n - i == 1 && buf[i] == 0x1b)
+        /* The wheel scrolls the panel under the pointer. */
+        FOR_PANELS(p)
+            if (in_hole(p, row, col) && p->fd != NO_SOCK && panel_painted(p)
+                    && !cell_covered(row, col)
+                    && (p->mode == PANEL_INPUT || p == shell_panel))
             {
-                if (shell)
-                {
-                    if (i > start)
-                        send_helper_keys(shell, (char *)buf + start, i - start);
-                    shell_esc_hold = 1;
-                    return;
-                }
-                L = 0;
-            }
-            if (L < 0)
-            {
-                if (i > start)
-                    send_helper_keys(shell, (char *)buf + start, i - start);
-                leave_hold_len = n - i;
-                if (leave_hold_len > (int)sizeof leave_hold)
-                    leave_hold_len = (int)sizeof leave_hold;
-                memcpy(leave_hold, buf + i, (size_t)leave_hold_len);
+                send_mouse(p, btn, row, col, press);
                 return;
             }
-            if (L > 0)
-            {
-                if (i > start)
-                    send_helper_keys(shell, (char *)buf + start, i - start);
-                leave_helper(shell);
-                i += L;
-                start = i;
-                continue;
-            }
-            ++i;
-        }
-        if (shell)
-        {
-            if (shell_input && n > start)
-                send_shell_keys((char *)buf + start, n - start);
-            else if (!shell_input && n > start)
-                queue_editor(ed, edn, (char *)buf + start, n - start);
-        }
-        else
-        {
-            if (input_mode && n > start)
-                send_agent_keys((char *)buf + start, n - start);
-            else if (!input_mode && n > start)
-                queue_editor(ed, edn, (char *)buf + start, n - start);
-        }
+        p = NULL;
     }
+    else if (mouse_grab != NULL)
+    {
+        p = mouse_grab == input ? input : NULL;
+        if (!move)
+            mouse_grab = NULL;
+    }
+    else if (p != NULL && (!in_hole(p, row, col) || cell_covered(row, col)))
+        p = NULL;
+    else if (p != NULL && !move && press)
+        mouse_grab = p;
+    if (p != NULL)
+        send_mouse(p, btn, row, col, press);
+    else
+        queue_editor(s, n);
+}
 
+/* No panel has the keys: the editor gets them as they are.  Only the wheel
+ * may still be for a panel. */
     static void
-route_stdin(char *inbuf, int n, char *ed, int *edn)
+keys_to_editor(const unsigned char *s, int n)
 {
-    unsigned char buf[COMP_BUF + 64];
-    int len = 0;
+    int from = 0;
     int i = 0;
-    int key0 = 0;
-    int agent_keys = input_mode && focus_main && show_agent && agent_fd >= 0;
-    int shell_keys = shell_input && focus_term && show_shell && shell_fd >= 0;
-    int helper_keys = agent_keys || shell_keys;
 
-    *edn = 0;
-    if (mouse_hold_len > 0)
+    while (i < n)
     {
-        memcpy(buf, mouse_hold, (size_t)mouse_hold_len);
-        len = mouse_hold_len;
-        mouse_hold_len = 0;
-    }
-    if (shell_esc_hold && helper_keys && shell_keys)
-    {
-        buf[len++] = 0x1b;
-        shell_esc_hold = 0;
-    }
-    if (n > 0)
-    {
-        memcpy(buf + len, inbuf, (size_t)n);
-        len += n;
-    }
+        int type = 0;
+        int len;
 
-    if (!helper_keys && !(overlay_on || shell_overlay))
-    {
-        queue_editor(ed, edn, (char *)buf, len);
-        return;
-    }
-
-    while (i < len)
-    {
-        int btn = 0, col = 0, row = 0, press = 0, kind = 0;
-        int mlen = mouse_seq(buf + i, len - i, &btn, &col, &row, &press, &kind);
-
-        if (mlen < 0)
+        if (s[i] != 0x1b || i + 2 >= n || s[i + 1] != '['
+                || (s[i + 2] != '<' && s[i + 2] != 'M')
+                || (len = avim_key_token(s + i, n - i, &type)) == 0
+                || type != AVIM_TOK_MOUSE)
         {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            mouse_hold_len = len - i;
-            if (mouse_hold_len > (int)sizeof mouse_hold)
-                mouse_hold_len = (int)sizeof mouse_hold;
-            memcpy(mouse_hold, buf + i, (size_t)mouse_hold_len);
-            return;
-        }
-        if (mlen > 0)
-        {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            route_mouse(btn, col, row, press, kind, (char *)buf + i, mlen,
-                    ed, edn);
-            i += mlen;
-            key0 = i;
+            ++i;
             continue;
         }
-        /* Incomplete ESC that may become a mouse sequence. */
-        if (buf[i] == 0x1b && i + 1 == len)
-        {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            mouse_hold[0] = 0x1b;
-            mouse_hold_len = 1;
-            return;
-        }
-        ++i;
+        queue_editor(s + from, i - from);
+        route_mouse(NULL, s + i, len);
+        i += len;
+        from = i;
     }
-    if (len > key0 && helper_keys)
-        route_helper_keys(shell_keys, (char *)buf + key0, len - key0, ed, edn);
-    else if (len > key0)
-        queue_editor(ed, edn, (char *)buf + key0, len - key0);
+    queue_editor(s + from, n - from);
+}
+
+/* How long to wait for the rest of an escape sequence.  Escape itself has to
+ * be quick. */
+    static long
+key_wait(void)
+{
+    return key_len == 1 ? 30 : 250;
+}
+
+/* A bracketed paste ends with this. */
+#define PASTE_END "\033[201~"
+
+/*
+ * Give the keys in "key_buf" to who they are for.  "late" is set when the
+ * rest of an incomplete sequence did not come.
+ */
+    static void
+route_keys(int late)
+{
+    int i = 0;
+
+    if (key_hold || panel_starting())
+        return;
+    while (i < key_len)
+    {
+        comp_panel_T *p = input_panel();
+        const unsigned char *s = key_buf + i;
+        int left = key_len - i;
+        int type = AVIM_TOK_TEXT;
+        int len, code = 0, mod = 0, got = 0;
+
+        if (p == NULL)
+        {
+            key_paste = 0;
+            key_slash_len = 0;
+            keys_to_editor(s, left);
+            i = key_len;
+            break;
+        }
+        if (key_paste)
+        {
+            for (len = 0; len < left; ++len)
+                if (s[len] == 0x1b && memcmp(s + len, PASTE_END,
+                            (size_t)(left - len < 6 ? left - len : 6)) == 0)
+                    break;
+            if (left - len >= 6)
+            {
+                len += 6;
+                key_paste = 0;
+            }
+            else if (late)
+                len = left;
+            if (len == 0)
+                break;
+            send_helper_keys(p, s, len);
+            i += len;
+            continue;
+        }
+        len = avim_key_token(s, left, &type);
+        if (len == 0)
+        {
+            if (!late)
+                break;
+            len = left;
+            type = left == 1 ? AVIM_TOK_ESC : AVIM_TOK_TEXT;
+        }
+        i += len;
+        if (type == AVIM_TOK_REPLY)
+        {
+            queue_editor(s, len);
+            continue;
+        }
+        if (type == AVIM_TOK_MOUSE)
+        {
+            route_mouse(p, s, len);
+            continue;
+        }
+        if (type == AVIM_TOK_FOCUS)
+        {
+            queue_editor(s, len);
+            send_helper_keys(p, s, len);
+            continue;
+        }
+        if (type == AVIM_TOK_PASTE)
+            key_paste = s[4] == '0';
+        else if (type == AVIM_TOK_ESC || type == AVIM_TOK_CTRL
+                || type == AVIM_TOK_KEY)
+        {
+            got = token_key(s, len, &code, &mod);
+            normal_key(&code, mod);
+        }
+
+        if (key_slash_len > 0)
+        {
+            if (got < 0)
+                continue;
+            if (got > 0 && code == 'n' && mod == KMOD_CTRL)
+            {
+                key_slash_len = 0;
+                leave_input(p);
+                continue;
+            }
+            send_helper_keys(p, key_slash, key_slash_len);
+            key_slash_len = 0;
+        }
+        if (got > 0 && (is_leave_key(code, mod)
+                    /* Escape is for the Agent, a shell can do without. */
+                    || (p == shell_panel && code == 0x1b && mod == 0)))
+        {
+            leave_input(p);
+            continue;
+        }
+        if (got > 0 && has_key(&editor_keys, code, mod))
+        {
+            leave_input(p);
+            queue_editor(s, len);
+            continue;
+        }
+        if (got > 0 && code == '\\' && mod == KMOD_CTRL
+                && len <= (int)sizeof key_slash)
+        {
+            memcpy(key_slash, s, (size_t)len);
+            key_slash_len = len;
+            continue;
+        }
+        send_helper_keys(p, s, len);
+    }
+    if (i > 0)
+    {
+        memmove(key_buf, key_buf + i, (size_t)(key_len - i));
+        key_len -= i;
+    }
+}
+
+/* There is room for another read. */
+    static int
+keys_wanted(void)
+{
+    return key_len <= COMP_BUF && ed_keys_len == ed_keys_off;
 }
 
     static void
-popup_redraw_editor(void)
+keys_typed(const char *s, int n)
 {
-#ifndef _WIN32
-    if (editor_fd >= 0)
-#else
-    if (editor_fd != INVALID_SOCKET)
-#endif
-        comp_write(editor_fd, "REDRAW\n", 7);
+    if (n > (int)sizeof key_buf - key_len)
+        n = (int)sizeof key_buf - key_len;
+    memcpy(key_buf + key_len, s, (size_t)n);
+    key_len += n;
+    key_ms = now_ms();
+    route_keys(0);
 }
+
+/* The editor has given back what was typed before Input Mode began. */
+    static void
+keys_returned(const char *s, int n)
+{
+    if (n > (int)sizeof key_buf - key_len)
+        n = (int)sizeof key_buf - key_len;
+    memmove(key_buf + n, key_buf, (size_t)key_len);
+    memcpy(key_buf, s, (size_t)n);
+    key_len += n;
+    key_ms = now_ms();
+    key_hold = 0;
+    route_keys(0);
+}
+
+    static void
+keys_check_time(void)
+{
+    if (key_hold && since(key_hold_ms) >= KEY_HOLD_MAX)
+    {
+        key_hold = 0;
+        route_keys(0);
+    }
+    if (key_len > 0 && since(key_ms) >= key_wait())
+        route_keys(1);
+}
+
+/*
+ * Messages {{{1
+ */
+    static void
+start_panel(comp_panel_T *p, int rows, int cols, const char *cmd)
+{
+    char rowsbuf[16], colsbuf[16];
+
+    if (p->pid != 0)
+        return;
+    if (p->h > 0)
+        rows = p->h;
+    if (p->w > 0)
+        cols = p->w;
+    snprintf(rowsbuf, sizeof rowsbuf, "%d", rows > 0 ? rows : 24);
+    snprintf(colsbuf, sizeof colsbuf, "%d", cols > 0 ? cols : 80);
+    comp_setenv("AVIM_AGENT_ROWS", rowsbuf);
+    comp_setenv("AVIM_AGENT_COLS", colsbuf);
+    comp_setenv("AVIM_AGENT_CMD", cmd);
+    comp_setenv("AVIM_HELPER_ROLE", p == shell_panel ? "shell" : "agent");
+    p->gone = 0;
+    p->pid = start_helper();
+#ifdef _WIN32
+    if (p->pid != 0)
+        helper_proc[p - panels] = started_proc;
+#endif
+    comp_setenv("AVIM_AGENT_CMD", NULL);
+    comp_setenv("AVIM_HELPER_ROLE", NULL);
+    if (p->pid == 0)
+    {
+        char msg[32];
+
+        snprintf(msg, sizeof msg, "%s 127\n", p->exited);
+        send_editor(msg);
+    }
+}
+
+/* The helper of "p" is finished.  The editor gets the last screen, it shows
+ * why an agent ended. */
+    static void
+panel_ended(comp_panel_T *p, int status)
+{
+    char msg[64];
+
+    if (p->fd != NO_SOCK)
+        close_sock(p->fd);
+    p->fd = NO_SOCK;
+    p->line_len = 0;
+    p->building = 0;
+    p->pid = 0;
+    p->gone = 0;
+    p->ended = now_ms();
+#ifdef _WIN32
+    if (helper_proc[p - panels] != NULL)
+        CloseHandle(helper_proc[p - panels]);
+    helper_proc[p - panels] = NULL;
+#endif
+    copy_send(p, 1);
+    snprintf(msg, sizeof msg, "%s %d\n", p->exited, status);
+    send_editor(msg);
+}
+
+    static void
+send_resize(comp_panel_T *p)
+{
+    char msg[64];
+
+    if (p->fd != NO_SOCK && p->h > 0 && p->w > 0)
+        comp_write(p->fd, msg, (size_t)snprintf(msg, sizeof msg,
+                    "RESIZE %d %d\n", p->h, p->w));
+}
+
+    static void
+panel_layout(comp_panel_T *p, const char *args)
+{
+    int h = p->h, w = p->w;
+
+    if (sscanf(args, "%d %d %d %d %d", &p->row, &p->col, &p->h, &p->w,
+                &p->show) == 5 && (p->h != h || p->w != w))
+        send_resize(p);
+    overlay_dirty = 1;
+}
+
+    static void
+panel_mode(comp_panel_T *p, const char *arg)
+{
+    overlay_dirty = 1;
+    if (strncmp(arg, "input", 5) == 0)
+    {
+        int seq = atoi(arg + 5);
+        char msg[48];
+
+        p->mode = PANEL_INPUT;
+        if (seq > 0)
+        {
+            key_hold = 1;
+            key_hold_ms = now_ms();
+            snprintf(msg, sizeof msg, "%s %d\n", p->mode_ok, seq);
+            send_editor(msg);
+        }
+    }
+    else if (strcmp(arg, "overlay") == 0)
+    {
+        p->mode = PANEL_OVERLAY;
+        /* It may be scrolled back. */
+        comp_write(p->fd, "BOTTOM\n", 7);
+    }
+    else if (strcmp(arg, "standard") == 0)
+    {
+        if (p->mode != PANEL_STANDARD && p->show)
+            p->handover = 1;
+        p->mode = PANEL_STANDARD;
+        copy_send(p, 1);
+        return;
+    }
+    p->handover = 0;
+}
+
+    static void
+set_popups(char *s)
+{
+    int n = 0, used = 0;
+    int i;
+
+    popup_n = 0;
+    overlay_dirty = 1;
+    if (sscanf(s, "%d%n", &n, &used) < 1)
+        return;
+    s += used;
+    for (i = 0; i < n && popup_n < COMP_POPUPS; ++i)
+    {
+        int *rect = popup_rect[popup_n];
+
+        used = 0;
+        if (sscanf(s, " %d %d %d %d%n", &rect[0], &rect[1], &rect[2],
+                    &rect[3], &used) < 4 || used <= 0)
+            break;
+        s += used;
+        if (rect[2] > 0 && rect[3] > 0)
+            ++popup_n;
+    }
+}
+
+/* Bytes that follow a KEYAGENT or KEYSHELL line. */
+static char ed_back[COMP_BUF];
+static int ed_back_need = 0;
+static int ed_back_got = 0;
 
     static void
 handle_editor_line(char *line)
 {
-    if (strncmp(line, "HELLO editor ", 13) == 0)
-        return;
-    if (strcmp(line, "CURSOR hide") == 0)
-    {
-        cursor_hidden = 1;
-        overlay_dirty = 1;
-        return;
-    }
-    if (strcmp(line, "CURSOR show") == 0)
-    {
-        cursor_hidden = 0;
-        overlay_dirty = 1;
-        return;
-    }
-    if (strncmp(line, "KEYSHELL ", 9) == 0 || strncmp(line, "KEYAGENT ", 9) == 0)
-    {
-        int n = atoi(line + 9);
+    int rows = 0, cols = 0, used = 0;
 
-        if (n < 0)
-            n = 0;
-        if (n > COMP_BUF)
-            n = COMP_BUF;
-        ed_key_shell = line[3] == 'S';
-        ed_key_need = n;
-        ed_key_got = 0;
-        return;
-    }
-    if (strncmp(line, "POPUPS ", 7) == 0)
+    if (strncmp(line, "KEYAGENT ", 9) == 0
+            || strncmp(line, "KEYSHELL ", 9) == 0)
     {
-        char *p = line + 7;
-        int n = 0;
-        int i;
-        int used = 0;
-
-        popup_n = 0;
-        if (sscanf(p, "%d%n", &n, &used) < 1)
-            return;
-        p += used;
-        if (n < 0)
-            n = 0;
-        if (n > COMP_POPUPS)
-            n = COMP_POPUPS;
-        for (i = 0; i < n; ++i)
-        {
-            int r = 0, c = 0, h = 0, w = 0;
-
-            used = 0;
-            if (sscanf(p, " %d %d %d %d%n", &r, &c, &h, &w, &used) < 4
-                    || used <= 0)
-                break;
-            p += used;
-            if (h < 1 || w < 1 || popup_n >= COMP_POPUPS)
-                continue;
-            popup_rect[popup_n][0] = r;
-            popup_rect[popup_n][1] = c;
-            popup_rect[popup_n][2] = h;
-            popup_rect[popup_n][3] = w;
-            popup_n++;
-        }
+        ed_back_need = atoi(line + 9);
+        ed_back_got = 0;
+        if (ed_back_need > COMP_BUF)
+            ed_back_need = COMP_BUF;
+        if (ed_back_need <= 0)
+            keys_returned("", 0);
+    }
+    else if (strncmp(line, "CURSOR ", 7) == 0)
+    {
+        cursor_hidden = strcmp(line + 7, "hide") == 0;
         overlay_dirty = 1;
-        /* The shell may already have been painted over this frame.  Skipping
-         * those cells now would leave the prompt there: the editor does not
-         * draw them again.  A full redraw puts the popup back on top. */
-        popup_redraw_editor();
-        return;
     }
-    if (strncmp(line, "LAYOUT ", 7) == 0)
+    else if (strncmp(line, "POPUPS ", 7) == 0)
+        set_popups(line + 7);
+    else if (strncmp(line, "MESSAGES ", 9) == 0)
     {
-        int show = show_agent;
-
-        sscanf(line + 7, "%d %d %d %d %d",
-                &hole_row, &hole_col, &hole_h, &hole_w, &show_agent);
-        overlay_on = show_agent && input_mode;
-        send_agent_resize();
+        messages_shown = atoi(line + 9);
         overlay_dirty = 1;
-        if (show != show_agent && editor_fd >= 0)
-            comp_write(editor_fd, "REDRAW\n", 7);
-        return;
     }
-    if (strcmp(line, "MODE input") == 0
-            || strncmp(line, "MODE input ", 11) == 0)
+    else if (strncmp(line, "LAYOUT ", 7) == 0)
+        panel_layout(agent_panel, line + 7);
+    else if (strncmp(line, "LAYOUTSHELL ", 12) == 0)
+        panel_layout(shell_panel, line + 12);
+    else if (strncmp(line, "MODE ", 5) == 0)
+        panel_mode(agent_panel, line + 5);
+    else if (strncmp(line, "MODESHELL ", 10) == 0)
+        panel_mode(shell_panel, line + 10);
+    else if (strncmp(line, "FOCUS ", 6) == 0)
     {
-        char ack[32];
-        int seq = line[10] == ' ' ? atoi(line + 11) : 0;
-        int n;
-
-        input_mode = 1;
-        overlay_on = show_agent;
-        overlay_dirty = 1;
-        if (editor_fd >= 0)
-        {
-            if (seq > 0)
-                n = snprintf(ack, sizeof ack, "MODEOK %d\n", seq);
-            else
-                n = snprintf(ack, sizeof ack, "MODEOK\n");
-            if (n > 0)
-                comp_write(editor_fd, ack, (size_t)n);
-        }
-        return;
-    }
-    if (strcmp(line, "MODE standard") == 0)
-    {
-        input_mode = 0;
-        overlay_on = 0;
-        dump_agent_shadow();
-        agent_shadow_due = 0;
-        agent_shadow_ms = now_ms();
-        return;
-    }
-    if (strncmp(line, "FOCUS ", 6) == 0)
-    {
-        focus_main = strcmp(line + 6, "main") == 0;
-        focus_term = strcmp(line + 6, "term") == 0;
+        focus_panel = strcmp(line + 6, "main") == 0 ? agent_panel
+            : strcmp(line + 6, "term") == 0 ? shell_panel : NULL;
         /* The same cells are painted again, in color or in grey. */
         overlay_dirty = 1;
-        return;
     }
-    if (strncmp(line, "LAYOUTSHELL ", 12) == 0)
+    else if (strcmp(line, "SHADOWOK") == 0
+            || strcmp(line, "SHELLSHADOWOK") == 0)
     {
-        int show = show_shell;
+        comp_panel_T *p = line[1] == 'H' && line[2] == 'E' ? shell_panel
+            : agent_panel;
 
-        sscanf(line + 12, "%d %d %d %d %d",
-                &shell_row, &shell_col, &shell_h, &shell_w, &show_shell);
-        shell_overlay = show_shell && shell_input;
-        send_shell_resize();
+        p->copy_wait = 0;
+        p->handover = 0;
         overlay_dirty = 1;
-        if (show != show_shell && editor_fd >= 0)
-            comp_write(editor_fd, "REDRAW\n", 7);
-        return;
     }
-    if (strcmp(line, "MODESHELL input") == 0
-            || strncmp(line, "MODESHELL input ", 16) == 0)
-    {
-        char ack[32];
-        int seq = line[15] == ' ' ? atoi(line + 16) : 0;
-        int n;
+    else if (strncmp(line, "LEAVEKEYS ", 10) == 0)
+        set_user_keys(&leave_keys, line + 10);
+    else if (strncmp(line, "EDITORKEYS ", 11) == 0)
+        set_user_keys(&editor_keys, line + 11);
+    else if (sscanf(line, "STARTSHELL %d %d", &rows, &cols) == 2)
+        start_panel(shell_panel, rows, cols, "");
+    else if (sscanf(line, "START %d %d%n", &rows, &cols, &used) == 2)
+        start_panel(agent_panel, rows, cols,
+                line[used] == ' ' ? line + used + 1 : "");
+    else if (strcmp(line, "STOP") == 0)
+        comp_write(agent_panel->fd, "STOP\n", 5);
+    else if (strcmp(line, "STOPSHELL") == 0)
+        comp_write(shell_panel->fd, "STOP\n", 5);
+}
 
-        shell_input = 1;
-        shell_overlay = show_shell;
-        overlay_dirty = 1;
-        if (editor_fd >= 0)
-        {
-            if (seq > 0)
-                n = snprintf(ack, sizeof ack, "SHELLMODEOK %d\n", seq);
-            else
-                n = snprintf(ack, sizeof ack, "SHELLMODEOK\n");
-            if (n > 0)
-                comp_write(editor_fd, ack, (size_t)n);
-        }
-        return;
-    }
-    if (strcmp(line, "MODESHELL standard") == 0)
-    {
-        shell_input = 0;
-        shell_overlay = 0;
-        dump_shell_shadow();
-        shell_shadow_due = 0;
-        shell_shadow_ms = now_ms();
-        return;
-    }
-    if (strncmp(line, "STARTSHELL ", 11) == 0)
-    {
-        int rows = 0, cols = 0;
+    static void
+handle_helper_line(comp_panel_T *p, char *line)
+{
+    int a = 0, b = 0, c = 1, used = 0;
 
-        if (sscanf(line + 11, "%d %d", &rows, &cols) != 2)
+    if (sscanf(line, "ROW %d%n", &a, &used) == 1)
+    {
+        if (a >= 0 && a < p->nrows && line[used] == ' ')
+            avim_row_decode(line + used + 1, p->cells + a * p->ncols,
+                    p->ncols);
+    }
+    else if (sscanf(line, "BEGINFRAME %d %d", &a, &b) == 2)
+    {
+        if (a < 1 || b < 1 || a > 5000 || b > 5000)
             return;
-        spawn_shell(rows, cols);
-        return;
-    }
-    if (strncmp(line, "START ", 6) == 0)
-    {
-        int rows = 0, cols = 0;
-        char *cmd;
-
-        if (sscanf(line + 6, "%d %d", &rows, &cols) != 2)
-            return;
-        cmd = strchr(line + 6, ' ');
-        if (cmd != NULL)
-            cmd = strchr(cmd + 1, ' ');
-        spawn_agent(rows, cols, cmd != NULL ? cmd + 1 : "");
-        return;
-    }
-    if (strcmp(line, "STOP") == 0 && agent_fd >= 0)
-        comp_write(agent_fd, "STOP\n", 5);
-    if (strcmp(line, "STOPSHELL") == 0 && shell_fd >= 0)
-        comp_write(shell_fd, "STOP\n", 5);
-}
-
-    static void
-handle_agent_line(char *line)
-{
-    if (strncmp(line, "HELLO agent ", 12) == 0)
-    {
-        send_agent_resize();
-        return;
-    }
-    if (strncmp(line, "BEGINFRAME ", 11) == 0)
-    {
-        agent_building = 1;
-        agent_build_nrows = 0;
-        return;
-    }
-    if (strncmp(line, "ROW ", 4) == 0)
-    {
-        int r = atoi(line + 4);
-        char *p = strchr(line + 4, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
+        if (a != p->nrows || b != p->ncols)
         {
-            if (agent_building)
-            {
-                snprintf(agent_build[r], sizeof agent_build[r], "%s", p + 1);
-                if (r + 1 > agent_build_nrows)
-                    agent_build_nrows = r + 1;
-            }
-            else
-            {
-                snprintf(agent_rows[r], sizeof agent_rows[r], "%s", p + 1);
-                if (r + 1 > agent_nrows)
-                    agent_nrows = r + 1;
-            }
-        }
-        return;
-    }
-    if (strcmp(line, "ENDFRAME") == 0)
-    {
-        if (agent_building)
-        {
-            int r;
+            avim_cell_T *grown = realloc(p->cells,
+                    (size_t)a * (size_t)b * sizeof *grown);
+            int i;
 
-            for (r = 0; r < agent_build_nrows; ++r)
-                memcpy(agent_rows[r], agent_build[r], sizeof agent_rows[r]);
-            agent_nrows = agent_build_nrows;
-            agent_building = 0;
+            if (grown == NULL)
+                return;
+            p->cells = grown;
+            p->nrows = a;
+            p->ncols = b;
+            for (i = 0; i < a * b; ++i)
+                avim_cell_blank(grown + i);
         }
+        p->building = 1;
+    }
+    else if (sscanf(line, "CURSOR %d %d %d", &a, &b, &c) >= 2)
+    {
+        p->cur_row = a < 0 ? 0 : a;
+        p->cur_col = b < 0 ? 0 : b;
+        p->cur_vis = c;
         overlay_dirty = 1;
-        if (!input_mode)
-            agent_shadow_due = 1;
-        return;
     }
-    if (strncmp(line, "CURSOR ", 7) == 0)
+    else if (strcmp(line, "ENDFRAME") == 0)
     {
-        int row = 0, col = 0, vis = 1;
-
-        if (sscanf(line + 7, "%d %d %d", &row, &col, &vis) >= 2)
-        {
-            agent_cur_row = row;
-            agent_cur_col = col;
-            agent_cur_vis = vis;
-            overlay_dirty = 1;
-        }
-        return;
-    }
-    if (strncmp(line, "TEXT ", 5) == 0)
-    {
-        int r = atoi(line + 5);
-        char *p = strchr(line + 5, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-            snprintf(agent_text[r], sizeof agent_text[r], "%s", p + 1);
-        if (!input_mode)
-            agent_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "EXIT ", 5) == 0 && editor_fd >= 0)
-    {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "AGENTEXIT %s\n", line + 5);
-
-        comp_write(editor_fd, msg, (size_t)n);
-        agent_pid = -1;
-        overlay_on = 0;
-    }
-}
-
-    static void
-handle_shell_line(char *line)
-{
-    if (strncmp(line, "HELLO shell ", 12) == 0)
-    {
-        send_shell_resize();
-        return;
-    }
-    if (strncmp(line, "BEGINFRAME ", 11) == 0)
-    {
-        shell_building = 1;
-        shell_build_nrows = 0;
-        return;
-    }
-    if (strncmp(line, "ROW ", 4) == 0)
-    {
-        int r = atoi(line + 4);
-        char *p = strchr(line + 4, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-        {
-            if (shell_building)
-            {
-                snprintf(shell_build[r], sizeof shell_build[r], "%s", p + 1);
-                if (r + 1 > shell_build_nrows)
-                    shell_build_nrows = r + 1;
-            }
-            else
-            {
-                snprintf(shell_rows[r], sizeof shell_rows[r], "%s", p + 1);
-                if (r + 1 > shell_nrows)
-                    shell_nrows = r + 1;
-            }
-        }
-        return;
-    }
-    if (strcmp(line, "ENDFRAME") == 0)
-    {
-        if (shell_building)
-        {
-            int r;
-
-            for (r = 0; r < shell_build_nrows; ++r)
-                memcpy(shell_rows[r], shell_build[r], sizeof shell_rows[r]);
-            shell_nrows = shell_build_nrows;
-            shell_building = 0;
-        }
+        p->building = 0;
+        p->copy_due = 1;
         overlay_dirty = 1;
-        if (!shell_overlay)
-            shell_shadow_due = 1;
-        return;
     }
-    if (strncmp(line, "CURSOR ", 7) == 0)
+    else if (strcmp(line, "BELL") == 0)
     {
-        int row = 0, col = 0, vis = 1;
+        static long last = 0;
 
-        if (sscanf(line + 7, "%d %d %d", &row, &col, &vis) >= 2)
+        if (last == 0 || since(last) >= 200)
         {
-            shell_cur_row = row;
-            shell_cur_col = col;
-            shell_cur_vis = vis;
-            overlay_dirty = 1;
-        }
-        return;
-    }
-    if (strncmp(line, "TEXT ", 5) == 0)
-    {
-        int r = atoi(line + 5);
-        char *p = strchr(line + 5, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-            snprintf(shell_text[r], sizeof shell_text[r], "%s", p + 1);
-        if (!shell_overlay)
-            shell_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "EXIT ", 5) == 0 && editor_fd >= 0)
-    {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "SHELLEXIT %s\n", line + 5);
-
-        comp_write(editor_fd, msg, (size_t)n);
-        shell_pid = -1;
-        shell_overlay = 0;
-        shell_input = 0;
-        if (shell_fd >= 0)
-        {
-            close(shell_fd);
-            shell_fd = -1;
-            sh_line_len = 0;
+            last = now_ms();
+            send_editor("BELL\n");
         }
     }
+    else if (sscanf(line, "EXIT %d", &a) == 1)
+        panel_ended(p, a);
 }
 
-#define CL_EDITOR 0
-#define CL_AGENT  1
-#define CL_SHELL  2
+static char *ed_line = NULL;
+static size_t ed_line_len = 0;
+static size_t ed_line_size = 0;
 
+/* Bytes from the editor ("p" is NULL) or from a helper. */
     static void
-feed_client(int role, char *buf, int n)
+feed_client(comp_panel_T *p, const char *buf, int n)
 {
-    char *line;
-    int *line_len;
-    int i;
+    char **line = p != NULL ? &p->line : &ed_line;
+    size_t *len = p != NULL ? &p->line_len : &ed_line_len;
+    size_t *size = p != NULL ? &p->line_size : &ed_line_size;
+    int i = 0;
 
-    if (role == CL_AGENT)
+    while (i < n)
     {
-        line = ag_line;
-        line_len = &ag_line_len;
-    }
-    else if (role == CL_SHELL)
-    {
-        line = sh_line;
-        line_len = &sh_line_len;
-    }
-    else
-    {
-        line = ed_line;
-        line_len = &ed_line_len;
-    }
-    for (i = 0; i < n; ++i)
-    {
-        if (role == CL_EDITOR && ed_key_need > 0)
+        const char *nl;
+        size_t part;
+
+        if (p == NULL && ed_back_need > 0)
         {
-            ed_key_buf[ed_key_got++] = buf[i];
-            if (ed_key_got >= ed_key_need)
+            ed_back[ed_back_got++] = buf[i++];
+            if (ed_back_got >= ed_back_need)
             {
-                send_helper_keys(ed_key_shell, ed_key_buf, ed_key_got);
-                ed_key_need = 0;
-                ed_key_got = 0;
+                ed_back_need = 0;
+                keys_returned(ed_back, ed_back_got);
             }
             continue;
         }
-        if (buf[i] == '\n')
+        nl = memchr(buf + i, '\n', (size_t)(n - i));
+        part = nl != NULL ? (size_t)(nl - (buf + i)) : (size_t)(n - i);
+        if (*len + part + 1 > *size)
         {
-            line[*line_len] = '\0';
-            if (role == CL_AGENT)
-                handle_agent_line(line);
-            else if (role == CL_SHELL)
-                handle_shell_line(line);
-            else
-                handle_editor_line(line);
-            *line_len = 0;
+            size_t want = (*len + part + 1) * 2;
+            char *grown = realloc(*line, want);
+
+            if (grown == NULL)
+                return;
+            *line = grown;
+            *size = want;
         }
-        else if (*line_len + 1 < COMP_LINE)
-            line[(*line_len)++] = buf[i];
+        memcpy(*line + *len, buf + i, part);
+        *len += part;
+        i += (int)part;
+        if (nl == NULL)
+            break;
+        ++i;
+        (*line)[*len] = '\0';
+        *len = 0;
+        if (p == NULL)
+            handle_editor_line(*line);
+        else
+        {
+            handle_helper_line(p, *line);
+            if (p->fd == NO_SOCK)
+                return;
+        }
     }
 }
 
     static void
-read_client(int *fdp, int role)
+read_editor(void)
 {
     char buf[4096];
+    int n;
 
-    if (*fdp < 0)
-        return;
-    for (;;)
+    while (editor_fd != NO_SOCK)
     {
-        ssize_t n = read(*fdp, buf, sizeof buf);
-
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        n = sock_read(editor_fd, buf, sizeof buf);
+        if (n == 0)
             return;
-        if (n <= 0)
+        if (n < 0)
         {
-            close(*fdp);
-            *fdp = -1;
+            close_sock(editor_fd);
+            editor_fd = NO_SOCK;
             return;
         }
-        feed_client(role, buf, (int)n);
+        feed_client(NULL, buf, n);
     }
 }
 
+    static void
+read_helper(comp_panel_T *p)
+{
+    char buf[16384];
+    int n;
+
+    while (p->fd != NO_SOCK)
+    {
+        n = sock_read(p->fd, buf, sizeof buf);
+        if (n == 0)
+            return;
+        if (n < 0)
+        {
+            /* It ends without a word: it was killed. */
+            panel_ended(p, 1);
+            return;
+        }
+        feed_client(p, buf, n);
+    }
+}
+
+/* Connections that did not say who they are yet. */
+#define COMP_PENDING 4
+static comp_sock_T pending_fd[COMP_PENDING] = {
+    NO_SOCK, NO_SOCK, NO_SOCK, NO_SOCK
+};
+static char pending_line[COMP_PENDING][128];
+static int pending_len[COMP_PENDING];
+
+    static void
+accept_client(void)
+{
+    comp_sock_T fd = accept(listen_fd, NULL, NULL);
+    int i;
+
+    if (fd == NO_SOCK)
+        return;
+    for (i = 0; i < COMP_PENDING; ++i)
+        if (pending_fd[i] == NO_SOCK)
+        {
+            sock_setup(fd);
+            pending_fd[i] = fd;
+            pending_len[i] = 0;
+            return;
+        }
+    close_sock(fd);
+}
+
+/* Whether "line" says HELLO as "who", with the right token. */
     static int
-hello_ok(char *line, const char *who)
+hello_ok(const char *line, const char *who)
 {
     size_t n = strlen(who);
 
-    if (strncmp(line, "HELLO ", 6) != 0)
-        return 0;
-    if (strncmp(line + 6, who, n) != 0 || line[6 + n] != ' ')
-        return 0;
-    return strcmp(line + 7 + n, comp_token) == 0;
-}
-
-    static void
-drop_pending(int idx)
-{
-    int i;
-
-    if (idx < 0 || idx >= pending_n)
-        return;
-    if (pending_fd[idx] >= 0)
-        close(pending_fd[idx]);
-    for (i = idx; i < pending_n - 1; ++i)
-    {
-        pending_fd[i] = pending_fd[i + 1];
-        pend_len[i] = pend_len[i + 1];
-        memcpy(pend_line[i], pend_line[i + 1], sizeof pend_line[i]);
-    }
-    pending_n--;
-    if (pending_n >= 0 && pending_n < 4)
-    {
-        pending_fd[pending_n] = -1;
-        pend_len[pending_n] = 0;
-        pend_line[pending_n][0] = '\0';
-    }
+    return strncmp(line, "HELLO ", 6) == 0
+        && strncmp(line + 6, who, n) == 0 && line[6 + n] == ' '
+        && strcmp(line + 7 + n, comp_token) == 0;
 }
 
     static void
 read_pending(int idx)
 {
-    char buf[256];
-    ssize_t n;
-    int i;
-    int fd;
-    int role = -1;
+    comp_sock_T fd = pending_fd[idx];
+    char *line = pending_line[idx];
+    char c;
+    int n;
+    comp_panel_T *p;
 
-    if (idx < 0 || idx >= pending_n || pending_fd[idx] < 0)
+    /* One byte at a time, what follows the line is for somebody else. */
+    while ((n = sock_read(fd, &c, 1)) > 0 && c != '\n')
+        if (pending_len[idx] + 1 < (int)sizeof pending_line[idx])
+            line[pending_len[idx]++] = c;
+    if (n == 0)
         return;
-    n = read(pending_fd[idx], buf, sizeof buf);
-    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
-        return;
-    if (n <= 0)
+    pending_fd[idx] = NO_SOCK;
+    line[pending_len[idx]] = '\0';
+    if (n > 0 && editor_fd == NO_SOCK && hello_ok(line, "editor"))
     {
-        drop_pending(idx);
+        editor_fd = fd;
+        read_editor();
         return;
     }
-    for (i = 0; i < (int)n; ++i)
-    {
-        if (buf[i] != '\n')
-        {
-            if (pend_len[idx] + 1 < (int)sizeof pend_line[idx])
-                pend_line[idx][pend_len[idx]++] = buf[i];
-            continue;
-        }
-        pend_line[idx][pend_len[idx]] = '\0';
-        fd = pending_fd[idx];
-        pending_fd[idx] = -1;
-        {
-            char hello[128];
-
-            snprintf(hello, sizeof hello, "%s", pend_line[idx]);
-            if (hello_ok(hello, "editor") && editor_fd < 0)
+    if (n > 0)
+        FOR_PANELS(p)
+            if (p->fd == NO_SOCK && hello_ok(line, p->who))
             {
-                editor_fd = fd;
-                role = CL_EDITOR;
+                p->fd = fd;
+                p->line_len = 0;
+                p->building = 0;
+                /* Nothing of the one before it stays. */
+                p->nrows = p->ncols = 0;
+                send_resize(p);
+                read_helper(p);
+                route_keys(0);
+                return;
             }
-            else if (hello_ok(hello, "agent") && agent_fd < 0)
-            {
-                agent_fd = fd;
-                role = CL_AGENT;
-            }
-            else if (hello_ok(hello, "shell") && shell_fd < 0)
-            {
-                shell_fd = fd;
-                role = CL_SHELL;
-            }
-            else
-                close(fd);
-            drop_pending(idx);
-            if (role == CL_EDITOR)
-                handle_editor_line(hello);
-            else if (role == CL_AGENT)
-                handle_agent_line(hello);
-            else if (role == CL_SHELL)
-                handle_shell_line(hello);
-        }
-        if (i + 1 < (int)n && role >= 0)
-            feed_client(role, buf + i + 1, (int)n - i - 1);
-        return;
-    }
+    close_sock(fd);
 }
 
+    static void
+read_pendings(void)
+{
+    int i;
+
+    for (i = 0; i < COMP_PENDING; ++i)
+        if (pending_fd[i] != NO_SOCK)
+            read_pending(i);
+}
+
+/* A helper that was gone before it could connect. */
+    static void
+check_gone(void)
+{
+    comp_panel_T *p;
+
+    FOR_PANELS(p)
+        if (p->gone != 0 && p->fd == NO_SOCK && since(p->gone) >= 200)
+            panel_ended(p, 127);
+}
+
+/* The time until something has to be done, at most "max" milliseconds. */
+    static long
+comp_timeout(long max)
+{
+    comp_panel_T *p;
+    long left;
+
+#define LEFT(ms, then) \
+    do { \
+        left = (ms) - since(then); \
+        if (left < 0) \
+            left = 0; \
+        if (left < max) \
+            max = left; \
+    } while (0)
+
+    if (key_hold)
+        LEFT(KEY_HOLD_MAX, key_hold_ms);
+    else if (key_len > 0 && panel_starting())
+        max = max < 20 ? max : 20;
+    else if (key_len > 0)
+        LEFT(key_wait(), key_ms);
+    if (overlay_dirty && ed_partial())
+        LEFT(ED_PARTIAL_MAX, ed_ms);
+    FOR_PANELS(p)
+    {
+        if (copy_wanted(p))
+            LEFT(COPY_INTERVAL, p->copy_ms);
+        if (p->gone != 0)
+            LEFT(200, p->gone);
+    }
+#undef LEFT
+    return max;
+}
+
+/* Paint what changed, when the editor is not in the middle of something. */
+    static void
+overlay_check(void)
+{
+    if (!overlay_dirty)
+        return;
+    if (ed_partial())
+    {
+        if (since(ed_ms) < ED_PARTIAL_MAX)
+            return;
+        ed_state = ED_GROUND;
+        ed_utf8 = 0;
+    }
+    /* What the editor said before it drew this has to be known first. */
+    read_editor();
+    overlay_paint();
+}
+
+#ifndef _WIN32
+
+/*
+ * The main loop {{{1
+ */
     static int
 open_inner_pty(int *master, int *slave, int rows, int cols)
 {
@@ -2271,6 +2908,100 @@ write_some(int fd, char *buf, int *off, int *len)
     return 0;
 }
 
+/* Write what the terminal takes now.  Returns 0 when that is all, 1 when some
+ * is left, -1 on an error. */
+    static int
+paint_write(void)
+{
+    while (paint_off < paint_len)
+    {
+        ssize_t n = write(STDOUT_FILENO, paint_buf + paint_off,
+                paint_len - paint_off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 1;
+        if (n <= 0)
+            return -1;
+        paint_off += (size_t)n;
+    }
+    paint_off = paint_len = 0;
+    return 0;
+}
+
+static char out_buf[COMP_BUF];	    /* output of the editor */
+static int out_len = 0;
+static int out_off = 0;
+
+/*
+ * Copy the output of the editor to the terminal, up to "max" bytes.  Returns
+ * 0 when there is nothing left, 1 when there is more or when the terminal is
+ * busy, -1 on an error.  "eof" is set when the editor closed its side.
+ */
+    static int
+copy_output(size_t max, int *eof)
+{
+    size_t total = 0;
+
+    for (;;)
+    {
+        ssize_t n;
+        int busy = paint_write();
+
+        if (busy != 0)
+            return busy;
+        if (out_len > 0)
+        {
+            if (write_some(STDOUT_FILENO, out_buf, &out_off, &out_len) < 0)
+                return -1;
+            if (out_len > 0)
+                return 1;
+        }
+        if (*eof)
+            return 0;
+        if (total >= max)
+            return 1;
+        n = read(inner_master, out_buf, sizeof out_buf);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return 0;
+        if (n <= 0)
+        {
+            *eof = 1;
+            return 0;
+        }
+        out_len = (int)n;
+        out_off = 0;
+        total += (size_t)n;
+        editor_output(out_buf, out_len);
+    }
+}
+
+    static void
+reap_children(int *status)
+{
+    comp_panel_T *p;
+    int st = 0;
+    pid_t w;
+
+    while ((w = waitpid(-1, &st, WNOHANG)) > 0)
+    {
+        if (w == editor_pid)
+        {
+            if (WIFEXITED(st))
+                *status = WEXITSTATUS(st);
+            else if (WIFSIGNALED(st))
+                *status = 128 + WTERMSIG(st);
+            editor_pid = -1;
+        }
+        FOR_PANELS(p)
+            if (p->pid == (long)w)
+                p->gone = now_ms();
+    }
+}
+
     static void
 comp_unix(int argc, char **argv)
 {
@@ -2279,14 +3010,11 @@ comp_unix(int argc, char **argv)
     int slave = -1;
     int rows = 24, cols = 80;
     char **eargv;
-    char inbuf[COMP_BUF];
-    char outbuf[COMP_BUF];
-    int in_len = 0, in_off = 0;
-    int out_len = 0, out_off = 0;
     int in_eof = 0, master_eof = 0;
-    int editor_out = 0;
     int status = 1;
     int wake_rd_wr[2];
+    comp_panel_T *p;
+    int i;
 
     if (!self_exe(argv[0]))
         exit(127);
@@ -2303,6 +3031,7 @@ comp_unix(int argc, char **argv)
         free(eargv);
         exit(127);
     }
+    set_cloexec(inner_master);
 
     if (tcgetattr(STDIN_FILENO, &orig) == 0)
     {
@@ -2321,6 +3050,8 @@ comp_unix(int argc, char **argv)
         wake_wr = wake_rd_wr[1];
         set_nonblock(wake_rd);
         set_nonblock(wake_wr);
+        set_cloexec(wake_rd);
+        set_cloexec(wake_wr);
     }
     set_sig(SIGWINCH, on_winch);
     set_sig(SIGTERM, on_term);
@@ -2351,20 +3082,6 @@ comp_unix(int argc, char **argv)
         (void)dup2(slave, 2);
         if (slave > 2)
             close(slave);
-        close(inner_master);
-        if (listen_fd >= 0)
-            close(listen_fd);
-        if (wake_rd >= 0)
-            close(wake_rd);
-        if (wake_wr >= 0)
-            close(wake_wr);
-        signal(SIGWINCH, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGHUP, SIG_DFL);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGQUIT, SIG_DFL);
-        signal(SIGTSTP, SIG_DFL);
-        signal(SIGCHLD, SIG_DFL);
         signal(SIGPIPE, SIG_DFL);
         execve(exe_path, eargv, environ);
         _exit(127);
@@ -2375,8 +3092,10 @@ comp_unix(int argc, char **argv)
     while (!got_term)
     {
         fd_set rf, wf;
-        int maxfd = -1;
-        int pr;
+        int maxfd = STDOUT_FILENO;
+        int busy = paint_off < paint_len || out_off < out_len;
+        struct timeval tv;
+        long wait;
 
         if (got_winch)
         {
@@ -2385,6 +3104,8 @@ comp_unix(int argc, char **argv)
             screen_rows = rows;
             screen_cols = cols;
             apply_size(rows, cols);
+            /* This is also how the parent asks for everything. */
+            touch_all();
         }
         if (wake_rd >= 0)
         {
@@ -2393,355 +3114,111 @@ comp_unix(int argc, char **argv)
             while (read(wake_rd, drain, sizeof drain) > 0)
                 ;
         }
-        if (got_chld || editor_pid > 0)
+        if (got_chld)
         {
-            int st = 0;
-            pid_t w;
-
             got_chld = 0;
-            while ((w = waitpid(-1, &st, WNOHANG)) > 0)
-            {
-                if (w == editor_pid)
-                {
-                    if (WIFEXITED(st))
-                        status = WEXITSTATUS(st);
-                    else if (WIFSIGNALED(st))
-                        status = 128 + WTERMSIG(st);
-                    editor_pid = -1;
-                }
-                else if (w == agent_pid)
-                    agent_pid = -1;
-                else if (w == shell_pid)
-                    shell_pid = -1;
-            }
+            reap_children(&status);
         }
+        if (editor_pid < 0)
+            break;
 
         FD_ZERO(&rf);
         FD_ZERO(&wf);
-        if (!in_eof && in_len == 0)
-        {
-            FD_SET(STDIN_FILENO, &rf);
-            if (STDIN_FILENO > maxfd)
-                maxfd = STDIN_FILENO;
-        }
-        if (in_len > in_off)
-        {
-            FD_SET(inner_master, &wf);
-            if (inner_master > maxfd)
-                maxfd = inner_master;
-        }
-        if (!master_eof && out_len == 0)
-        {
-            FD_SET(inner_master, &rf);
-            if (inner_master > maxfd)
-                maxfd = inner_master;
-        }
-        if (out_len > out_off || host_pend_len > host_pend_off)
-        {
-            FD_SET(STDOUT_FILENO, &wf);
-            if (STDOUT_FILENO > maxfd)
-                maxfd = STDOUT_FILENO;
-        }
+#define WATCH(fd, set) \
+        do { \
+            FD_SET((fd), (set)); \
+            if ((fd) > maxfd) \
+                maxfd = (fd); \
+        } while (0)
+        if (!in_eof && keys_wanted())
+            WATCH(STDIN_FILENO, &rf);
+        if (ed_keys_len > ed_keys_off)
+            WATCH(inner_master, &wf);
+        if (busy)
+            WATCH(STDOUT_FILENO, &wf);
+        else if (!master_eof)
+            WATCH(inner_master, &rf);
         if (wake_rd >= 0)
-        {
-            FD_SET(wake_rd, &rf);
-            if (wake_rd > maxfd)
-                maxfd = wake_rd;
-        }
+            WATCH(wake_rd, &rf);
         if (listen_fd >= 0)
-        {
-            FD_SET(listen_fd, &rf);
-            if (listen_fd > maxfd)
-                maxfd = listen_fd;
-        }
+            WATCH(listen_fd, &rf);
         if (editor_fd >= 0)
-        {
-            FD_SET(editor_fd, &rf);
-            if (editor_fd > maxfd)
-                maxfd = editor_fd;
-        }
-        if (agent_fd >= 0)
-        {
-            FD_SET(agent_fd, &rf);
-            if (agent_fd > maxfd)
-                maxfd = agent_fd;
-        }
-        if (shell_fd >= 0)
-        {
-            FD_SET(shell_fd, &rf);
-            if (shell_fd > maxfd)
-                maxfd = shell_fd;
-        }
-        {
-            int pi;
-
-            for (pi = 0; pi < pending_n; ++pi)
-            {
-                if (pending_fd[pi] < 0)
-                    continue;
-                FD_SET(pending_fd[pi], &rf);
-                if (pending_fd[pi] > maxfd)
-                    maxfd = pending_fd[pi];
-            }
-        }
-        if (editor_pid < 0 && out_len == 0 && (master_eof || in_eof))
-            break;
-        {
-            struct timeval tv;
-
-            tv.tv_sec = 0;
-            tv.tv_usec = (shell_esc_hold || mouse_hold_len > 0
-                    || agent_shadow_due || shell_shadow_due
-                    || host_pend_len > host_pend_off
-                    || host_esc) ? 30000 : 200000;
-            pr = select(maxfd + 1, &rf, &wf, NULL, &tv);
-        }
-        if (pr < 0)
+            WATCH(editor_fd, &rf);
+        FOR_PANELS(p)
+            if (p->fd >= 0)
+                WATCH(p->fd, &rf);
+        for (i = 0; i < COMP_PENDING; ++i)
+            if (pending_fd[i] >= 0)
+                WATCH(pending_fd[i], &rf);
+#undef WATCH
+        /* A signal wakes this up as well, unless there is no pipe. */
+        wait = comp_timeout(wake_rd >= 0 ? 5000 : 200);
+        tv.tv_sec = wait / 1000;
+        tv.tv_usec = (int)(wait % 1000) * 1000;
+        if (select(maxfd + 1, &rf, &wf, NULL, &tv) < 0)
         {
             if (errno == EINTR)
                 continue;
             break;
         }
-        if (pr == 0 && mouse_hold_len > 0)
-        {
-            int agent_keys = input_mode && focus_main && show_agent
-                && agent_fd >= 0;
-            int shell_keys = shell_input && focus_term && show_shell
-                && shell_fd >= 0;
 
-                if (mouse_hold_len == 1 && (unsigned char)mouse_hold[0] == 0x1b
-                    && shell_keys)
-            {
-                mouse_hold_len = 0;
-                shell_input = 0;
-                shell_overlay = 0;
-                dump_shell_shadow();
-                if (editor_fd >= 0)
-                    comp_write(editor_fd, "LEAVESHELL\n", 11);
-            }
-            else
-            {
-                char held[64];
-                int hn = mouse_hold_len;
-
-                memcpy(held, mouse_hold, (size_t)hn);
-                mouse_hold_len = 0;
-                if (agent_keys)
-                    send_agent_keys(held, hn);
-                else if (shell_keys)
-                    send_shell_keys(held, hn);
-                else if (in_len == 0)
-                {
-                    memcpy(inbuf, held, (size_t)hn);
-                    in_len = hn;
-                    in_off = 0;
-                }
-            }
-        }
-        else if (pr == 0 && shell_esc_hold && shell_input && focus_term
-                && show_shell && shell_fd >= 0)
-        {
-            shell_esc_hold = 0;
-            shell_input = 0;
-            shell_overlay = 0;
-            dump_shell_shadow();
-            if (editor_fd >= 0)
-                comp_write(editor_fd, "LEAVESHELL\n", 11);
-        }
         if (listen_fd >= 0 && FD_ISSET(listen_fd, &rf))
-        {
-            int cfd = accept(listen_fd, NULL, NULL);
+            accept_client();
+        read_pendings();
+        read_editor();
+        FOR_PANELS(p)
+            read_helper(p);
+        check_gone();
 
-            if (cfd >= 0)
-            {
-                set_nonblock(cfd);
-                if (pending_n < 4)
-                {
-                    pending_fd[pending_n] = cfd;
-                    pend_len[pending_n] = 0;
-                    pend_line[pending_n][0] = '\0';
-                    pending_n++;
-                }
-                else
-                    close(cfd);
-            }
-        }
-        if (editor_fd >= 0 && FD_ISSET(editor_fd, &rf))
-            read_client(&editor_fd, CL_EDITOR);
-        if (agent_fd >= 0 && FD_ISSET(agent_fd, &rf))
-            read_client(&agent_fd, CL_AGENT);
-        if (shell_fd >= 0 && FD_ISSET(shell_fd, &rf))
-            read_client(&shell_fd, CL_SHELL);
+        if (!in_eof && FD_ISSET(STDIN_FILENO, &rf) && keys_wanted())
         {
-            int pi = 0;
-
-            while (pi < pending_n)
-            {
-                int before = pending_n;
-
-                if (pending_fd[pi] >= 0 && FD_ISSET(pending_fd[pi], &rf))
-                    read_pending(pi);
-                if (pending_n == before)
-                    pi++;
-            }
-        }
-        flush_shadows();
-        if (FD_ISSET(STDIN_FILENO, &rf) && in_len == 0)
-        {
+            static char inbuf[COMP_BUF];
             ssize_t n = read(STDIN_FILENO, inbuf, sizeof inbuf);
 
-            if (n < 0)
-            {
-                if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
-                    in_eof = 1;
-            }
-            else if (n == 0)
-                in_eof = 1;
-            else
-            {
-                char edkeys[COMP_BUF];
-                int edn = 0;
-
-                route_stdin(inbuf, (int)n, edkeys, &edn);
-                if (edn > 0)
-                {
-                    memcpy(inbuf, edkeys, (size_t)edn);
-                    in_len = edn;
-                    in_off = 0;
-                }
-            }
-        }
-        if (in_len > in_off && FD_ISSET(inner_master, &wf))
-        {
-            deliver_editor_intr(inbuf, &in_off, &in_len);
-            if (in_len > in_off
-                    && write_some(inner_master, inbuf, &in_off, &in_len) < 0)
+            if (n > 0)
+                keys_typed(inbuf, (int)n);
+            else if (n == 0 || (errno != EINTR && errno != EAGAIN
+                        && errno != EWOULDBLOCK))
                 in_eof = 1;
         }
-        if (FD_ISSET(inner_master, &rf) && out_len == 0)
+        keys_check_time();
+        if (ed_keys_len > ed_keys_off)
         {
-            ssize_t n = read(inner_master, outbuf, sizeof outbuf);
-
-            if (n < 0)
-            {
-                if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
-                    master_eof = 1;
-            }
-            else if (n == 0)
-                master_eof = 1;
-            else
-            {
-                out_len = (int)n;
-                out_off = 0;
-            }
+            deliver_editor_intr(ed_keys, &ed_keys_off, &ed_keys_len);
+            if (ed_keys_len > ed_keys_off && write_some(inner_master, ed_keys,
+                        &ed_keys_off, &ed_keys_len) < 0)
+                in_eof = 1;
         }
-        /* Finish a queued overlay before later editor bytes, so an SGR
-         * sequence is never split by the next editor frame. */
-        if (host_pend_len > host_pend_off && FD_ISSET(STDOUT_FILENO, &wf))
-        {
-            int before_off = host_pend_off;
-            int before_len = host_pend_len;
+        flush_copies();
 
-            if (write_some(STDOUT_FILENO, host_pend, &host_pend_off,
-                        &host_pend_len) < 0)
-                break;
-            note_host_written(host_pend, before_off, before_len,
-                    host_pend_off, host_pend_len);
-        }
-        if (out_len > out_off && host_pend_len == 0
-                && FD_ISSET(STDOUT_FILENO, &wf))
+        i = copy_output(1024 * 1024, &master_eof);
+        if (i < 0)
+            break;
+        if (i == 0)
         {
-            int before_off = out_off;
-            int before_len = out_len;
-
-            if (write_some(STDOUT_FILENO, outbuf, &out_off, &out_len) < 0)
-                break;
-            note_host_written(outbuf, before_off, before_len, out_off, out_len);
-            editor_out = 1;
-        }
-        /* A pty read can end inside an escape sequence.  Overlay only after
-         * the editor stream is idle and that sequence is complete. */
-        if (out_len == 0 && host_pend_len == 0 && editor_out && !master_eof)
-        {
-            for (;;)
-            {
-                ssize_t n = read(inner_master, outbuf, sizeof outbuf);
-                int before_len;
-
-                if (n <= 0)
-                    break;
-                out_len = (int)n;
-                out_off = 0;
-                before_len = out_len;
-                if (write_some(STDOUT_FILENO, outbuf, &out_off, &out_len) < 0)
-                    break;
-                note_host_written(outbuf, 0, before_len, out_off, out_len);
-                if (out_len > 0)
-                    break;
-            }
-        }
-        if (out_len == 0 && host_pend_len == 0 && host_esc == 0
-                && (overlay_dirty || editor_out))
-        {
-            overlay_paint();
-            overlay_dirty = 0;
-            editor_out = 0;
-            if (host_pend_len > host_pend_off)
-            {
-                int before_off = host_pend_off;
-                int before_len = host_pend_len;
-
-                (void)write_some(STDOUT_FILENO, host_pend, &host_pend_off,
-                        &host_pend_len);
-                note_host_written(host_pend, before_off, before_len,
-                        host_pend_off, host_pend_len);
-            }
-        }
-        if (editor_pid < 0 && out_len == 0)
-        {
-            /* Drain whatever the editor left, then leave with its status. */
-            for (;;)
-            {
-                ssize_t n;
-
-                if (host_pend_len > host_pend_off)
-                {
-                    if (write_some(STDOUT_FILENO, host_pend, &host_pend_off,
-                                &host_pend_len) < 0)
-                        break;
-                    if (host_pend_len > host_pend_off)
-                        break;
-                }
-                if (out_len > out_off)
-                {
-                    if (write_some(STDOUT_FILENO, outbuf, &out_off, &out_len) < 0)
-                        break;
-                    if (out_len > out_off)
-                        break;
-                }
-                n = read(inner_master, outbuf, sizeof outbuf);
-                if (n > 0)
-                {
-                    out_len = (int)n;
-                    out_off = 0;
-                    continue;
-                }
-                break;
-            }
-            if (out_len == 0)
+            /* The editor is idle and the terminal has everything. */
+            overlay_check();
+            if (paint_write() < 0)
                 break;
         }
-        if (editor_pid < 0 && out_len == 0 && host_pend_len > host_pend_off)
-        {
-            if (write_some(STDOUT_FILENO, host_pend, &host_pend_off,
-                        &host_pend_len) < 0)
-                break;
-        }
+        if (master_eof && in_eof)
+            break;
     }
 
-    if (host_pend_len > host_pend_off)
-        host_write(host_pend + host_pend_off,
-                (size_t)(host_pend_len - host_pend_off));
+    /* What the editor wrote last. */
+    for (i = 0; i < 100 && !got_term; ++i)
+    {
+        struct timeval tv;
+        fd_set wf;
+
+        if (copy_output(16 * 1024 * 1024, &master_eof) <= 0)
+            break;
+        FD_ZERO(&wf);
+        FD_SET(STDOUT_FILENO, &wf);
+        tv.tv_sec = 0;
+        tv.tv_usec = 20000;
+        (void)select(STDOUT_FILENO + 1, NULL, &wf, NULL, &tv);
+    }
 
     if (editor_pid > 1)
     {
@@ -2776,10 +3253,9 @@ comp_unix(int argc, char **argv)
             status = WEXITSTATUS(st);
         editor_pid = -1;
     }
-    if (agent_pid > 1)
-        kill(agent_pid, SIGTERM);
-    if (shell_pid > 1)
-        kill(shell_pid, SIGTERM);
+    FOR_PANELS(p)
+        if (p->pid > 1 && p->gone == 0)
+            kill((pid_t)p->pid, SIGTERM);
     if (inner_master >= 0)
         close(inner_master);
     if (raw_on)
@@ -2789,1817 +3265,109 @@ comp_unix(int argc, char **argv)
 
 #else /* _WIN32 */
 
-typedef HRESULT (WINAPI *fn_create_pseudo_console)(COORD, HANDLE, HANDLE,
-        DWORD, HPCON *);
-typedef HRESULT (WINAPI *fn_resize_pseudo_console)(HPCON, COORD);
-typedef void (WINAPI *fn_close_pseudo_console)(HPCON);
-
-static fn_create_pseudo_console pCreatePseudoConsole;
-static fn_resize_pseudo_console pResizePseudoConsole;
-static fn_close_pseudo_console pClosePseudoConsole;
-
-    static int
-load_conpty(void)
+/*
+ * The main loop {{{1
+ */
+/*
+ * A thread that reads a handle, because a pipe cannot be waited for, and
+ * reading the console can block although it has events.
+ */
+typedef struct
 {
-    HMODULE dll = GetModuleHandleA("kernel32.dll");
+    HANDLE          from;
+    HANDLE          got;	/* there is something in "buf" */
+    HANDLE          took;	/* "buf" can be used again */
+    volatile DWORD  len;
+    volatile int    closed;
+    char            buf[COMP_BUF];
+} comp_reader_T;
 
-    if (dll == NULL)
-        return 0;
-    pCreatePseudoConsole = (fn_create_pseudo_console)
-        GetProcAddress(dll, "CreatePseudoConsole");
-    pResizePseudoConsole = (fn_resize_pseudo_console)
-        GetProcAddress(dll, "ResizePseudoConsole");
-    pClosePseudoConsole = (fn_close_pseudo_console)
-        GetProcAddress(dll, "ClosePseudoConsole");
-    return pCreatePseudoConsole != NULL && pResizePseudoConsole != NULL
-        && pClosePseudoConsole != NULL;
-}
+static comp_reader_T key_reader;
+static comp_reader_T out_reader;
 
-    static void
-win_size(int *rows, int *cols)
+    static DWORD WINAPI
+reader_main(LPVOID arg)
 {
-    CONSOLE_SCREEN_BUFFER_INFO info;
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    comp_reader_T *r = arg;
 
-    if (GetConsoleScreenBufferInfo(out, &info))
+    for (;;)
     {
-        int r = info.srWindow.Bottom - info.srWindow.Top + 1;
-        int c = info.srWindow.Right - info.srWindow.Left + 1;
+        DWORD n = 0;
 
-        if (r > 0)
-            *rows = r;
-        if (c > 0)
-            *cols = c;
-    }
-}
-
-    static char *
-editor_cmdline(void)
-{
-    const char *src = GetCommandLineA();
-    size_t n;
-    char *dst, *p;
-
-    if (src == NULL)
-        return NULL;
-    n = strlen(src) + 32;
-    dst = malloc(n);
-    if (dst == NULL)
-        return NULL;
-    memcpy(dst, src, strlen(src) + 1);
-    p = strstr(dst, "--avim-compositor");
-    if (p != NULL)
-    {
-        /* "--avim-compositor" is 17 bytes, "--avim-session" is 14. */
-        memmove(p + 14, p + 17, strlen(p + 17) + 1);
-        memcpy(p, "--avim-session", 14);
-        return dst;
-    }
-    if (strstr(dst, "--avim-session") == NULL)
-    {
-        size_t len = strlen(dst);
-
-        if (len + 16 < n)
-            memcpy(dst + len, " --avim-session", 16);
-    }
-    return dst;
-}
-
-#define COMP_ROWS 256
-#define COMP_LINE 32768
-
-static HANDLE host_out = NULL;
-static HANDLE host_in = NULL;
-static HANDLE ed_in = NULL;
-static HANDLE ed_out = NULL;
-static HPCON ed_hpc = NULL;
-static HANDLE editor_proc = NULL;
-static HANDLE agent_proc = NULL;
-static HANDLE shell_proc = NULL;
-static SOCKET listen_fd = INVALID_SOCKET;
-static SOCKET editor_fd = INVALID_SOCKET;
-static SOCKET agent_fd = INVALID_SOCKET;
-static SOCKET shell_fd = INVALID_SOCKET;
-static SOCKET pending_fd[4] = {
-    INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET
-};
-static int pending_n = 0;
-static int shell_esc_hold = 0;
-static char comp_token[32];
-static int hole_row = 1, hole_col = 1, hole_h = 0, hole_w = 0;
-static int show_agent = 0;
-static int input_mode = 0;
-static int focus_main = 1;
-static int overlay_on = 0;
-static int overlay_dirty = 0;
-static int shell_row = 1, shell_col = 1, shell_h = 0, shell_w = 0;
-static int show_shell = 0;
-static int shell_input = 0;
-static int focus_term = 0;
-static int shell_overlay = 0;
-static int cursor_hidden = 0;
-#define COMP_POPUPS 32
-static int popup_n = 0;
-static int popup_rect[COMP_POPUPS][4];
-static int screen_rows = 24;
-static int screen_cols = 80;
-static char agent_rows[COMP_ROWS][COMP_LINE];
-static int agent_nrows = 0;
-static char agent_build[COMP_ROWS][COMP_LINE];
-static int agent_build_nrows = 0;
-static int agent_building = 0;
-static char agent_text[COMP_ROWS][4096];
-static int agent_cur_row = 0;
-static int agent_cur_col = 0;
-static int agent_cur_vis = 1;
-static int agent_shadow_due = 0;
-static DWORD agent_shadow_ms = 0;
-static char shell_rows[COMP_ROWS][COMP_LINE];
-static int shell_nrows = 0;
-static char shell_build[COMP_ROWS][COMP_LINE];
-static int shell_build_nrows = 0;
-static int shell_building = 0;
-static char shell_text[COMP_ROWS][4096];
-static int shell_cur_row = 0;
-static int shell_cur_col = 0;
-static int shell_cur_vis = 1;
-static int shell_shadow_due = 0;
-static DWORD shell_shadow_ms = 0;
-static char ed_line[COMP_LINE];
-static int ed_line_len = 0;
-static char ed_key_buf[COMP_BUF];
-static int ed_key_need = 0;
-static int ed_key_got = 0;
-static int ed_key_shell = 0;
-static char ag_line[COMP_LINE];
-static int ag_line_len = 0;
-static char sh_line[COMP_LINE];
-static int sh_line_len = 0;
-static char pend_line[4][128];
-static int pend_len[4];
-static char mouse_hold[64];
-static int mouse_hold_len = 0;
-static int host_esc = 0;
-
-    static void
-host_esc_feed(const char *s, int n)
-{
-    int i;
-
-    for (i = 0; i < n; ++i)
-    {
-        unsigned char c = (unsigned char)s[i];
-
-        switch (host_esc)
-        {
-        case 0:
-            if (c == 0x1b)
-                host_esc = 1;
+        if (!ReadFile(r->from, r->buf, sizeof r->buf, &n, NULL))
             break;
-        case 1:
-            if (c == '[')
-                host_esc = 2;
-            else if (c == ']')
-                host_esc = 3;
-            else if (c == 'P' || c == 'X' || c == '^' || c == '_')
-                host_esc = 5;
-            else if (c == '(' || c == ')' || c == '*' || c == '+')
-                host_esc = 7;
-            else
-                host_esc = 0;
-            break;
-        case 2:
-            if (c >= 0x40 && c <= 0x7e)
-                host_esc = 0;
-            break;
-        case 3:
-            if (c == 0x07)
-                host_esc = 0;
-            else if (c == 0x1b)
-                host_esc = 4;
-            break;
-        case 4:
-            host_esc = (c == '\\') ? 0 : 3;
-            break;
-        case 5:
-            if (c == 0x07)
-                host_esc = 0;
-            else if (c == 0x1b)
-                host_esc = 6;
-            break;
-        case 6:
-            host_esc = (c == '\\') ? 0 : 5;
-            break;
-        default:
-            host_esc = 0;
-            break;
-        }
-    }
-}
-
-    static void
-host_write(const char *buf, size_t len)
-{
-    DWORD off = 0;
-
-    if (host_out == NULL || len == 0)
-        return;
-    while (off < (DWORD)len)
-    {
-        DWORD wrote = 0;
-
-        if (!WriteFile(host_out, buf + off, (DWORD)len - off, &wrote, NULL)
-                || wrote == 0)
-        {
-            if (off > 0)
-                host_esc_feed(buf, (int)off);
-            return;
-        }
-        off += wrote;
-    }
-    host_esc_feed(buf, (int)len);
-}
-
-    static void
-comp_write(SOCKET fd, const char *buf, size_t len)
-{
-    size_t off = 0;
-
-    if (fd == INVALID_SOCKET || len == 0)
-        return;
-    while (off < len)
-    {
-        int n = send(fd, buf + off, (int)(len - off), 0);
-
-        if (n == SOCKET_ERROR)
-        {
-            int err = WSAGetLastError();
-
-            if (err == WSAEWOULDBLOCK)
-            {
-                fd_set wf;
-                struct timeval tv;
-
-                FD_ZERO(&wf);
-                FD_SET(fd, &wf);
-                tv.tv_sec = 0;
-                tv.tv_usec = 50000;
-                (void)select(0, NULL, &wf, NULL, &tv);
-                continue;
-            }
-            return;
-        }
         if (n == 0)
-            return;
-        off += (size_t)n;
+        {
+            if (r == &out_reader)
+                break;
+            Sleep(10);
+            continue;
+        }
+        r->len = n;
+        SetEvent(r->got);
+        WaitForSingleObject(r->took, INFINITE);
     }
-}
-
-    static void
-sock_nonblock(SOCKET fd)
-{
-    u_long nb = 1;
-
-    ioctlsocket(fd, FIONBIO, &nb);
-}
-
-    static int
-start_listen(void)
-{
-    struct sockaddr_in addr;
-    int alen = sizeof addr;
-    SOCKET fd;
-    int port;
-    WSADATA wsa;
-    char portbuf[16];
-
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-        return -1;
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd == INVALID_SOCKET)
-        return -1;
-    memset(&addr, 0, sizeof addr);
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0
-            || listen(fd, 4) != 0
-            || getsockname(fd, (struct sockaddr *)&addr, &alen) != 0)
-    {
-        closesocket(fd);
-        return -1;
-    }
-    port = ntohs(addr.sin_port);
-    snprintf(comp_token, sizeof comp_token, "%lu%lu",
-            (unsigned long)GetCurrentProcessId(),
-            (unsigned long)GetTickCount());
-    snprintf(portbuf, sizeof portbuf, "%d", port);
-    SetEnvironmentVariableA("AVIM_COMP_PORT", portbuf);
-    SetEnvironmentVariableA("AVIM_COMP_TOKEN", comp_token);
-    sock_nonblock(fd);
-    listen_fd = fd;
-    return port;
-}
-
-#define PAINT_BUF (256 * 1024)
-static char paint_buf[PAINT_BUF];
-static size_t paint_len = 0;
-
-    static void
-paint_flush(void)
-{
-    if (paint_len > 0)
-    {
-        host_write(paint_buf, paint_len);
-        paint_len = 0;
-    }
-}
-
-    static void
-paint_add(const char *s, size_t n)
-{
-    while (n > 0)
-    {
-        size_t room = PAINT_BUF - paint_len;
-        size_t chunk = n < room ? n : room;
-
-        memcpy(paint_buf + paint_len, s, chunk);
-        paint_len += chunk;
-        s += chunk;
-        n -= chunk;
-        if (paint_len == PAINT_BUF)
-            paint_flush();
-    }
-}
-
-    static int
-cell_covered(int row, int col)
-{
-    int i;
-
-    for (i = 0; i < popup_n; ++i)
-    {
-        int top = popup_rect[i][0];
-        int left = popup_rect[i][1];
-        int height = popup_rect[i][2];
-        int width = popup_rect[i][3];
-
-        if (row >= top && row < top + height
-                && col >= left && col < left + width)
-            return 1;
-    }
+    r->closed = 1;
+    SetEvent(r->got);
     return 0;
 }
 
-    /* The helper sends 24-bit SGR.  Grey the foreground.  The background
-     * stays, so an unfocused panel is the same color as the others. */
-    static size_t
-dim_color_sgr(const char *in, size_t inlen, char *out, size_t outlen)
-{
-    unsigned fr, fg, fb, br, bg, bb;
-    const char *p;
-    int fy, n;
-
-    p = strstr(in, "38;2;");
-    if (p != NULL && sscanf(p, "38;2;%u;%u;%u;48;2;%u;%u;%u",
-                &fr, &fg, &fb, &br, &bg, &bb) == 6)
-    {
-        fy = 0x6c;
-        n = snprintf(out, outlen, "%.*s38;2;%d;%d;%d;48;2;%u;%u;%um",
-                (int)(p - in), in, fy, fy, fy, br, bg, bb);
-        if (n > 0 && (size_t)n < outlen)
-            return (size_t)n;
-    }
-    if (inlen >= outlen)
-        return 0;
-    memcpy(out, in, inlen);
-    out[inlen] = '\0';
-    return inlen;
-}
-
-    /* Paint one helper row, skipping cells a popup covers.  Each visible run
-     * starts with a cursor move so the dialog drawn by the editor stays put.
-     * "dim" greys the row: the panel does not have the cursor. */
-    static void
-overlay_row(int screen_row, int screen_col, const char *s, int maxcells,
-        int dim)
-{
-    char seq[64];
-    char sgr[96];
-    char last[96];
-    size_t sgr_len = 0;
-    size_t last_len = 0;
-    int cells = 0;
-    int run = 0;
-
-    last[0] = '\0';
-    while (*s != '\0' && cells < maxcells)
-    {
-        if (s[0] == '\033' && s[1] == '[')
-        {
-            const char *p = s + 2;
-            size_t n;
-
-            while (*p != '\0' && (*p < '@' || *p > '~'))
-                ++p;
-            if (*p != '\0')
-                ++p;
-            n = (size_t)(p - s);
-            if (n >= sizeof sgr)
-                n = sizeof sgr - 1;
-            memcpy(sgr, s, n);
-            sgr[n] = '\0';
-            if (dim)
-            {
-                char greyed[128];
-                size_t gn = dim_color_sgr(sgr, n, greyed, sizeof greyed);
-
-                if (gn > 0 && gn < sizeof sgr)
-                {
-                    memcpy(sgr, greyed, gn);
-                    sgr[gn] = '\0';
-                    n = gn;
-                }
-            }
-            sgr_len = n;
-            memcpy(last, sgr, n + 1);
-            last_len = n;
-            s = p;
-            continue;
-        }
-        {
-            unsigned char c = (unsigned char)*s;
-            int n = 1;
-            int i;
-            int covered;
-
-            if ((c & 0xe0) == 0xc0)
-                n = 2;
-            else if ((c & 0xf0) == 0xe0)
-                n = 3;
-            else if ((c & 0xf8) == 0xf0)
-                n = 4;
-            for (i = 1; i < n; ++i)
-            {
-                if (s[i] == '\0')
-                {
-                    n = i;
-                    break;
-                }
-            }
-            covered = cell_covered(screen_row, screen_col + cells);
-            if (!covered)
-            {
-                if (!run)
-                {
-                    int cn = snprintf(seq, sizeof seq, "\033[%d;%dH",
-                            screen_row, screen_col + cells);
-
-                    if (cn > 0)
-                        paint_add(seq, (size_t)cn);
-                    run = 1;
-                    if (sgr_len == 0 && last_len > 0)
-                        paint_add(last, last_len);
-                }
-                if (sgr_len > 0)
-                {
-                    paint_add(sgr, sgr_len);
-                    sgr_len = 0;
-                }
-                paint_add(s, (size_t)n);
-            }
-            else
-            {
-                run = 0;
-                sgr_len = 0;
-            }
-            s += n;
-            ++cells;
-        }
-    }
-    while (cells < maxcells)
-    {
-        if (!cell_covered(screen_row, screen_col + cells))
-        {
-            if (!run)
-            {
-                int cn = snprintf(seq, sizeof seq, "\033[%d;%dH",
-                        screen_row, screen_col + cells);
-
-                if (cn > 0)
-                    paint_add(seq, (size_t)cn);
-                run = 1;
-                if (last_len > 0)
-                    paint_add(last, last_len);
-            }
-            paint_add(" ", 1);
-        }
-        else
-            run = 0;
-        ++cells;
-    }
-}
-
-    static void
-overlay_rect(int row, int col, int h, int w, char rows[][COMP_LINE], int nrows,
-        int dim)
-{
-    int r;
-    int maxw;
-
-    if (h < 1 || w < 1)
-        return;
-    maxw = w;
-    if (col + maxw - 1 > screen_cols)
-        maxw = screen_cols - col + 1;
-    if (maxw < 1)
-        return;
-    for (r = 0; r < h; ++r)
-    {
-        if (row + r > screen_rows)
-            break;
-        if (r < nrows)
-            overlay_row(row + r, col, rows[r], maxw, dim);
-        else
-            overlay_row(row + r, col, "", maxw, dim);
-    }
-}
-
     static int
-place_helper_cursor(void);
-
-    static void
-overlay_paint(void)
+reader_start(comp_reader_T *r, HANDLE from)
 {
-    int painted = 0;
+    HANDLE thread;
+    DWORD tid;
 
-    if (overlay_on && show_agent && hole_h > 0 && hole_w > 0)
-    {
-        if (!painted)
-        {
-            /* Hide before the first cursor move.  A terminal that ignores
-             * synchronized updates would otherwise flash the cursor on every
-             * row of the panel, and again on the saved editor cursor. */
-            paint_add("\033[?25l", 6);
-            paint_add("\033[?2026h", 8);
-            paint_add("\0337", 2);
-        }
-        overlay_rect(hole_row, hole_col, hole_h, hole_w, agent_rows, agent_nrows,
-                !focus_main);
-        painted = 1;
-    }
-    if (shell_overlay && show_shell && shell_h > 0 && shell_w > 0)
-    {
-        if (!painted)
-        {
-            /* Hide before the first cursor move.  A terminal that ignores
-             * synchronized updates would otherwise flash the cursor on every
-             * row of the panel, and again on the saved editor cursor. */
-            paint_add("\033[?25l", 6);
-            paint_add("\033[?2026h", 8);
-            paint_add("\0337", 2);
-        }
-        overlay_rect(shell_row, shell_col, shell_h, shell_w, shell_rows,
-                shell_nrows, !focus_term);
-        painted = 1;
-    }
-    if (painted)
-    {
-        paint_add("\033[0m\0338", 6);
-        /* Standard Mode keeps the host cursor hidden.  The unfocused shell
-         * still paints here, and showing the cursor after that paint would
-         * undo the hide. */
-        if (cursor_hidden)
-            paint_add("\033[?25l", 6);
-        else if (!place_helper_cursor() && popup_n == 0)
-            paint_add("\033[?25h", 6);
-        paint_add("\033[?2026l", 8);
-        paint_flush();
-    }
-    else if (cursor_hidden)
-    {
-        /* The editor frame may have shown the cursor.  Hide it again after
-         * that frame, including when no helper overlay is painted. */
-        paint_add("\033[?25l", 6);
-        paint_flush();
-    }
-}
-
-    static int
-place_helper_cursor(void)
-{
-    char seq[48];
-    int row;
-    int col;
-    int vis;
-    int n;
-
-    if (cursor_hidden)
+    r->from = from;
+    r->got = CreateEvent(NULL, FALSE, FALSE, NULL);
+    r->took = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (r->got == NULL || r->took == NULL)
         return 0;
-    if (overlay_on && show_agent && focus_main && hole_h > 0 && hole_w > 0)
-    {
-        row = hole_row + agent_cur_row;
-        col = hole_col + agent_cur_col;
-        vis = agent_cur_vis;
-    }
-    else if (shell_overlay && show_shell && focus_term
-            && shell_h > 0 && shell_w > 0)
-    {
-        row = shell_row + shell_cur_row;
-        col = shell_col + shell_cur_col;
-        vis = shell_cur_vis;
-    }
-    else
+    thread = CreateThread(NULL, 0, reader_main, r, 0, &tid);
+    if (thread == NULL)
         return 0;
-
-    if (row < 1)
-        row = 1;
-    if (col < 1)
-        col = 1;
-    if (row > screen_rows)
-        row = screen_rows;
-    if (col > screen_cols)
-        col = screen_cols;
-    if (cell_covered(row, col))
-        return 0;
-    n = snprintf(seq, sizeof seq, "\033[%d;%dH", row, col);
-    if (n > 0)
-        paint_add(seq, (size_t)n);
-    if (vis)
-        paint_add("\033[?25h", 6);
-    else
-        paint_add("\033[?25l", 6);
+    CloseHandle(thread);
     return 1;
 }
 
-    static void
-send_agent_keys(char *buf, int len)
+/* The number of bytes in "buf", after waiting up to "wait" milliseconds.  Call
+ * reader_done() when they are used. */
+    static DWORD
+reader_get(comp_reader_T *r, DWORD wait)
 {
-    char hdr[32];
-    int n;
-
-    if (agent_fd == INVALID_SOCKET || len <= 0)
-        return;
-    n = snprintf(hdr, sizeof hdr, "KEY %d\n", len);
-    comp_write(agent_fd, hdr, (size_t)n);
-    comp_write(agent_fd, buf, (size_t)len);
-}
-
-    static void
-send_shell_keys(char *buf, int len)
-{
-    char hdr[32];
-    int n;
-
-    if (shell_fd == INVALID_SOCKET || len <= 0)
-        return;
-    n = snprintf(hdr, sizeof hdr, "KEY %d\n", len);
-    comp_write(shell_fd, hdr, (size_t)n);
-    comp_write(shell_fd, buf, (size_t)len);
-}
-
-    static void
-dump_agent_shadow(void)
-{
-    int r;
-    char msg[4200];
-    static char colors[COMP_LINE];
-    static char hlmsg[COMP_LINE + 32];
-    int n;
-
-    if (editor_fd == INVALID_SOCKET)
-        return;
-    comp_write(editor_fd, "BEGINSHADOW\n", 12);
-    for (r = 0; r < agent_nrows; ++r)
-    {
-        n = snprintf(msg, sizeof msg, "SHADOW %d %s\n", r, agent_text[r]);
-        comp_write(editor_fd, msg, (size_t)n);
-        shadow_colors(agent_rows[r], colors, sizeof colors);
-        n = snprintf(hlmsg, sizeof hlmsg, "SHADOWHL %d %s\n", r, colors);
-        comp_write(editor_fd, hlmsg, (size_t)n);
-    }
-    comp_write(editor_fd, "ENDSHADOW\n", 10);
-}
-
-    static void
-dump_shell_shadow(void)
-{
-    int r;
-    char msg[4200];
-    static char colors[COMP_LINE];
-    static char hlmsg[COMP_LINE + 32];
-    int n;
-
-    if (editor_fd == INVALID_SOCKET)
-        return;
-    comp_write(editor_fd, "BEGINSHELL\n", 11);
-    for (r = 0; r < shell_nrows; ++r)
-    {
-        n = snprintf(msg, sizeof msg, "SHELLTEXT %d %s\n", r, shell_text[r]);
-        comp_write(editor_fd, msg, (size_t)n);
-        shadow_colors(shell_rows[r], colors, sizeof colors);
-        n = snprintf(hlmsg, sizeof hlmsg, "SHELLHL %d %s\n", r, colors);
-        comp_write(editor_fd, hlmsg, (size_t)n);
-    }
-    comp_write(editor_fd, "ENDSHELL\n", 9);
-}
-
-    static void
-flush_shadows(void)
-{
-    DWORD now = GetTickCount();
-
-    if (agent_shadow_due && !input_mode && now - agent_shadow_ms >= 30)
-    {
-        dump_agent_shadow();
-        agent_shadow_due = 0;
-        agent_shadow_ms = now;
-    }
-    if (shell_shadow_due && !shell_overlay && now - shell_shadow_ms >= 30)
-    {
-        dump_shell_shadow();
-        shell_shadow_due = 0;
-        shell_shadow_ms = now;
-    }
-}
-
-    static void
-send_agent_resize(void)
-{
-    char msg[64];
-    int n;
-
-    if (agent_fd == INVALID_SOCKET || hole_h < 1 || hole_w < 1)
-        return;
-    n = snprintf(msg, sizeof msg, "RESIZE %d %d\n", hole_h, hole_w);
-    comp_write(agent_fd, msg, (size_t)n);
-}
-
-    static void
-send_shell_resize(void)
-{
-    char msg[64];
-    int n;
-
-    if (shell_fd == INVALID_SOCKET || shell_h < 1 || shell_w < 1)
-        return;
-    n = snprintf(msg, sizeof msg, "RESIZE %d %d\n", shell_h, shell_w);
-    comp_write(shell_fd, msg, (size_t)n);
-}
-
-    static int
-spawn_helper(int shell, int rows, int cols, const char *cmd)
-{
-    char rowsbuf[16], colsbuf[16];
-    char cmdline[COMP_PATH + 32];
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-
-    snprintf(rowsbuf, sizeof rowsbuf, "%d", rows > 0 ? rows : (shell ? 6 : 24));
-    snprintf(colsbuf, sizeof colsbuf, "%d", cols > 0 ? cols : 80);
-    SetEnvironmentVariableA("AVIM_AGENT_ROWS", rowsbuf);
-    SetEnvironmentVariableA("AVIM_AGENT_COLS", colsbuf);
-    SetEnvironmentVariableA("AVIM_AGENT_CMD", cmd != NULL ? cmd : "");
-    if (shell)
-        SetEnvironmentVariableA("AVIM_HELPER_ROLE", "shell");
-    else
-        SetEnvironmentVariableA("AVIM_HELPER_ROLE", NULL);
-    snprintf(cmdline, sizeof cmdline, "\"%s\" --avim-agent", exe_path);
-    memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
-    memset(&pi, 0, sizeof pi);
-    if (!CreateProcessA(exe_path, cmdline, NULL, NULL, FALSE,
-                CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
-        return -1;
-    CloseHandle(pi.hThread);
-    if (shell)
-        shell_proc = pi.hProcess;
-    else
-        agent_proc = pi.hProcess;
-    SetEnvironmentVariableA("AVIM_HELPER_ROLE", NULL);
-    return 0;
-}
-
-    static void
-spawn_agent(int rows, int cols, const char *cmd)
-{
-    if (agent_proc != NULL)
-        return;
-    if (hole_h > 0)
-        rows = hole_h;
-    if (hole_w > 0)
-        cols = hole_w;
-    spawn_helper(0, rows, cols, cmd);
-}
-
-    static void
-spawn_shell(int rows, int cols)
-{
-    if (shell_proc != NULL)
-        return;
-    if (shell_h > 0)
-        rows = shell_h;
-    if (shell_w > 0)
-        cols = shell_w;
-    spawn_helper(1, rows, cols, "");
-}
-
-    static int
-in_hole(int row, int col, int hr, int hc, int hh, int hw)
-{
-    return hh > 0 && hw > 0
-        && row >= hr && row < hr + hh
-        && col >= hc && col < hc + hw;
-}
-
-    static int
-mouse_seq(const unsigned char *p, int n, int *btn, int *col, int *row,
-        int *press, int *kind)
-{
-    int i;
-    int b = 0, c = 0, r = 0;
-
-    if (n < 1 || p[0] != 0x1b)
+    if (r->len == 0 && WaitForSingleObject(r->got, wait) != WAIT_OBJECT_0)
         return 0;
-    if (n < 2)
-        return -1;
-    if (p[1] != '[')
-        return 0;
-    if (n < 3)
-        return -1;
-    if (p[2] == '<')
-    {
-        i = 3;
-        if (i >= n)
-            return -1;
-        if (p[i] < '0' || p[i] > '9')
-            return 0;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            b = b * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i++] != ';')
-            return 0;
-        if (i >= n)
-            return -1;
-        if (p[i] < '0' || p[i] > '9')
-            return 0;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            c = c * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i++] != ';')
-            return 0;
-        if (i >= n)
-            return -1;
-        if (p[i] < '0' || p[i] > '9')
-            return 0;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            r = r * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i] != 'M' && p[i] != 'm')
-            return 0;
-        *btn = b;
-        *col = c;
-        *row = r;
-        *press = p[i] == 'M';
-        *kind = 1;
-        return i + 1;
-    }
-    if (p[2] == 'M')
-    {
-        if (n < 6)
-            return -1;
-        *btn = p[3];
-        *col = (int)p[4] - 32;
-        *row = (int)p[5] - 32;
-        *press = (p[3] & 3) != 3;
-        *kind = 2;
-        return 6;
-    }
-    if (p[2] >= '0' && p[2] <= '9')
-    {
-        i = 2;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            b = b * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i] != ';')
-            return 0;
-        ++i;
-        if (i >= n)
-            return -1;
-        if (p[i] < '0' || p[i] > '9')
-            return 0;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            c = c * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i++] != ';')
-            return 0;
-        if (i >= n)
-            return -1;
-        if (p[i] < '0' || p[i] > '9')
-            return 0;
-        while (i < n && p[i] >= '0' && p[i] <= '9')
-            r = r * 10 + (p[i++] - '0');
-        if (i >= n)
-            return -1;
-        if (p[i] != 'M')
-            return 0;
-        *btn = b;
-        *col = c;
-        *row = r;
-        *press = 1;
-        *kind = 3;
-        return i + 1;
-    }
-    return 0;
+    return r->len;
 }
 
+    static void
+reader_done(comp_reader_T *r)
+{
+    r->len = 0;
+    SetEvent(r->took);
+}
+
+    static void
+paint_write(void)
+{
+    host_write(paint_buf, paint_len);
+    paint_len = 0;
+}
+
+/* Copy the output of the editor to the terminal.  Returns 0 when there is no
+ * more after waiting "wait" milliseconds. */
     static int
-encode_mouse(char *out, int outlen, int kind, int btn, int col, int row,
-        int press)
+copy_output(DWORD wait)
 {
-    if (kind == 1)
-        return snprintf(out, (size_t)outlen, "\033[<%d;%d;%d%c",
-                btn, col, row, press ? 'M' : 'm');
-    if (kind == 2)
-    {
-        if (outlen < 6)
-            return 0;
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'M';
-        out[3] = (char)btn;
-        out[4] = (char)(col + 32);
-        out[5] = (char)(row + 32);
-        return 6;
-    }
-    return snprintf(out, (size_t)outlen, "\033[%d;%d;%dM", btn, col, row);
-}
+    DWORD n = reader_get(&out_reader, wait);
 
-    static void
-queue_editor(char *dst, int *dn, char *src, int n)
-{
-    if (n <= 0)
-        return;
-    if (*dn + n > COMP_BUF)
-        n = COMP_BUF - *dn;
-    if (n <= 0)
-        return;
-    memcpy(dst + *dn, src, (size_t)n);
-    *dn += n;
-}
-
-    static void
-route_mouse(int btn, int col, int row, int press, int kind,
-        const char *raw, int rawlen, char *ed, int *edn)
-{
-    char seq[64];
-    int n;
-    int prow, pcol;
-
-    if (overlay_on && show_agent && agent_fd != INVALID_SOCKET
-            && in_hole(row, col, hole_row, hole_col, hole_h, hole_w))
-    {
-        prow = row - hole_row + 1;
-        pcol = col - hole_col + 1;
-        n = encode_mouse(seq, (int)sizeof seq, kind, btn, pcol, prow, press);
-        if (n > 0)
-            send_agent_keys(seq, n);
-        return;
-    }
-    if (shell_overlay && show_shell && shell_fd != INVALID_SOCKET
-            && in_hole(row, col, shell_row, shell_col, shell_h, shell_w))
-    {
-        prow = row - shell_row + 1;
-        pcol = col - shell_col + 1;
-        n = encode_mouse(seq, (int)sizeof seq, kind, btn, pcol, prow, press);
-        if (n > 0)
-            send_shell_keys(seq, n);
-        return;
-    }
-    queue_editor(ed, edn, (char *)raw, rawlen);
-}
-
-    static char leave_hold[64];
-    static int leave_hold_len = 0;
-
-    /* CTRL-] leaves Input Mode.  See the Unix copy of leave_key_len(). */
-    static int
-leave_key_len(const unsigned char *s, int n)
-    {
-        int i;
-
-        if (n <= 0)
-            return 0;
-        if (s[0] == 0x1d)
-            return 1;
-        if (s[0] != 0x1b)
-            return 0;
-        if (n < 2)
-            return -1;
-        if (s[1] != '[')
-            return 0;
-        for (i = 2; i < n; ++i)
-        {
-            unsigned char c = s[i];
-
-            if (c < 0x40 || c > 0x7e)
-                continue;
-            {
-                int body = i - 2;
-
-                if (c == 'u' && body >= 4
-                        && (memcmp(s + 2, "93;5", 4) == 0
-                            || memcmp(s + 2, "29;5", 4) == 0
-                            || memcmp(s + 2, "27;2", 4) == 0
-                            || memcmp(s + 2, "27;5", 4) == 0))
-                {
-                    char next = (body == 4) ? (char)c : (char)s[6];
-
-                    if (body == 4 || next == ';' || next == ':')
-                        return i + 1;
-                }
-                if (c == '~' && body == 7
-                        && (memcmp(s + 2, "27;5;29", 7) == 0
-                            || memcmp(s + 2, "27;5;93", 7) == 0
-                            || memcmp(s + 2, "27;2;27", 7) == 0
-                            || memcmp(s + 2, "27;5;27", 7) == 0))
-                    return i + 1;
-            }
-            return 0;
-        }
-        return -1;
-    }
-
-    static void
-send_routed(int shell, char *buf, int len)
-    {
-        if (shell)
-            send_shell_keys(buf, len);
-        else
-            send_agent_keys(buf, len);
-    }
-
-    static void
-leave_helper(int shell)
-    {
-        if (shell)
-        {
-            shell_input = 0;
-            shell_overlay = 0;
-            overlay_dirty = 1;
-            dump_shell_shadow();
-            if (editor_fd != INVALID_SOCKET)
-                comp_write(editor_fd, "LEAVESHELL\n", 11);
-        }
-        else
-        {
-            input_mode = 0;
-            overlay_on = 0;
-            overlay_dirty = 1;
-            dump_agent_shadow();
-            if (editor_fd != INVALID_SOCKET)
-                comp_write(editor_fd, "LEAVE\n", 6);
-        }
-    }
-
-    static void
-route_helper_keys(int shell, char *keys, int kn, char *ed, int *edn)
-    {
-        unsigned char buf[COMP_BUF + 64];
-        int n = 0;
-        int i = 0;
-        int start = 0;
-
-        if (leave_hold_len > 0)
-        {
-            memcpy(buf, leave_hold, (size_t)leave_hold_len);
-            n = leave_hold_len;
-            leave_hold_len = 0;
-        }
-        if (kn > 0 && n < (int)sizeof buf)
-        {
-            if (n + kn > (int)sizeof buf)
-                kn = (int)sizeof buf - n;
-            memcpy(buf + n, keys, (size_t)kn);
-            n += kn;
-        }
-        while (i < n)
-        {
-            int L = leave_key_len(buf + i, n - i);
-
-            if (L < 0 && n - i == 1 && buf[i] == 0x1b)
-            {
-                if (shell)
-                {
-                    if (i > start)
-                        send_routed(shell, (char *)buf + start, i - start);
-                    shell_esc_hold = 1;
-                    return;
-                }
-                L = 0;
-            }
-            if (L < 0)
-            {
-                if (i > start)
-                    send_routed(shell, (char *)buf + start, i - start);
-                leave_hold_len = n - i;
-                if (leave_hold_len > (int)sizeof leave_hold)
-                    leave_hold_len = (int)sizeof leave_hold;
-                memcpy(leave_hold, buf + i, (size_t)leave_hold_len);
-                return;
-            }
-            if (L > 0)
-            {
-                if (i > start)
-                    send_routed(shell, (char *)buf + start, i - start);
-                leave_helper(shell);
-                i += L;
-                start = i;
-                continue;
-            }
-            ++i;
-        }
-        if (shell)
-        {
-            if (shell_input && n > start)
-                send_shell_keys((char *)buf + start, n - start);
-            else if (!shell_input && n > start)
-                queue_editor(ed, edn, (char *)buf + start, n - start);
-        }
-        else
-        {
-            if (input_mode && n > start)
-                send_agent_keys((char *)buf + start, n - start);
-            else if (!input_mode && n > start)
-                queue_editor(ed, edn, (char *)buf + start, n - start);
-        }
-    }
-
-    static void
-route_stdin(char *inbuf, int n, char *ed, int *edn)
-{
-    unsigned char buf[COMP_BUF + 64];
-    int len = 0;
-    int i = 0;
-    int key0 = 0;
-    int agent_keys = input_mode && focus_main && show_agent
-        && agent_fd != INVALID_SOCKET;
-    int shell_keys = shell_input && focus_term && show_shell
-        && shell_fd != INVALID_SOCKET;
-    int helper_keys = agent_keys || shell_keys;
-
-    *edn = 0;
-    if (mouse_hold_len > 0)
-    {
-        memcpy(buf, mouse_hold, (size_t)mouse_hold_len);
-        len = mouse_hold_len;
-        mouse_hold_len = 0;
-    }
-    if (shell_esc_hold && helper_keys && shell_keys)
-    {
-        buf[len++] = 0x1b;
-        shell_esc_hold = 0;
-    }
-    if (n > 0)
-    {
-        memcpy(buf + len, inbuf, (size_t)n);
-        len += n;
-    }
-    if (!helper_keys && !(overlay_on || shell_overlay))
-    {
-        queue_editor(ed, edn, (char *)buf, len);
-        return;
-    }
-    while (i < len)
-    {
-        int btn = 0, col = 0, row = 0, press = 0, kind = 0;
-        int mlen = mouse_seq(buf + i, len - i, &btn, &col, &row, &press, &kind);
-
-        if (mlen < 0)
-        {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            mouse_hold_len = len - i;
-            if (mouse_hold_len > (int)sizeof mouse_hold)
-                mouse_hold_len = (int)sizeof mouse_hold;
-            memcpy(mouse_hold, buf + i, (size_t)mouse_hold_len);
-            return;
-        }
-        if (mlen > 0)
-        {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            route_mouse(btn, col, row, press, kind, (char *)buf + i, mlen,
-                    ed, edn);
-            i += mlen;
-            key0 = i;
-            continue;
-        }
-        if (buf[i] == 0x1b && i + 1 == len)
-        {
-            if (i > key0 && helper_keys)
-                route_helper_keys(shell_keys, (char *)buf + key0, i - key0,
-                        ed, edn);
-            else if (i > key0)
-                queue_editor(ed, edn, (char *)buf + key0, i - key0);
-            mouse_hold[0] = 0x1b;
-            mouse_hold_len = 1;
-            return;
-        }
-        ++i;
-    }
-    if (len > key0 && helper_keys)
-        route_helper_keys(shell_keys, (char *)buf + key0, len - key0, ed, edn);
-    else if (len > key0)
-        queue_editor(ed, edn, (char *)buf + key0, len - key0);
-}
-
-    static void
-popup_redraw_editor(void)
-{
-#ifndef _WIN32
-    if (editor_fd >= 0)
-#else
-    if (editor_fd != INVALID_SOCKET)
-#endif
-        comp_write(editor_fd, "REDRAW\n", 7);
-}
-
-    static void
-handle_editor_line(char *line)
-{
-    if (strncmp(line, "HELLO editor ", 13) == 0)
-        return;
-    if (strcmp(line, "CURSOR hide") == 0)
-    {
-        cursor_hidden = 1;
-        overlay_dirty = 1;
-        return;
-    }
-    if (strcmp(line, "CURSOR show") == 0)
-    {
-        cursor_hidden = 0;
-        overlay_dirty = 1;
-        return;
-    }
-    if (strncmp(line, "KEYSHELL ", 9) == 0 || strncmp(line, "KEYAGENT ", 9) == 0)
-    {
-        int n = atoi(line + 9);
-
-        if (n < 0)
-            n = 0;
-        if (n > COMP_BUF)
-            n = COMP_BUF;
-        ed_key_shell = line[3] == 'S';
-        ed_key_need = n;
-        ed_key_got = 0;
-        return;
-    }
-    if (strncmp(line, "POPUPS ", 7) == 0)
-    {
-        char *p = line + 7;
-        int n = 0;
-        int i;
-        int used = 0;
-
-        popup_n = 0;
-        if (sscanf(p, "%d%n", &n, &used) < 1)
-            return;
-        p += used;
-        if (n < 0)
-            n = 0;
-        if (n > COMP_POPUPS)
-            n = COMP_POPUPS;
-        for (i = 0; i < n; ++i)
-        {
-            int r = 0, c = 0, h = 0, w = 0;
-
-            used = 0;
-            if (sscanf(p, " %d %d %d %d%n", &r, &c, &h, &w, &used) < 4
-                    || used <= 0)
-                break;
-            p += used;
-            if (h < 1 || w < 1 || popup_n >= COMP_POPUPS)
-                continue;
-            popup_rect[popup_n][0] = r;
-            popup_rect[popup_n][1] = c;
-            popup_rect[popup_n][2] = h;
-            popup_rect[popup_n][3] = w;
-            popup_n++;
-        }
-        overlay_dirty = 1;
-        /* The shell may already have been painted over this frame.  Skipping
-         * those cells now would leave the prompt there: the editor does not
-         * draw them again.  A full redraw puts the popup back on top. */
-        popup_redraw_editor();
-        return;
-    }
-    if (strncmp(line, "LAYOUT ", 7) == 0)
-    {
-        int show = show_agent;
-
-        sscanf(line + 7, "%d %d %d %d %d",
-                &hole_row, &hole_col, &hole_h, &hole_w, &show_agent);
-        overlay_on = show_agent && input_mode;
-        send_agent_resize();
-        overlay_dirty = 1;
-        if (show != show_agent && editor_fd != INVALID_SOCKET)
-            comp_write(editor_fd, "REDRAW\n", 7);
-        return;
-    }
-    if (strcmp(line, "MODE input") == 0
-            || strncmp(line, "MODE input ", 11) == 0)
-    {
-        char ack[32];
-        int seq = line[10] == ' ' ? atoi(line + 11) : 0;
-        int n;
-
-        input_mode = 1;
-        overlay_on = show_agent;
-        overlay_dirty = 1;
-        if (editor_fd != INVALID_SOCKET)
-        {
-            if (seq > 0)
-                n = snprintf(ack, sizeof ack, "MODEOK %d\n", seq);
-            else
-                n = snprintf(ack, sizeof ack, "MODEOK\n");
-            if (n > 0)
-                comp_write(editor_fd, ack, (size_t)n);
-        }
-        return;
-    }
-    if (strcmp(line, "MODE standard") == 0)
-    {
-        input_mode = 0;
-        overlay_on = 0;
-        dump_agent_shadow();
-        agent_shadow_due = 0;
-        agent_shadow_ms = GetTickCount();
-        return;
-    }
-    if (strncmp(line, "FOCUS ", 6) == 0)
-    {
-        focus_main = strcmp(line + 6, "main") == 0;
-        focus_term = strcmp(line + 6, "term") == 0;
-        /* The same cells are painted again, in color or in grey. */
-        overlay_dirty = 1;
-        return;
-    }
-    if (strncmp(line, "LAYOUTSHELL ", 12) == 0)
-    {
-        int show = show_shell;
-
-        sscanf(line + 12, "%d %d %d %d %d",
-                &shell_row, &shell_col, &shell_h, &shell_w, &show_shell);
-        shell_overlay = show_shell && shell_input;
-        send_shell_resize();
-        overlay_dirty = 1;
-        if (show != show_shell && editor_fd != INVALID_SOCKET)
-            comp_write(editor_fd, "REDRAW\n", 7);
-        return;
-    }
-    if (strcmp(line, "MODESHELL input") == 0
-            || strncmp(line, "MODESHELL input ", 16) == 0)
-    {
-        char ack[32];
-        int seq = line[15] == ' ' ? atoi(line + 16) : 0;
-        int n;
-
-        shell_input = 1;
-        shell_overlay = show_shell;
-        overlay_dirty = 1;
-        if (editor_fd != INVALID_SOCKET)
-        {
-            if (seq > 0)
-                n = snprintf(ack, sizeof ack, "SHELLMODEOK %d\n", seq);
-            else
-                n = snprintf(ack, sizeof ack, "SHELLMODEOK\n");
-            if (n > 0)
-                comp_write(editor_fd, ack, (size_t)n);
-        }
-        return;
-    }
-    if (strcmp(line, "MODESHELL standard") == 0)
-    {
-        shell_input = 0;
-        shell_overlay = 0;
-        dump_shell_shadow();
-        shell_shadow_due = 0;
-        shell_shadow_ms = GetTickCount();
-        return;
-    }
-    if (strncmp(line, "STARTSHELL ", 11) == 0)
-    {
-        int rows = 0, cols = 0;
-
-        if (sscanf(line + 11, "%d %d", &rows, &cols) != 2)
-            return;
-        spawn_shell(rows, cols);
-        return;
-    }
-    if (strncmp(line, "START ", 6) == 0)
-    {
-        int rows = 0, cols = 0;
-        char *cmd;
-
-        if (sscanf(line + 6, "%d %d", &rows, &cols) != 2)
-            return;
-        cmd = strchr(line + 6, ' ');
-        if (cmd != NULL)
-            cmd = strchr(cmd + 1, ' ');
-        spawn_agent(rows, cols, cmd != NULL ? cmd + 1 : "");
-        return;
-    }
-    if (strcmp(line, "STOP") == 0 && agent_fd != INVALID_SOCKET)
-        comp_write(agent_fd, "STOP\n", 5);
-    if (strcmp(line, "STOPSHELL") == 0 && shell_fd != INVALID_SOCKET)
-        comp_write(shell_fd, "STOP\n", 5);
-}
-
-    static void
-handle_agent_line(char *line)
-{
-    if (strncmp(line, "HELLO agent ", 12) == 0)
-    {
-        send_agent_resize();
-        return;
-    }
-    if (strncmp(line, "BEGINFRAME ", 11) == 0)
-    {
-        agent_building = 1;
-        agent_build_nrows = 0;
-        return;
-    }
-    if (strncmp(line, "ROW ", 4) == 0)
-    {
-        int r = atoi(line + 4);
-        char *p = strchr(line + 4, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-        {
-            if (agent_building)
-            {
-                snprintf(agent_build[r], sizeof agent_build[r], "%s", p + 1);
-                if (r + 1 > agent_build_nrows)
-                    agent_build_nrows = r + 1;
-            }
-            else
-            {
-                snprintf(agent_rows[r], sizeof agent_rows[r], "%s", p + 1);
-                if (r + 1 > agent_nrows)
-                    agent_nrows = r + 1;
-            }
-        }
-        return;
-    }
-    if (strcmp(line, "ENDFRAME") == 0)
-    {
-        if (agent_building)
-        {
-            int r;
-
-            for (r = 0; r < agent_build_nrows; ++r)
-                memcpy(agent_rows[r], agent_build[r], sizeof agent_rows[r]);
-            agent_nrows = agent_build_nrows;
-            agent_building = 0;
-        }
-        overlay_dirty = 1;
-        if (!input_mode)
-            agent_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "CURSOR ", 7) == 0)
-    {
-        int row = 0, col = 0, vis = 1;
-
-        if (sscanf(line + 7, "%d %d %d", &row, &col, &vis) >= 2)
-        {
-            agent_cur_row = row;
-            agent_cur_col = col;
-            agent_cur_vis = vis;
-            overlay_dirty = 1;
-        }
-        return;
-    }
-    if (strncmp(line, "TEXT ", 5) == 0)
-    {
-        int r = atoi(line + 5);
-        char *p = strchr(line + 5, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-            snprintf(agent_text[r], sizeof agent_text[r], "%s", p + 1);
-        if (!input_mode)
-            agent_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "EXIT ", 5) == 0 && editor_fd != INVALID_SOCKET)
-    {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "AGENTEXIT %s\n", line + 5);
-
-        comp_write(editor_fd, msg, (size_t)n);
-        overlay_on = 0;
-        if (agent_proc != NULL)
-        {
-            CloseHandle(agent_proc);
-            agent_proc = NULL;
-        }
-    }
-}
-
-    static void
-handle_shell_line(char *line)
-{
-    if (strncmp(line, "HELLO shell ", 12) == 0)
-    {
-        send_shell_resize();
-        return;
-    }
-    if (strncmp(line, "BEGINFRAME ", 11) == 0)
-    {
-        shell_building = 1;
-        shell_build_nrows = 0;
-        return;
-    }
-    if (strncmp(line, "ROW ", 4) == 0)
-    {
-        int r = atoi(line + 4);
-        char *p = strchr(line + 4, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-        {
-            if (shell_building)
-            {
-                snprintf(shell_build[r], sizeof shell_build[r], "%s", p + 1);
-                if (r + 1 > shell_build_nrows)
-                    shell_build_nrows = r + 1;
-            }
-            else
-            {
-                snprintf(shell_rows[r], sizeof shell_rows[r], "%s", p + 1);
-                if (r + 1 > shell_nrows)
-                    shell_nrows = r + 1;
-            }
-        }
-        return;
-    }
-    if (strcmp(line, "ENDFRAME") == 0)
-    {
-        if (shell_building)
-        {
-            int r;
-
-            for (r = 0; r < shell_build_nrows; ++r)
-                memcpy(shell_rows[r], shell_build[r], sizeof shell_rows[r]);
-            shell_nrows = shell_build_nrows;
-            shell_building = 0;
-        }
-        overlay_dirty = 1;
-        if (!shell_overlay)
-            shell_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "CURSOR ", 7) == 0)
-    {
-        int row = 0, col = 0, vis = 1;
-
-        if (sscanf(line + 7, "%d %d %d", &row, &col, &vis) >= 2)
-        {
-            shell_cur_row = row;
-            shell_cur_col = col;
-            shell_cur_vis = vis;
-            overlay_dirty = 1;
-        }
-        return;
-    }
-    if (strncmp(line, "TEXT ", 5) == 0)
-    {
-        int r = atoi(line + 5);
-        char *p = strchr(line + 5, ' ');
-
-        if (r >= 0 && r < COMP_ROWS && p != NULL)
-            snprintf(shell_text[r], sizeof shell_text[r], "%s", p + 1);
-        if (!shell_overlay)
-            shell_shadow_due = 1;
-        return;
-    }
-    if (strncmp(line, "EXIT ", 5) == 0 && editor_fd != INVALID_SOCKET)
-    {
-        char msg[64];
-        int n = snprintf(msg, sizeof msg, "SHELLEXIT %s\n", line + 5);
-
-        comp_write(editor_fd, msg, (size_t)n);
-        shell_overlay = 0;
-        shell_input = 0;
-        if (shell_fd != INVALID_SOCKET)
-        {
-            closesocket(shell_fd);
-            shell_fd = INVALID_SOCKET;
-            sh_line_len = 0;
-        }
-        if (shell_proc != NULL)
-        {
-            CloseHandle(shell_proc);
-            shell_proc = NULL;
-        }
-    }
-}
-
-#define CL_EDITOR 0
-#define CL_AGENT  1
-#define CL_SHELL  2
-
-    static void
-feed_client(int role, char *buf, int n)
-{
-    char *line;
-    int *line_len;
-    int i;
-
-    if (role == CL_AGENT)
-    {
-        line = ag_line;
-        line_len = &ag_line_len;
-    }
-    else if (role == CL_SHELL)
-    {
-        line = sh_line;
-        line_len = &sh_line_len;
-    }
-    else
-    {
-        line = ed_line;
-        line_len = &ed_line_len;
-    }
-    for (i = 0; i < n; ++i)
-    {
-        if (role == CL_EDITOR && ed_key_need > 0)
-        {
-            ed_key_buf[ed_key_got++] = buf[i];
-            if (ed_key_got >= ed_key_need)
-            {
-                if (ed_key_shell)
-                    send_shell_keys(ed_key_buf, ed_key_got);
-                else
-                    send_agent_keys(ed_key_buf, ed_key_got);
-                ed_key_need = 0;
-                ed_key_got = 0;
-            }
-            continue;
-        }
-        if (buf[i] == '\n')
-        {
-            line[*line_len] = '\0';
-            if (role == CL_AGENT)
-                handle_agent_line(line);
-            else if (role == CL_SHELL)
-                handle_shell_line(line);
-            else
-                handle_editor_line(line);
-            *line_len = 0;
-        }
-        else if (*line_len + 1 < COMP_LINE)
-            line[(*line_len)++] = buf[i];
-    }
-}
-
-    static void
-read_client(SOCKET *fdp, int role)
-{
-    char buf[4096];
-
-    if (*fdp == INVALID_SOCKET)
-        return;
-    for (;;)
-    {
-        int n = recv(*fdp, buf, sizeof buf, 0);
-
-        if (n < 0)
-        {
-            if (WSAGetLastError() == WSAEWOULDBLOCK)
-                return;
-            return;
-        }
-        if (n == 0)
-        {
-            closesocket(*fdp);
-            *fdp = INVALID_SOCKET;
-            return;
-        }
-        feed_client(role, buf, n);
-    }
-}
-
-    static int
-hello_ok(char *line, const char *who)
-{
-    size_t n = strlen(who);
-
-    if (strncmp(line, "HELLO ", 6) != 0)
-        return 0;
-    if (strncmp(line + 6, who, n) != 0 || line[6 + n] != ' ')
-        return 0;
-    return strcmp(line + 7 + n, comp_token) == 0;
-}
-
-    static void
-drop_pending(int idx)
-{
-    int i;
-
-    if (idx < 0 || idx >= pending_n)
-        return;
-    if (pending_fd[idx] != INVALID_SOCKET)
-        closesocket(pending_fd[idx]);
-    for (i = idx; i < pending_n - 1; ++i)
-    {
-        pending_fd[i] = pending_fd[i + 1];
-        pend_len[i] = pend_len[i + 1];
-        memcpy(pend_line[i], pend_line[i + 1], sizeof pend_line[i]);
-    }
-    pending_n--;
-    if (pending_n >= 0 && pending_n < 4)
-    {
-        pending_fd[pending_n] = INVALID_SOCKET;
-        pend_len[pending_n] = 0;
-        pend_line[pending_n][0] = '\0';
-    }
-}
-
-    static void
-read_pending(int idx)
-{
-    char buf[256];
-    int n;
-    int i;
-    SOCKET fd;
-    int role = -1;
-
-    if (idx < 0 || idx >= pending_n || pending_fd[idx] == INVALID_SOCKET)
-        return;
-    n = recv(pending_fd[idx], buf, sizeof buf, 0);
-    if (n < 0)
-        return;
     if (n == 0)
-    {
-        drop_pending(idx);
-        return;
-    }
-    for (i = 0; i < n; ++i)
-    {
-        if (buf[i] != '\n')
-        {
-            if (pend_len[idx] + 1 < (int)sizeof pend_line[idx])
-                pend_line[idx][pend_len[idx]++] = buf[i];
-            continue;
-        }
-        pend_line[idx][pend_len[idx]] = '\0';
-        fd = pending_fd[idx];
-        pending_fd[idx] = INVALID_SOCKET;
-        {
-            char hello[128];
-
-            snprintf(hello, sizeof hello, "%s", pend_line[idx]);
-            if (hello_ok(hello, "editor") && editor_fd == INVALID_SOCKET)
-            {
-                editor_fd = fd;
-                role = CL_EDITOR;
-            }
-            else if (hello_ok(hello, "agent") && agent_fd == INVALID_SOCKET)
-            {
-                agent_fd = fd;
-                role = CL_AGENT;
-            }
-            else if (hello_ok(hello, "shell") && shell_fd == INVALID_SOCKET)
-            {
-                shell_fd = fd;
-                role = CL_SHELL;
-            }
-            else
-                closesocket(fd);
-            drop_pending(idx);
-            if (role == CL_EDITOR)
-                handle_editor_line(hello);
-            else if (role == CL_AGENT)
-                handle_agent_line(hello);
-            else if (role == CL_SHELL)
-                handle_shell_line(hello);
-        }
-        if (i + 1 < n && role >= 0)
-            feed_client(role, buf + i + 1, n - i - 1);
-        return;
-    }
+        return 0;
+    editor_output(out_reader.buf, (int)n);
+    paint_write();
+    host_write(out_reader.buf, n);
+    reader_done(&out_reader);
+    return 1;
 }
 
     static void
@@ -4615,9 +3383,9 @@ comp_win(int argc, char **argv)
     DWORD in_mode = 0, out_mode = 0;
     int rows = 24, cols = 80;
     int status = 1;
-    char inbuf[COMP_BUF];
-    char outbuf[COMP_BUF];
-    DWORD hold_tick = 0;
+    DWORD code = 1;
+    comp_panel_T *p;
+    int i;
 
     (void)argc;
     if (!self_exe(argv[0]) || !load_conpty())
@@ -4635,6 +3403,9 @@ comp_win(int argc, char **argv)
     win_size(&rows, &cols);
     screen_rows = rows;
     screen_cols = cols;
+    sock_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (sock_event == NULL)
+        exit(127);
     (void)start_listen();
     memset(&sa, 0, sizeof sa);
     sa.nLength = sizeof sa;
@@ -4675,21 +3446,18 @@ comp_win(int argc, char **argv)
     free(si.lpAttributeList);
     CloseHandle(pi.hThread);
     editor_proc = pi.hProcess;
+    if (!reader_start(&key_reader, host_in)
+            || !reader_start(&out_reader, ed_out))
+        exit(127);
 
-    for (;;)
+    while (WaitForSingleObject(editor_proc, 0) != WAIT_OBJECT_0)
     {
         int nr = rows, nc = cols;
-        DWORD avail = 0;
-        DWORD n = 0;
-        fd_set rf;
-        struct timeval tv;
-        SOCKET maxfd = 0;
-        int pi_idx;
-        int editor_out = 0;
+        HANDLE waits[4];
+        DWORD nwaits = 0;
+        DWORD n;
 
-        if (WaitForSingleObject(editor_proc, 0) == WAIT_OBJECT_0)
-            break;
-
+        /* The console does not tell when its size changes. */
         win_size(&nr, &nc);
         if (nr != rows || nc != cols)
         {
@@ -4700,218 +3468,72 @@ comp_win(int argc, char **argv)
             sz.X = (SHORT)cols;
             sz.Y = (SHORT)rows;
             pResizePseudoConsole(ed_hpc, sz);
+            touch_all();
         }
 
-        FD_ZERO(&rf);
-        if (listen_fd != INVALID_SOCKET)
+        waits[nwaits++] = editor_proc;
+        waits[nwaits++] = sock_event;
+        if (!out_reader.closed)
+            waits[nwaits++] = out_reader.got;
+        if (!key_reader.closed && key_reader.len == 0)
+            waits[nwaits++] = key_reader.got;
+        (void)WaitForMultipleObjects(nwaits, waits, FALSE,
+                (DWORD)comp_timeout(100));
+        /* The wait took the event of a reader, "len" tells which one. */
+
+        ResetEvent(sock_event);
+        if (listen_fd != NO_SOCK)
+            accept_client();
+        read_pendings();
+        read_editor();
+        FOR_PANELS(p)
         {
-            FD_SET(listen_fd, &rf);
-            if (listen_fd > maxfd)
-                maxfd = listen_fd;
+            HANDLE proc = helper_proc[p - panels];
+
+            if (proc != NULL && p->gone == 0
+                    && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0)
+                p->gone = now_ms() | 1;
+            read_helper(p);
         }
-        if (editor_fd != INVALID_SOCKET)
+        check_gone();
+
+        if (keys_wanted() && (n = reader_get(&key_reader, 0)) > 0)
         {
-            FD_SET(editor_fd, &rf);
-            if (editor_fd > maxfd)
-                maxfd = editor_fd;
+            keys_typed(key_reader.buf, (int)n);
+            reader_done(&key_reader);
         }
-        if (agent_fd != INVALID_SOCKET)
+        keys_check_time();
+        if (ed_keys_len > ed_keys_off)
         {
-            FD_SET(agent_fd, &rf);
-            if (agent_fd > maxfd)
-                maxfd = agent_fd;
+            DWORD wrote = 0;
+
+            WriteFile(ed_in, ed_keys + ed_keys_off,
+                    (DWORD)(ed_keys_len - ed_keys_off), &wrote, NULL);
+            ed_keys_off = ed_keys_len = 0;
         }
-        if (shell_fd != INVALID_SOCKET)
+        flush_copies();
+
+        for (i = 0; i < 16 && copy_output(0); ++i)
+            ;
+        if (i < 16)
         {
-            FD_SET(shell_fd, &rf);
-            if (shell_fd > maxfd)
-                maxfd = shell_fd;
+            overlay_check();
+            paint_write();
         }
-        for (pi_idx = 0; pi_idx < pending_n; ++pi_idx)
-        {
-            if (pending_fd[pi_idx] == INVALID_SOCKET)
-                continue;
-            FD_SET(pending_fd[pi_idx], &rf);
-            if (pending_fd[pi_idx] > maxfd)
-                maxfd = pending_fd[pi_idx];
-        }
-        tv.tv_sec = 0;
-        tv.tv_usec = (shell_esc_hold || mouse_hold_len > 0) ? 50000 : 20000;
-        if (maxfd > 0)
-            select((int)maxfd + 1, &rf, NULL, NULL, &tv);
-        else
-            Sleep(20);
-
-        if (listen_fd != INVALID_SOCKET && FD_ISSET(listen_fd, &rf))
-        {
-            SOCKET cfd = accept(listen_fd, NULL, NULL);
-
-            if (cfd != INVALID_SOCKET)
-            {
-                sock_nonblock(cfd);
-                if (pending_n < 4)
-                {
-                    pending_fd[pending_n] = cfd;
-                    pend_len[pending_n] = 0;
-                    pend_line[pending_n][0] = '\0';
-                    pending_n++;
-                }
-                else
-                    closesocket(cfd);
-            }
-        }
-        if (editor_fd != INVALID_SOCKET && FD_ISSET(editor_fd, &rf))
-            read_client(&editor_fd, CL_EDITOR);
-        if (agent_fd != INVALID_SOCKET && FD_ISSET(agent_fd, &rf))
-            read_client(&agent_fd, CL_AGENT);
-        if (shell_fd != INVALID_SOCKET && FD_ISSET(shell_fd, &rf))
-            read_client(&shell_fd, CL_SHELL);
-        {
-            int idx = 0;
-
-            while (idx < pending_n)
-            {
-                int before = pending_n;
-
-                if (pending_fd[idx] != INVALID_SOCKET
-                        && FD_ISSET(pending_fd[idx], &rf))
-                    read_pending(idx);
-                if (pending_n == before)
-                    idx++;
-            }
-        }
-        flush_shadows();
-
-        if (mouse_hold_len > 0)
-        {
-            DWORD now = GetTickCount();
-
-            if (hold_tick == 0)
-                hold_tick = now;
-            else if (now - hold_tick >= 50)
-            {
-                int agent_keys = input_mode && focus_main && show_agent
-                    && agent_fd != INVALID_SOCKET;
-                int shell_keys = shell_input && focus_term && show_shell
-                    && shell_fd != INVALID_SOCKET;
-
-                if (mouse_hold_len == 1 && (unsigned char)mouse_hold[0] == 0x1b
-                        && shell_keys)
-                {
-                    mouse_hold_len = 0;
-                    shell_input = 0;
-                    shell_overlay = 0;
-                    dump_shell_shadow();
-                    if (editor_fd != INVALID_SOCKET)
-                        comp_write(editor_fd, "LEAVESHELL\n", 11);
-                }
-                else
-                {
-                    char held[64];
-                    int hn = mouse_hold_len;
-                    DWORD wrote = 0;
-
-                    memcpy(held, mouse_hold, (size_t)hn);
-                    mouse_hold_len = 0;
-                    if (agent_keys)
-                        send_agent_keys(held, hn);
-                    else if (shell_keys)
-                        send_shell_keys(held, hn);
-                    else if (ed_in != NULL)
-                        WriteFile(ed_in, held, (DWORD)hn, &wrote, NULL);
-                }
-                hold_tick = 0;
-            }
-        }
-        else
-            hold_tick = 0;
-
-        if (WaitForSingleObject(host_in, 0) == WAIT_OBJECT_0)
-        {
-            if (ReadFile(host_in, inbuf, sizeof inbuf, &n, NULL) && n > 0)
-            {
-                char edkeys[COMP_BUF];
-                int edn = 0;
-                DWORD wrote = 0;
-
-                route_stdin(inbuf, (int)n, edkeys, &edn);
-                if (edn > 0 && ed_in != NULL)
-                    WriteFile(ed_in, edkeys, (DWORD)edn, &wrote, NULL);
-            }
-        }
-
-        if (ed_out != NULL)
-        {
-            for (;;)
-            {
-                avail = 0;
-                if (!PeekNamedPipe(ed_out, NULL, 0, NULL, &avail, NULL)
-                        || avail == 0)
-                    break;
-                if (avail > sizeof outbuf)
-                    avail = sizeof outbuf;
-                if (!ReadFile(ed_out, outbuf, avail, &n, NULL) || n == 0)
-                    break;
-                host_write(outbuf, (size_t)n);
-                editor_out = 1;
-            }
-        }
-        if ((overlay_dirty || editor_out) && host_esc == 0)
-        {
-            DWORD more = 0;
-
-            /* Paint only after the editor pipe is idle.  A redraw that is
-             * still arriving must not be covered by the helper overlay. */
-            if (ed_out != NULL
-                    && PeekNamedPipe(ed_out, NULL, 0, NULL, &more, NULL)
-                    && more > 0)
-                overlay_dirty = 1;
-            else
-            {
-                overlay_paint();
-                overlay_dirty = 0;
-                editor_out = 0;
-            }
-        }
-        else if (editor_out)
-            overlay_dirty = 1;
     }
 
-    for (;;)
-    {
-        DWORD avail = 0;
-        DWORD n = 0;
-
-        if (ed_out == NULL
-                || !PeekNamedPipe(ed_out, NULL, 0, NULL, &avail, NULL)
-                || avail == 0)
-            break;
-        if (avail > sizeof outbuf)
-            avail = sizeof outbuf;
-        if (!ReadFile(ed_out, outbuf, avail, &n, NULL) || n == 0)
-            break;
-        host_write(outbuf, (size_t)n);
-    }
-
-    {
-        DWORD code = 1;
-
-        if (GetExitCodeProcess(editor_proc, &code))
-            status = (int)code;
-    }
-    if (agent_proc != NULL)
-        TerminateProcess(agent_proc, 1);
-    if (shell_proc != NULL)
-        TerminateProcess(shell_proc, 1);
+    while (copy_output(50))
+        ;
+    if (GetExitCodeProcess(editor_proc, &code))
+        status = (int)code;
+    FOR_PANELS(p)
+        if (helper_proc[p - panels] != NULL)
+            TerminateProcess(helper_proc[p - panels], 1);
     if (ed_hpc != NULL)
         pClosePseudoConsole(ed_hpc);
     if (ed_in != NULL)
         CloseHandle(ed_in);
-    if (ed_out != NULL)
-        CloseHandle(ed_out);
-    if (editor_proc != NULL)
-        CloseHandle(editor_proc);
-    if (listen_fd != INVALID_SOCKET)
+    if (listen_fd != NO_SOCK)
         closesocket(listen_fd);
     SetConsoleMode(host_in, in_mode);
     SetConsoleMode(host_out, out_mode);

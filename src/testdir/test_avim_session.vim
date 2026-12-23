@@ -155,7 +155,7 @@ func Test_avim_session_standard_mode_colors()
 
     " to the Built-In Terminal, where the shell prints in a color
     call term_sendkeys(buf, "\t")
-    call WaitForAssert({-> assert_equal('#a6a6a6', s:WordFg(buf, 'AGENT-RED'))}, 10000)
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:WordFg(buf, 'AGENT-RED'))}, 10000)
     call term_sendkeys(buf, 'i')
     call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 10000)
     " printf puts the word together, the command line does not match
@@ -164,12 +164,12 @@ func Test_avim_session_standard_mode_colors()
     call term_sendkeys(buf, "\<C-]>")
     call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
     call WaitForAssert({-> assert_equal('#98c379', s:WordFg(buf, 'SHELL-GREEN'))}, 10000)
-    call assert_equal('#a6a6a6', s:WordFg(buf, 'AGENT-RED'))
+    call assert_equal('#6c6c6c', s:WordFg(buf, 'AGENT-RED'))
 
     " to the Diff Explorer, both are grey
     call term_sendkeys(buf, "\t")
-    call WaitForAssert({-> assert_equal('#a6a6a6', s:WordFg(buf, 'SHELL-GREEN'))}, 10000)
-    call assert_equal('#a6a6a6', s:WordFg(buf, 'AGENT-RED'))
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:WordFg(buf, 'SHELL-GREEN'))}, 10000)
+    call assert_equal('#6c6c6c', s:WordFg(buf, 'AGENT-RED'))
   finally
     call s:Stop(buf, repo)
   endtry
@@ -467,8 +467,8 @@ func Test_avim_session_unfocused_panels_stay_grey()
     call assert_true(other[0] > 1, string(other))
     " Every unfocused cell is the same grey, including after the cursor has
     " been in that panel and left it again.
-    call WaitForAssert({-> assert_equal('#a6a6a6', s:Fg(buf, pos))}, 10000)
-    call assert_equal('#a6a6a6', s:Fg(buf, file))
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:Fg(buf, pos))}, 10000)
+    call assert_equal('#6c6c6c', s:Fg(buf, file))
     " A filled row that is not the cursor line keeps the scheme background.
     " Greying backgrounds made those rows a different color from the empty ones.
     let backs = [s:Bg(buf, file), s:Bg(buf, other)]
@@ -479,18 +479,18 @@ func Test_avim_session_unfocused_panels_stay_grey()
     " Explorer grey.
     call term_sendkeys(buf, 'i')
     call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 10000)
-    call WaitForAssert({-> assert_equal('#a6a6a6', s:Fg(buf, pos))}, 10000)
-    call assert_equal('#a6a6a6', s:Fg(buf, file))
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:Fg(buf, pos))}, 10000)
+    call assert_equal('#6c6c6c', s:Fg(buf, file))
 
     call term_sendkeys(buf, "\<C-]>")
     call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
     " Tab moves Main -> Terminal -> Diff Explorer.  That panel is then colored.
     call term_sendkeys(buf, "\<Tab>\<Tab>")
-    call WaitForAssert({-> assert_true(s:Fg(buf, pos) != '#a6a6a6')}, 10000)
+    call WaitForAssert({-> assert_true(s:Fg(buf, pos) != '#6c6c6c')}, 10000)
     " Back to the Main Panel.  The Diff Explorer is grey again, the whole row.
     call term_sendkeys(buf, "\<Tab>")
-    call WaitForAssert({-> assert_equal('#a6a6a6', s:Fg(buf, pos))}, 10000)
-    call assert_equal('#a6a6a6', s:Fg(buf, file))
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:Fg(buf, pos))}, 10000)
+    call assert_equal('#6c6c6c', s:Fg(buf, file))
     call assert_equal('#16181d', s:Bg(buf, s:Find(buf, '~')))
   finally
     call s:Stop(buf, repo)

@@ -3330,7 +3330,7 @@ term_fg_color(int n)
     // An unfocused aVim panel is grey.  screen.c sets avim_dim_colors for
     // the cell being drawn.
     if (avim_dim_colors && n >= 0)
-	n = 248;		// one grey, #a8a8a8
+	n = 242;		// one darker grey, #6c6c6c
     // Use "AF" termcap entry if present, "Sf" entry otherwise
     if (*T_CAF)
 	term_color(T_CAF, n);

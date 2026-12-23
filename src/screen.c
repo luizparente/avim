@@ -2586,16 +2586,17 @@ int avim_dim_colors = FALSE;
 static int avim_drew_dim = FALSE;
 
 /*
- * Foreground of an unfocused panel.  One grey, so syntax colors do not
- * survive as different shades.  The background is left alone: greying it
- * made the filled rows a different color from the empty ones.
+ * Foreground of an unfocused panel.  One darker grey, so the panel looks
+ * faded and syntax colors do not survive as different shades.  The
+ * background is left alone: greying it made the filled rows a different
+ * color from the empty ones.
  */
     guicolor_T
 avim_mute_rgb(guicolor_T rgb)
 {
     if (rgb == INVALCOLOR || rgb == CTERMCOLOR || rgb < 0)
 	return rgb;
-    return (guicolor_T)0xa6a6a6;
+    return (guicolor_T)0x6c6c6c;
 }
 
 /*

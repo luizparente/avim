@@ -687,7 +687,7 @@ dim_color_sgr(const char *in, size_t inlen, char *out, size_t outlen)
     if (p != NULL && sscanf(p, "38;2;%u;%u;%u;48;2;%u;%u;%u",
                 &fr, &fg, &fb, &br, &bg, &bb) == 6)
     {
-        fy = 0xa6;
+        fy = 0x6c;
         n = snprintf(out, outlen, "%.*s38;2;%d;%d;%d;48;2;%u;%u;%um",
                 (int)(p - in), in, fy, fy, fy, br, bg, bb);
         if (n > 0 && (size_t)n < outlen)
@@ -3164,7 +3164,7 @@ dim_color_sgr(const char *in, size_t inlen, char *out, size_t outlen)
     if (p != NULL && sscanf(p, "38;2;%u;%u;%u;48;2;%u;%u;%u",
                 &fr, &fg, &fb, &br, &bg, &bb) == 6)
     {
-        fy = 0xa6;
+        fy = 0x6c;
         n = snprintf(out, outlen, "%.*s38;2;%d;%d;%d;48;2;%u;%u;%um",
                 (int)(p - in), in, fy, fy, fy, br, bg, bb);
         if (n > 0 && (size_t)n < outlen)

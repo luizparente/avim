@@ -52,6 +52,8 @@ other Vim keys are unchanged.
 | `Tab` / `Shift+Tab`           | next panel / next Main Panel tab                                 |
 | `Space` `d` `f` `t` `m`       | go to the Diff Explorer, File Explorer, Terminal, Main Panel     |
 | `Space` `c` or `Ctrl+Shift+C` | open the Commit Dialog                                           |
+| `Space` `s` or `:search {text}` | search for a literal substring in project file contents           |
+| `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |
 | `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
 | `X`                           | close the file tab that is shown                                 |

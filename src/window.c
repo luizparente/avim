@@ -2806,6 +2806,85 @@ buf_is_avim_agent(buf_T *buf UNUSED)
 }
 
 /*
+ * Return TRUE if "buf" is the Agent helper shadow: a nofile buffer marked
+ * b:avim_panel == "main".  The compositor paints the live harness; this
+ * buffer is what Standard Mode shows.
+ */
+    int
+buf_is_avim_helper(buf_T *buf UNUSED)
+{
+#if defined(FEAT_EVAL)
+    dictitem_T	*di;
+
+    if (buf == NULL || buf->b_vars == NULL || buf->b_p_bt == NULL
+				    || STRCMP(buf->b_p_bt, "nofile") != 0)
+	return FALSE;
+    di = dict_find(buf->b_vars, (char_u *)"avim_panel", -1);
+    if (di == NULL || di->di_tv.v_type != VAR_STRING
+				    || di->di_tv.vval.v_string == NULL)
+	return FALSE;
+    return STRCMP(di->di_tv.vval.v_string, "main") == 0;
+#else
+    return FALSE;
+#endif
+}
+
+/*
+ * Return TRUE when the helper Agent is in Input Mode.
+ */
+    int
+buf_avim_helper_input(buf_T *buf UNUSED)
+{
+#if defined(FEAT_EVAL)
+    dictitem_T	*di;
+
+    if (!buf_is_avim_helper(buf))
+	return FALSE;
+    di = dict_find(buf->b_vars, (char_u *)"avim_helper_input", -1);
+    if (di == NULL)
+	return FALSE;
+    if (di->di_tv.v_type == VAR_NUMBER)
+	return di->di_tv.vval.v_number != 0;
+    return FALSE;
+#else
+    return FALSE;
+#endif
+}
+
+/*
+ * Return TRUE when the compositor overlay owns this helper window body.
+ * The editor must leave those cells alone: the Agent in Input Mode, and the
+ * Built-In Terminal while its overlay is painting.
+ */
+    int
+buf_avim_overlay(buf_T *buf UNUSED)
+{
+#if defined(FEAT_EVAL)
+    dictitem_T	*di;
+    dictitem_T	*panel;
+
+    if (buf == NULL || buf->b_vars == NULL || buf->b_p_bt == NULL
+				    || STRCMP(buf->b_p_bt, "nofile") != 0)
+	return FALSE;
+    panel = dict_find(buf->b_vars, (char_u *)"avim_panel", -1);
+    if (panel == NULL || panel->di_tv.v_type != VAR_STRING
+				    || panel->di_tv.vval.v_string == NULL)
+	return FALSE;
+    if (STRCMP(panel->di_tv.vval.v_string, "main") != 0
+			    && STRCMP(panel->di_tv.vval.v_string, "term") != 0)
+	return FALSE;
+    di = dict_find(buf->b_vars, (char_u *)"avim_overlay", -1);
+    if (di == NULL)
+	return FALSE;
+    if (di->di_tv.v_type == VAR_NUMBER)
+	return di->di_tv.vval.v_number != 0;
+    return FALSE;
+#else
+    return FALSE;
+#endif
+}
+
+/*
  * Close window "win".  Only works for the current tab page.
  * If "free_buf" is TRUE related buffer may be unloaded.
  *
@@ -3675,7 +3754,20 @@ win_free_all(void)
     for (int i = 0; i < AUCMD_WIN_COUNT; ++i)
 	if (aucmd_win[i].auc_win != NULL)
 	{
-	    (void)win_free_mem(aucmd_win[i].auc_win, &dummy, NULL);
+	    win_T *aw = aucmd_win[i].auc_win;
+
+	    // aucmd_restbuf() already unlinked this window.  Its frame still
+	    // points at the siblings frame_flatten() freed.  Walking it again
+	    // reads that memory when more than one window is left, which is
+	    // what happens when aVim panels refuse ":only!".
+	    if (!win_valid_any_tab(aw))
+	    {
+		vim_free(aw->w_frame);
+		aw->w_frame = NULL;
+		win_free(aw, NULL);
+	    }
+	    else
+		(void)win_free_mem(aw, &dummy, NULL);
 	    aucmd_win[i].auc_win = NULL;
 	}
 
@@ -5950,6 +6042,36 @@ win_enter_ext(win_T *wp, int flags)
 #endif
     redraw_tabline = TRUE;
     redraw_vseps = TRUE;
+    // Focus moved.  Panel bodies are grey except the one under the cursor,
+    // and that color is applied when the cells are drawn, so draw them again.
+    {
+	win_T *panel;
+
+	for (panel = firstwin; panel != NULL; panel = panel->w_next)
+	    if (win_is_avim_panel(panel))
+	    {
+		int	row;
+		int	col;
+
+		redraw_win_later(panel, UPD_NOT_VALID);
+		/*
+		 * The highlight id does not change with focus, so an unchanged
+		 * cell would not be sent again and would keep the old color.
+		 */
+		if (ScreenAttrs == NULL || LineOffset == NULL)
+		    continue;
+		for (row = panel->w_winrow; row < panel->w_winrow
+			+ panel->w_height && row < screen_Rows; ++row)
+		{
+		    if (row < 0)
+			continue;
+		    for (col = panel->w_wincol; col < panel->w_wincol
+			    + panel->w_width && col < screen_Columns; ++col)
+			if (col >= 0)
+			    ScreenAttrs[LineOffset[row] + col] = (sattr_T)-1;
+		}
+	    }
+    }
 #if defined(FEAT_TABPANEL)
     redraw_tabpanel = TRUE;
 #endif

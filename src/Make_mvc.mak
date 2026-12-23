@@ -534,7 +534,7 @@ NETBEANS_LIB = Ws2_32.lib
 # gdi32.lib and comdlg32.lib for printing support
 # ole32.lib and uuid.lib are needed for FEAT_SHORTCUT
 CON_LIB = oldnames.lib kernel32.lib advapi32.lib shell32.lib gdi32.lib \
-	comdlg32.lib ole32.lib netapi32.lib uuid.lib user32.lib \
+	comdlg32.lib ole32.lib netapi32.lib uuid.lib user32.lib Ws2_32.lib \
 	/machine:$(CPU)
 !IF "$(DELAYLOAD)" == "yes"
 CON_LIB = $(CON_LIB) /DELAYLOAD:comdlg32.dll /DELAYLOAD:ole32.dll DelayImp.lib
@@ -791,6 +791,8 @@ OBJ = \
 	$(OUTDIR)\search.obj \
 	$(OUTDIR)\session.obj \
 	$(OUTDIR)\avimsup.obj \
+	$(OUTDIR)\avimcomp.obj \
+	$(OUTDIR)\avimagent.obj \
 	$(OUTDIR)\sha256.obj \
 	$(OUTDIR)\sign.obj \
 	$(OUTDIR)\socketserver.obj \
@@ -1798,6 +1800,10 @@ $(OUTDIR)/search.obj: $(OUTDIR) search.c $(INCL)
 $(OUTDIR)/session.obj: $(OUTDIR) session.c $(INCL)
 
 $(OUTDIR)/avimsup.obj: $(OUTDIR) avimsup.c $(INCL)
+
+$(OUTDIR)/avimcomp.obj: $(OUTDIR) avimcomp.c $(INCL)
+
+$(OUTDIR)/avimagent.obj: $(OUTDIR) avimagent.c $(INCL)
 
 $(OUTDIR)/sha256.obj: $(OUTDIR) sha256.c $(INCL)
 

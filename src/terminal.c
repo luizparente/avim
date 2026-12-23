@@ -181,6 +181,12 @@ struct terminal_S {
     int		tl_defer_snapshot;
     int		tl_defer_view_count;
     agent_view_T *tl_defer_views;
+
+    // DEC mode 2026.  The cursor stays put until the synchronized update ends
+    // or the hold times out.
+    int		tl_sync_hold;
+    int		tl_sync_cursor_pending;
+    proftime_T	tl_sync_due;
 };
 
 #define TMODE_ONCE 1	    // CTRL-\ CTRL-N used
@@ -212,6 +218,10 @@ static int term_and_job_init(term_T *term, typval_T *argvar, char **argv, jobopt
 static int create_pty_only(term_T *term, jobopt_T *opt);
 static void term_report_winsize(term_T *term, int rows, int cols);
 static void term_free_vterm(term_T *term);
+static void term_sync_release(term_T *term, int force);
+static void position_cursor(win_T *wp, VTermPos *pos);
+static void update_cursor(term_T *term, int redraw);
+static int for_all_windows_and_curwin(win_T **wp, int *did_curwin);
 #ifdef FEAT_GUI
 static void update_system_term(term_T *term);
 #endif
@@ -1370,6 +1380,59 @@ term_write_job_output(term_T *term, char_u *msg_arg, size_t len_arg)
 
     // this invokes the damage callbacks
     vterm_screen_flush_damage(vterm_obtain_screen(vterm));
+    term_sync_release(term, FALSE);
+}
+
+#define TERM_SYNC_MSEC 200
+
+    static void
+term_sync_show_cursor(term_T *term)
+{
+    win_T	*wp = NULL;
+    int		did_curwin = FALSE;
+    VTermPos	pos = term->tl_cursor_pos;
+
+    while (for_all_windows_and_curwin(&wp, &did_curwin))
+    {
+	if (wp->w_buffer == term->tl_buffer)
+	    position_cursor(wp, &pos);
+    }
+    if (term->tl_buffer == curbuf && !term->tl_normal_mode)
+	update_cursor(term, FALSE);
+}
+
+/*
+ * Finish a synchronized update when it has ended, or when "force" or the
+ * hold timeout says the screen must be shown even without the end marker.
+ */
+    static void
+term_sync_release(term_T *term, int force)
+{
+    VTermScreen	*screen;
+
+    if (term->tl_vterm == NULL)
+	return;
+    screen = vterm_obtain_screen(term->tl_vterm);
+    if (screen == NULL)
+	return;
+    if (vterm_screen_sync_active(screen))
+    {
+	if (!term->tl_sync_hold)
+	{
+	    term->tl_sync_hold = TRUE;
+	    profile_setlimit(TERM_SYNC_MSEC, &term->tl_sync_due);
+	}
+	if (!force && !profile_passed_limit(&term->tl_sync_due))
+	    return;
+	vterm_screen_sync_end(screen);
+	vterm_screen_flush_damage(screen);
+    }
+    if (term->tl_sync_hold || term->tl_sync_cursor_pending)
+    {
+	term->tl_sync_hold = FALSE;
+	term->tl_sync_cursor_pending = FALSE;
+	term_sync_show_cursor(term);
+    }
 }
 
     static void
@@ -2805,6 +2868,21 @@ term_check_timers(int next_due_arg, proftime_T *now)
 	    else if (next_due == -1 || next_due > this_due)
 		next_due = this_due;
 	}
+	if (term->tl_vterm != NULL
+		&& vterm_screen_sync_active(vterm_obtain_screen(term->tl_vterm)))
+	{
+	    long    left;
+
+	    term_sync_release(term, FALSE);
+	    if (term->tl_sync_hold)
+	    {
+		left = proftime_time_left(&term->tl_sync_due, now);
+		if (left < 1)
+		    left = 1;
+		if (next_due == -1 || next_due > left)
+		    next_due = left;
+	    }
+	}
     }
 
     return next_due;
@@ -3894,6 +3972,14 @@ handle_movecursor(
 
     term->tl_cursor_pos = pos;
     term->tl_cursor_visible = visible;
+
+    // Keep the drawn cursor on the held frame until the update ends.
+    if (term->tl_vterm != NULL
+	    && vterm_screen_sync_active(vterm_obtain_screen(term->tl_vterm)))
+    {
+	term->tl_sync_cursor_pending = TRUE;
+	return 1;
+    }
 
     while (for_all_windows_and_curwin(&wp, &did_curwin))
     {

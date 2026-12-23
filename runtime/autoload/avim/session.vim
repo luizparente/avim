@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 18
+# Last Change:	2026 Dec 21
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  This script draws that list, asks for a new
@@ -183,6 +183,9 @@ def ShowCursor()
   endif
   &t_ve = saved_t_ve
   cursor_hidden = false
+  if exists('*avim#SyncCursor')
+    avim#SyncCursor()
+  endif
 enddef
 
 def CloseDialog()
@@ -256,6 +259,16 @@ def Place()
   })
 enddef
 
+# Border characters.  The source stays ASCII so this file still compiles
+# when 'encoding' is not utf-8.
+def BorderChars(): list<string>
+  if &encoding == 'utf-8'
+    return [nr2char(0x2500), nr2char(0x2502), nr2char(0x2500), nr2char(0x2502),
+          nr2char(0x256d), nr2char(0x256e), nr2char(0x256f), nr2char(0x2570)]
+  endif
+  return ['-', '|', '-', '|', '+', '+', '+', '+']
+enddef
+
 def Swatch(r: dict<any>): list<any>
   var type = 'AvimSwatch' .. r.id
   # The color goes into a command.  Only a plain #rrggbb is used.
@@ -263,7 +276,7 @@ def Swatch(r: dict<any>): list<any>
   execute 'highlight ' .. type .. ' guifg=' .. hex
         .. ' ctermfg=' .. avim#colors#AccentCterm(r.accent)
   EnsureType(type, 0)
-  var cell = &encoding == 'utf-8' ? '█' : '#'
+  var cell = &encoding == 'utf-8' ? nr2char(0x2588) : '#'
   return [cell, type]
 enddef
 
@@ -351,9 +364,7 @@ export def Open()
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],
-    borderchars: &encoding == 'utf-8'
-          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
-          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderchars: BorderChars(),
     borderhighlight: ['AvimDlgBorder'],
     highlight: 'AvimDlgNormal',
     modal: true,
@@ -550,9 +561,7 @@ def OpenStale()
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],
-    borderchars: &encoding == 'utf-8'
-          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
-          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderchars: BorderChars(),
     borderhighlight: ['AvimDlgBorder'],
     highlight: 'AvimDlgNormal',
     modal: true,
@@ -729,9 +738,7 @@ def OpenDiscard()
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],
-    borderchars: &encoding == 'utf-8'
-          ? ['─', '│', '─', '│', '╭', '╮', '╯', '╰']
-          : ['-', '|', '-', '|', '+', '+', '+', '+'],
+    borderchars: BorderChars(),
     borderhighlight: ['AvimDlgBorder'],
     highlight: 'AvimDlgNormal',
     modal: true,

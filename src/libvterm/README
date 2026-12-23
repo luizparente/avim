@@ -13,6 +13,7 @@ Modifications:
 - use int or unsigned int instead of bool
 - Converted some code from C99 to C90.
 - Other changes to support embedding in Vim.
+- DEC mode 2026 holds the previous screen until the synchronized update ends.
 
 To get the latest version of libvterm you need the "bzr" command and do:
    bzr co http://bazaar.leonerd.org.uk/c/libvterm/

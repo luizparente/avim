@@ -27,6 +27,8 @@
 #define _GNU_SOURCE
 
 #include "avimsup.h"
+#include "avimcomp.h"
+#include "avimagent.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -253,6 +255,21 @@ static size_t		out_off, out_len;
  * copy path uses this, and it never grows the byte stream. */
 static char		alt_hold[16];
 static size_t		alt_len;
+/* A synchronized frame is held until ESC [ ? 2026 l, so the host never sees
+ * half of an Agent overlay.  The markers themselves still go to the host. */
+static char		sync_hold[512 * 1024];
+static size_t		sync_len;
+static int		sync_on;
+static char		sync_pref[8];
+static size_t		sync_pref_len;
+#ifdef _WIN32
+static DWORD		sync_tick;
+#else
+static struct timeval	sync_tv;
+#endif
+static void		flush_output(void);
+static void		sync_feed(char c);
+static void		sync_timeout(void);
 static char		inbuf[64 * 1024];
 static size_t		in_len;
 
@@ -1845,12 +1862,55 @@ drain_jobs(void)
 /* --- pty, threads, spawn ------------------------------------------------ */
 
 #ifndef _WIN32
+/* Compositor pid of the session on screen.  The signal handler forwards
+ * SIGINT and SIGTSTP there.  The editor shares that process group, and its
+ * pid is the group id, so a stop that the editor itself sent is recognized
+ * and is not forwarded back. */
+static volatile sig_atomic_t	sig_comp;
+
     static void
-sup_signal(int sig)
+sup_note_comp(void)
+{
+    sup_sess_T	*s = sup_find(attached_id);
+
+    sig_comp = (s != NULL && s->p.pid > 1) ? (sig_atomic_t)s->p.pid : 0;
+}
+
+/*
+ * SIGINT and SIGTSTP from outside this session are for the editor.  They
+ * arrive here because the test, or the shell, signals the process it
+ * started.  A SIGTSTP that the editor sent (it is in the compositor's
+ * group) stops this process instead: the compositor's group is orphaned
+ * and the kernel would discard that stop.
+ */
+    static void
+sup_signal(int sig, siginfo_t *si, void *ctx)
 {
     char	b;
     int		saved = errno;
+    pid_t	comp = (pid_t)sig_comp;
+    pid_t	sender = (si != NULL) ? si->si_pid : 0;
 
+    (void)ctx;
+    if (sig == SIGINT || sig == SIGTSTP)
+    {
+	int	from_child = sender > 1 && comp > 1
+					&& getpgid(sender) == comp;
+
+	if (from_child)
+	{
+	    if (sig == SIGTSTP)
+	    {
+		b = 'z';
+		if (sig_wr >= 0 && write(sig_wr, &b, 1) < 0)
+		    ;
+	    }
+	}
+	else if (comp > 1)
+	    kill(comp, sig);
+	errno = saved;
+	return;
+    }
     if (sig == SIGCHLD)
 	b = 'c';
     else if (sig == SIGWINCH)
@@ -1870,14 +1930,16 @@ sup_signals(void)
     struct sigaction	sa;
 
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = sup_signal;
+    sa.sa_sigaction = sup_signal;
     sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO;
     sigaction(SIGCHLD, &sa, NULL);
     sigaction(SIGWINCH, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGQUIT, &sa, NULL);
+    sigaction(SIGTSTP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 }
 
@@ -1943,6 +2005,7 @@ reader_fn(void *arg)
     sigaddset(&set, SIGHUP);
     sigaddset(&set, SIGINT);
     sigaddset(&set, SIGQUIT);
+    sigaddset(&set, SIGTSTP);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
     for (;;)
     {
@@ -1996,7 +2059,7 @@ build_child_argv(void)
     char	**a;
 
     for (i = 0; i < g_argc; ++i)
-	if (strcmp(g_argv[i], "--avim-session") == 0)
+	if (strcmp(g_argv[i], "--avim-compositor") == 0)
 	    extra = 0;
     a = malloc((size_t)(g_argc + extra + 1) * sizeof(char *));
     if (a == NULL)
@@ -2004,7 +2067,7 @@ build_child_argv(void)
     for (i = 0; i < g_argc; ++i)
 	a[i] = g_argv[i];
     if (extra)
-	a[g_argc] = "--avim-session";
+	a[g_argc] = "--avim-compositor";
     a[g_argc + extra] = NULL;
     return a;
 }
@@ -2015,20 +2078,22 @@ build_child_env(sup_sess_T *s)
     extern char	**environ;
     int		n = 0, i, j;
     char	**e;
-    char	*id, *name, *accent, *port, *tok;
+    char	*id, *name, *accent, *port, *tok, *leader;
 
     while (environ[n] != NULL)
 	++n;
-    e = malloc((size_t)(n + 6) * sizeof(char *));
+    e = malloc((size_t)(n + 7) * sizeof(char *));
     id = malloc(64);
     name = malloc(64);
     accent = malloc(64);
     port = malloc(64);
     tok = malloc(80);
+    leader = malloc(64);
     if (e == NULL || id == NULL || name == NULL || accent == NULL
-	    || port == NULL || tok == NULL)
+	    || port == NULL || tok == NULL || leader == NULL)
     {
 	free(e); free(id); free(name); free(accent); free(port); free(tok);
+	free(leader);
 	return NULL;
     }
     snprintf(id, 64, "AVIM_SESSION_ID=%d", s->id);
@@ -2036,6 +2101,7 @@ build_child_env(sup_sess_T *s)
     snprintf(accent, 64, "AVIM_SESSION_ACCENT=%s", s->accent);
     snprintf(port, 64, "AVIM_SESSION_PORT=%d", sup_port);
     snprintf(tok, 80, "AVIM_SESSION_TOKEN=%s", token);
+    snprintf(leader, 64, "AVIM_SESSION_LEADER=%ld", (long)getpid());
     j = 0;
     for (i = 0; i < n; ++i)
     {
@@ -2048,6 +2114,7 @@ build_child_env(sup_sess_T *s)
     e[j++] = accent;
     e[j++] = port;
     e[j++] = tok;
+    e[j++] = leader;
     e[j] = NULL;
     return e;
 }
@@ -2147,9 +2214,9 @@ spawn_undo(sup_sess_T *s)
 }
 
 /*
- * Start the editor on a new pty.  FAIL when the pty, the thread or the exec
- * failed, so Session 1 can fall back to a plain editor and a later session
- * can be removed.
+ * Start the session compositor on a new pty.  The compositor starts the
+ * editor.  FAIL when the pty, the thread or the exec failed, so Session 1
+ * can fall back to a plain editor and a later session can be removed.
  */
     static int
 sup_spawn(sup_sess_T *s)
@@ -2572,6 +2639,41 @@ sup_note_death(sup_sess_T *s)
 }
 
 #ifndef _WIN32
+/*
+ * :suspend stops the compositor's process group.  This process is the one
+ * the shell started, so stop it too.  Continue the compositor after the
+ * shell brings this process back.
+ */
+    static void
+suspend_attached(sup_sess_T *s)
+{
+    struct sigaction	sa, oldsa;
+    sigset_t		set, oldset;
+
+    flag_set(&s->p.forward, 0);
+    mu_lock(s);
+    s->head = 0;
+    s->len = 0;
+    s->wake_posted = 0;
+    mu_broadcast(s);
+    mu_unlock(s);
+    raw_leave();
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTSTP, &sa, &oldsa);
+    sigemptyset(&set);
+    sigaddset(&set, SIGTSTP);
+    sigprocmask(SIG_UNBLOCK, &set, &oldset);
+    raise(SIGTSTP);
+    sigprocmask(SIG_SETMASK, &oldset, NULL);
+    sigaction(SIGTSTP, &oldsa, NULL);
+    raw_enter();
+    flag_set(&s->p.forward, 1);
+    if (s->p.pid > 1)
+	kill(-s->p.pid, SIGCONT);
+}
+
     static void
 consider_dead(sup_sess_T *s)
 {
@@ -2580,9 +2682,17 @@ consider_dead(sup_sess_T *s)
 
     if (!s->alive || s->p.pid <= 0)
 	return;
-    p = waitpid(s->p.pid, &st, WNOHANG);
+    p = waitpid(s->p.pid, &st, WNOHANG | WUNTRACED);
     if (p == 0)
 	return;
+    if (p > 0 && WIFSTOPPED(st))
+    {
+	if (WSTOPSIG(st) == SIGTSTP && s->id == attached_id)
+	    suspend_attached(s);
+	else if (s->p.pid > 1)
+	    kill(-s->p.pid, SIGCONT);
+	return;
+    }
     /* The parent ends with what Session 1 ended with: ":cq" must still make
      * "git commit" give up when aVim is its editor. */
     if (p > 0 && s->id == 1)
@@ -3343,8 +3453,7 @@ alt_strip_seq(const char *s, size_t n, int *complete)
     static void
 alt_emit(char c)
 {
-    if (out_len < sizeof outbuf)
-	outbuf[out_len++] = c;
+    sync_feed(c);
 }
 
     static void
@@ -3460,6 +3569,163 @@ flush_output(void)
     out_off = 0;
     out_len = 0;
 #endif
+}
+
+    static void
+sync_out(char c)
+{
+    if (out_len < sizeof outbuf)
+	outbuf[out_len++] = c;
+}
+
+    static void
+sync_push_hold(void)
+{
+    size_t  i;
+
+    for (i = 0; i < sync_len; ++i)
+    {
+	if (out_len == sizeof outbuf)
+	{
+	    flush_output();
+	    if (out_len == sizeof outbuf)
+		break;
+	}
+	sync_out(sync_hold[i]);
+    }
+    if (i > 0 && i < sync_len)
+	memmove(sync_hold, sync_hold + i, sync_len - i);
+    sync_len -= i;
+}
+
+    static void
+sync_finish(void)
+{
+    sync_push_hold();
+    if (sync_len == 0)
+	sync_on = 0;
+}
+
+    static int
+sync_is_prefix(const char *seq)
+{
+    size_t  n = strlen(seq);
+
+    return sync_pref_len > 0 && sync_pref_len <= n
+	&& memcmp(sync_pref, seq, sync_pref_len) == 0;
+}
+
+    static void
+sync_stamp(void)
+{
+#ifdef _WIN32
+    sync_tick = GetTickCount();
+#else
+    gettimeofday(&sync_tv, NULL);
+#endif
+}
+
+    static void
+sync_feed(char c)
+{
+    static const char	begin[] = "\033[?2026h";
+    static const char	end[] = "\033[?2026l";
+    const char		*want = sync_on ? end : begin;
+
+    if (sync_pref_len < sizeof sync_pref)
+	sync_pref[sync_pref_len++] = c;
+    if (sync_is_prefix(want))
+    {
+	if (sync_pref_len == strlen(want))
+	{
+	    size_t  i;
+
+	    if (!sync_on)
+	    {
+		sync_on = 1;
+		sync_stamp();
+	    }
+	    for (i = 0; i < sync_pref_len; ++i)
+	    {
+		if (sync_len == sizeof sync_hold)
+		    sync_finish();
+		if (sync_len < sizeof sync_hold)
+		    sync_hold[sync_len++] = sync_pref[i];
+	    }
+	    sync_pref_len = 0;
+	    if (sync_on && c == 'l')
+		sync_finish();
+	    else if (sync_len == sizeof sync_hold)
+		sync_finish();
+	}
+	return;
+    }
+    /* The held prefix is not this marker.  A single byte is ordinary output.
+     * A longer prefix can still end with the start of the marker. */
+    {
+	char	replay[8];
+	size_t	n = sync_pref_len;
+	size_t	i;
+
+	memcpy(replay, sync_pref, n);
+	sync_pref_len = 0;
+	if (n == 1)
+	{
+	    if (sync_on)
+	    {
+		if (sync_len < sizeof sync_hold)
+		    sync_hold[sync_len++] = replay[0];
+	    }
+	    else
+		sync_out(replay[0]);
+	    return;
+	}
+	for (i = 0; i + 1 < n; ++i)
+	{
+	    if (sync_on)
+	    {
+		if (sync_len == sizeof sync_hold)
+		    sync_finish();
+		if (sync_len < sizeof sync_hold)
+		    sync_hold[sync_len++] = replay[i];
+	    }
+	    else
+		sync_out(replay[i]);
+	}
+	sync_feed(replay[n - 1]);
+    }
+}
+
+    static void
+sync_timeout(void)
+{
+    int	late = 0;
+
+    if (!sync_on)
+	return;
+#ifdef _WIN32
+    late = GetTickCount() - sync_tick >= 200;
+#else
+    {
+	struct timeval	now;
+
+	gettimeofday(&now, NULL);
+	late = (long)(now.tv_sec - sync_tv.tv_sec) * 1000
+	    + (now.tv_usec - sync_tv.tv_usec) / 1000 >= 200;
+    }
+#endif
+    if (!late)
+	return;
+    /* A missing end marker must not freeze the host.  Show what arrived. */
+    if (sync_pref_len > 0)
+    {
+	size_t	i;
+
+	for (i = 0; i < sync_pref_len && sync_len < sizeof sync_hold; ++i)
+	    sync_hold[sync_len++] = sync_pref[i];
+	sync_pref_len = 0;
+    }
+    sync_finish();
 }
 
     static void
@@ -3688,7 +3954,44 @@ parent_give_up(void)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGQUIT, &sa, NULL);
     sigaction(SIGUSR1, &sa, NULL);
+    sigaction(SIGTSTP, &sa, NULL);
     signal(SIGPIPE, SIG_DFL);
+}
+
+    static void
+suspend_self(void)
+{
+    struct sigaction	sa, oldsa;
+    sigset_t		set, oldset;
+    sup_sess_T		*s = sup_find(attached_id);
+
+    /* This process is the one the shell is waiting on.  Its group is not
+     * orphaned, so SIGTSTP stops it.  The compositor's group is orphaned and
+     * the kernel would discard the same signal there. */
+    if (s != NULL)
+    {
+	flag_set(&s->p.forward, 0);
+	mu_lock(s);
+	s->head = 0;
+	s->len = 0;
+	s->wake_posted = 0;
+	mu_broadcast(s);
+	mu_unlock(s);
+    }
+    raw_leave();
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTSTP, &sa, &oldsa);
+    sigemptyset(&set);
+    sigaddset(&set, SIGTSTP);
+    sigprocmask(SIG_UNBLOCK, &set, &oldset);
+    raise(SIGTSTP);
+    sigprocmask(SIG_SETMASK, &oldset, NULL);
+    sigaction(SIGTSTP, &oldsa, NULL);
+    if (s != NULL)
+	flag_set(&s->p.forward, 1);
+    raw_enter();
 }
 
 /*
@@ -3777,14 +4080,17 @@ parent_unix(int argc, char **argv)
 	return;
     }
     raw_enter();
+    sup_note_comp();
     while (!stop_loop)
     {
+	sup_note_comp();
 	fd_set		rf, wf;
 	int		maxfd = -1;
 	int		pr;
 	sup_sess_T	*as;
 
 	pull_attached();
+	sync_timeout();
 	flush_output();
 	flush_input();
 	/* select(), not poll(): poll() does not work on a tty on macOS. */
@@ -3814,7 +4120,19 @@ parent_unix(int argc, char **argv)
 		SUP_WATCH(wf, links[i].fd);
 	}
 #undef SUP_WATCH
-	pr = select(maxfd + 1, &rf, &wf, NULL, NULL);
+	{
+	    struct timeval	tv;
+	    struct timeval	*tvp = NULL;
+
+	    /* A held frame wakes the wait so a missing end marker can time out. */
+	    if (sync_on)
+	    {
+		tv.tv_sec = 0;
+		tv.tv_usec = 50000;
+		tvp = &tv;
+	    }
+	    pr = select(maxfd + 1, &rf, &wf, NULL, tvp);
+	}
 	if (pr < 0)
 	{
 	    if (errno == EINTR)
@@ -3829,7 +4147,7 @@ parent_unix(int argc, char **argv)
 	{
 	    char	b[64];
 	    ssize_t	n;
-	    int		fatal = 0, winch = 0, chld = 0;
+	    int		fatal = 0, winch = 0, chld = 0, tstp = 0;
 
 	    while ((n = read(sig_rd, b, sizeof b)) > 0)
 	    {
@@ -3843,8 +4161,12 @@ parent_unix(int argc, char **argv)
 			winch = 1;
 		    else if (b[k] == 'c')
 			chld = 1;
+		    else if (b[k] == 'z')
+			tstp = 1;
 		}
 	    }
+	    if (tstp)
+		suspend_self();
 	    if (winch)
 		resize_all();
 	    if (chld)
@@ -4044,7 +4366,7 @@ win_cmdline(void)
 	    free(cmd);
 	    return NULL;
 	}
-    if (!win_add_arg(cmd, cap, &u, "--avim-session"))
+    if (!win_add_arg(cmd, cap, &u, "--avim-compositor"))
     {
 	free(cmd);
 	return NULL;
@@ -4136,6 +4458,8 @@ sup_spawn(sup_sess_T *s)
 	SetEnvironmentVariableA("AVIM_SESSION_ACCENT", s->accent);
 	SetEnvironmentVariableA("AVIM_SESSION_PORT", port);
 	SetEnvironmentVariableA("AVIM_SESSION_TOKEN", token);
+	snprintf(port, sizeof port, "%lu", (unsigned long)GetCurrentProcessId());
+	SetEnvironmentVariableA("AVIM_SESSION_LEADER", port);
     }
     (void)env;
     memset(&pi, 0, sizeof pi);
@@ -4147,6 +4471,7 @@ sup_spawn(sup_sess_T *s)
     SetEnvironmentVariableA("AVIM_SESSION_ACCENT", NULL);
     SetEnvironmentVariableA("AVIM_SESSION_PORT", NULL);
     SetEnvironmentVariableA("AVIM_SESSION_TOKEN", NULL);
+    SetEnvironmentVariableA("AVIM_SESSION_LEADER", NULL);
     DeleteProcThreadAttributeList(si.lpAttributeList);
     free(si.lpAttributeList);
     free(cmd);
@@ -4513,6 +4838,7 @@ parent_win(int argc, char **argv)
 	DWORD	wr;
 
 	pull_attached();
+	sync_timeout();
 	flush_output();
 	flush_input();
 	win_service_sockets();
@@ -4542,7 +4868,7 @@ parent_win(int argc, char **argv)
 	/* Output, keys, a socket and an exit each have a handle, so the wait
 	 * does not run on a timer.  The timeout only covers a socket event
 	 * that was consumed with no data left to take. */
-	wr = WaitForMultipleObjects(nw, wait, FALSE, 500);
+	wr = WaitForMultipleObjects(nw, wait, FALSE, sync_on ? 50 : 500);
 	if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED)
 	    continue;
 	if (wr >= WAIT_OBJECT_0 && wr < WAIT_OBJECT_0 + (DWORD)nw)
@@ -4657,6 +4983,8 @@ sup_skip(int argc, char **argv)
 	    continue;
 	}
 	if (strcmp(a, "--avim-session") == 0
+		|| strcmp(a, "--avim-compositor") == 0
+		|| strcmp(a, "--avim-agent") == 0
 		|| strcmp(a, "--not-a-term") == 0
 		|| strcmp(a, "--stdio-channel") == 0
 		|| strcmp(a, "--version") == 0
@@ -4696,6 +5024,8 @@ avimsup_strip(int *argc, char ***argvp)
 
     for (i = 1, j = 1; i < *argc; ++i)
     {
+	if (strcmp(argv[i], "--avim-compositor") == 0)
+	    continue;
 	if (strcmp(argv[i], "--avim-session") == 0)
 	{
 	    mine = 1;
@@ -4726,6 +5056,10 @@ avimsup_strip(int *argc, char ***argvp)
     void
 avimsup_maybe_run(int argc, char **argv)
 {
+    if (avimcomp_wanted(argc, argv))
+	avimcomp_run(argc, argv);
+    if (avimagent_wanted(argc, argv))
+	avimagent_run(argc, argv);
     if (sup_skip(argc, argv))
 	return;
 #ifndef _WIN32

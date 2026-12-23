@@ -3,7 +3,7 @@ vim9script
 # aVim: the File Search dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 17
+# Last Change:	2026 Dec 21
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the Search dialog:
@@ -79,6 +79,9 @@ def ShowCursor()
   endif
   &t_ve = saved_t_ve
   cursor_hidden = false
+  if exists('*avim#SyncCursor')
+    avim#SyncCursor()
+  endif
 enddef
 
 def StopTimers()

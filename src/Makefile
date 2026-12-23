@@ -1594,6 +1594,8 @@ BASIC_SRC = \
 	scriptfile.c \
 	search.c \
 	session.c \
+	avimcomp.c \
+	avimagent.c \
 	sha256.c \
 	sign.c \
 	socketserver.c \
@@ -1779,6 +1781,8 @@ OBJ_COMMON = \
 	objects/search.o \
 	objects/session.o \
 	objects/avimsup.o \
+	objects/avimcomp.o \
+	objects/avimagent.o \
 	objects/sha256.o \
 	objects/sign.o \
 	objects/socketserver.o \
@@ -3653,6 +3657,12 @@ objects/session.o: session.c
 
 objects/avimsup.o: avimsup.c
 	$(CCC) -pthread -o $@ avimsup.c
+
+objects/avimcomp.o: avimcomp.c
+	$(CCC) -Ilibvterm/include -o $@ avimcomp.c
+
+objects/avimagent.o: avimagent.c
+	$(CCC) -Ilibvterm/include -o $@ avimagent.c
 
 objects/sha256.o: sha256.c
 	$(CCC) -o $@ sha256.c

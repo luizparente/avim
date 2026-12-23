@@ -73,7 +73,13 @@ struct VTermScreen
   VTermScreenCell *sb_buffer;
 
   ScreenPen pen;
+
+  /* DEC mode 2026: cells stay on sync_front until the update ends. */
+  int sync;
+  ScreenCell *sync_front;
 };
+
+static void damagescreen(VTermScreen *screen);
 
 static void clearcell(const VTermScreen *screen, ScreenCell *cell)
 {
@@ -92,6 +98,64 @@ static ScreenCell *getcell(const VTermScreen *screen, int row, int col)
   return screen->buffer + (screen->cols * row) + col;
 }
 
+/* Cells the caller is allowed to see.  During a synchronized update that is
+ * the snapshot taken when the update began, not the cells still being drawn. */
+static ScreenCell *getcell_display(const VTermScreen *screen, int row, int col)
+{
+  if(screen->sync && screen->sync_front) {
+    if(row < 0 || row >= screen->rows)
+      return NULL;
+    if(col < 0 || col >= screen->cols)
+      return NULL;
+    return screen->sync_front + (screen->cols * row) + col;
+  }
+  return getcell(screen, row, col);
+}
+
+static void sync_drop(VTermScreen *screen)
+{
+  if(screen->sync_front) {
+    vterm_allocator_free(screen->vt, screen->sync_front);
+    screen->sync_front = NULL;
+  }
+  screen->sync = 0;
+}
+
+void vterm_screen_set_sync(VTermScreen *screen, int val)
+{
+  size_t n;
+
+  if(val) {
+    if(screen->sync)
+      return;
+    if(screen->buffer == NULL || screen->rows < 1 || screen->cols < 1)
+      return;
+    n = (size_t)screen->rows * (size_t)screen->cols;
+    screen->sync_front = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * n);
+    if(screen->sync_front == NULL)
+      return;
+    memcpy(screen->sync_front, screen->buffer, sizeof(ScreenCell) * n);
+    screen->sync = 1;
+    return;
+  }
+
+  if(!screen->sync)
+    return;
+  sync_drop(screen);
+  damagescreen(screen);
+}
+
+int vterm_screen_sync_active(const VTermScreen *screen)
+{
+  return screen != NULL && screen->sync;
+}
+
+void vterm_screen_sync_end(VTermScreen *screen)
+{
+  if(screen != NULL)
+    vterm_screen_set_sync(screen, 0);
+}
+
 static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
 {
   ScreenCell *new_buffer = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * rows * cols);
@@ -108,6 +172,9 @@ static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
 static void damagerect(VTermScreen *screen, VTermRect rect)
 {
   VTermRect emit;
+
+  if(screen->sync)
+    return;
 
   switch(screen->damage_merge) {
   case VTERM_DAMAGE_CELL:
@@ -788,6 +855,11 @@ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *us
   int old_rows = screen->rows;
   int old_cols = screen->cols;
 
+  /* A resize changes the cell grid.  Finish a held update first so the
+   * snapshot cannot be read at the old size. */
+  if(screen->sync)
+    vterm_screen_set_sync(screen, 0);
+
   if(new_cols > old_cols) {
     /* Ensure that ->sb_buffer is large enough for a new or and old row */
     if(screen->sb_buffer)
@@ -929,6 +1001,8 @@ static VTermScreen *screen_new(VTerm *vt)
 
   screen->global_reverse = FALSE;
   screen->reflow = FALSE;
+  screen->sync = 0;
+  screen->sync_front = NULL;
 
   screen->callbacks = NULL;
   screen->cbdata    = NULL;
@@ -956,6 +1030,9 @@ INTERNAL void vterm_screen_free(VTermScreen *screen)
   vterm_allocator_free(screen->vt, screen->buffers[BUFIDX_PRIMARY]);
   if(screen->buffers[BUFIDX_ALTSCREEN])
     vterm_allocator_free(screen->vt, screen->buffers[BUFIDX_ALTSCREEN]);
+
+  if(screen->sync_front)
+    vterm_allocator_free(screen->vt, screen->sync_front);
 
   vterm_allocator_free(screen->vt, screen->sb_buffer);
 
@@ -992,7 +1069,7 @@ static size_t _get_chars(const VTermScreen *screen, const int utf8, void *buffer
 
   for(int row = rect.start_row; row < rect.end_row; row++) {
     for(int col = rect.start_col; col < rect.end_col; col++) {
-      ScreenCell *cell = getcell(screen, row, col);
+      ScreenCell *cell = getcell_display(screen, row, col);
 
       if (cell == NULL)
       {
@@ -1039,7 +1116,7 @@ size_t vterm_screen_get_text(const VTermScreen *screen, char *str, size_t len, c
 /* Copy internal to external representation of a screen cell */
 int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCell *cell)
 {
-  ScreenCell *intcell = getcell(screen, pos.row, pos.col);
+  ScreenCell *intcell = getcell_display(screen, pos.row, pos.col);
 
   if(!intcell)
     return 0;
@@ -1067,7 +1144,7 @@ int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCe
   cell->fg = intcell->pen.fg;
   cell->bg = intcell->pen.bg;
 
-  if(vterm_get_special_pty_type() == 2) {
+  if(vterm_get_special_pty_type() == 2 && !screen->sync) {
     // Get correct cell width from cell information contained in line buffer
     if(pos.col < (screen->cols - 1) &&
        getcell(screen, pos.row, pos.col + 1)->chars[0] == (uint32_t)-1) {
@@ -1084,7 +1161,7 @@ int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCe
       cell->width = 1;
   } else {
     if(pos.col < (screen->cols - 1) &&
-       getcell(screen, pos.row, pos.col + 1)->chars[0] == (uint32_t)-1)
+       getcell_display(screen, pos.row, pos.col + 1)->chars[0] == (uint32_t)-1)
       cell->width = 2;
     else
       cell->width = 1;
@@ -1097,7 +1174,7 @@ int vterm_screen_is_eol(const VTermScreen *screen, VTermPos pos)
 {
   /* This cell is EOL if this and every cell to the right is black */
   for(; pos.col < screen->cols; pos.col++) {
-    ScreenCell *cell = getcell(screen, pos.row, pos.col);
+    ScreenCell *cell = getcell_display(screen, pos.row, pos.col);
     if(cell->chars[0] != 0)
       return 0;
   }
@@ -1164,6 +1241,9 @@ void *vterm_screen_get_unrecognised_fbdata(VTermScreen *screen)
 
 void vterm_screen_flush_damage(VTermScreen *screen)
 {
+  if(screen->sync)
+    return;
+
   if(screen->pending_scrollrect.start_row != -1) {
     vterm_scroll_rect(screen->pending_scrollrect, screen->pending_scroll_downward, screen->pending_scroll_rightward,
         moverect_user, erase_user, screen);
@@ -1217,7 +1297,7 @@ static int attrs_differ(VTermAttrMask attrs, ScreenCell *a, ScreenCell *b)
 
 int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, VTermPos pos, VTermAttrMask attrs)
 {
-  ScreenCell *target = getcell(screen, pos.row, pos.col);
+  ScreenCell *target = getcell_display(screen, pos.row, pos.col);
 
   // TODO: bounds check
   extent->start_row = pos.row;
@@ -1231,12 +1311,12 @@ int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, 
   int col;
 
   for(col = pos.col - 1; col >= extent->start_col; col--)
-    if(attrs_differ(attrs, target, getcell(screen, pos.row, col)))
+    if(attrs_differ(attrs, target, getcell_display(screen, pos.row, col)))
       break;
   extent->start_col = col + 1;
 
   for(col = pos.col + 1; col < extent->end_col; col++)
-    if(attrs_differ(attrs, target, getcell(screen, pos.row, col)))
+    if(attrs_differ(attrs, target, getcell_display(screen, pos.row, col)))
       break;
   extent->end_col = col - 1;
 

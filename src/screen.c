@@ -2500,6 +2500,131 @@ reset_cterm_colors(void)
 }
 
 /*
+ * An aVim panel that does not have the cursor is drawn in grey.  The panel
+ * under the cursor stays in color.  Input Mode does not change this.
+ * 0: not a panel.  1: Diff Explorer.  2: Main Panel and its tabs.  3: terminal.
+ */
+    static int
+avim_panel_kind(win_T *wp)
+{
+#ifdef FEAT_EVAL
+    dictitem_T	*di;
+    char_u	*s;
+
+    if (wp == NULL || wp->w_vars == NULL)
+	return 0;
+    di = dict_find(wp->w_vars, (char_u *)"avim_panel", -1);
+    if (di == NULL || di->di_tv.v_type != VAR_STRING
+					|| di->di_tv.vval.v_string == NULL)
+	return 0;
+    s = di->di_tv.vval.v_string;
+    if (STRCMP(s, "diff") == 0)
+	return 1;
+    if (STRCMP(s, "main") == 0 || STRCMP(s, "tabs") == 0)
+	return 2;
+    if (STRCMP(s, "term") == 0)
+	return 3;
+#else
+    (void)wp;
+#endif
+    return 0;
+}
+
+    static int
+avim_popup_covers(int row, int col)
+{
+#ifdef FEAT_PROP_POPUP
+    win_T	*wp;
+
+    for (wp = first_popupwin; wp != NULL; wp = wp->w_next)
+	if ((wp->w_popup_flags & (POPF_HIDDEN | POPF_HIDDEN_FORCE)) == 0
+		&& row >= wp->w_winrow && row < wp->w_winrow + wp->w_height
+		&& col >= wp->w_wincol && col < wp->w_wincol + wp->w_width)
+	    return TRUE;
+    if (curtab != NULL)
+	for (wp = curtab->tp_first_popupwin; wp != NULL; wp = wp->w_next)
+	    if ((wp->w_popup_flags & (POPF_HIDDEN | POPF_HIDDEN_FORCE)) == 0
+		    && row >= wp->w_winrow
+		    && row < wp->w_winrow + wp->w_height
+		    && col >= wp->w_wincol
+		    && col < wp->w_wincol + wp->w_width)
+		return TRUE;
+#else
+    (void)row;
+    (void)col;
+#endif
+    return FALSE;
+}
+
+    static int
+avim_cell_dim(int row, int col)
+{
+    win_T	*wp;
+    int		here;
+    int		focus;
+
+    if (avim_popup_covers(row, col))
+	return FALSE;
+    here = 0;
+    for (wp = firstwin; wp != NULL; wp = wp->w_next)
+	if (row >= wp->w_winrow && row < wp->w_winrow + wp->w_height
+		&& col >= wp->w_wincol && col < wp->w_wincol + wp->w_width)
+	{
+	    here = avim_panel_kind(wp);
+	    break;
+	}
+    if (here == 0)
+	return FALSE;
+    focus = avim_panel_kind(curwin);
+    return here != focus;
+}
+
+/* Set while a cell of an unfocused aVim panel is being drawn. */
+int avim_dim_colors = FALSE;
+
+/* The dim state of the SGR sequence last emitted by screen_char(). */
+static int avim_drew_dim = FALSE;
+
+/*
+ * Foreground of an unfocused panel.  One grey, so syntax colors do not
+ * survive as different shades.  The background is left alone: greying it
+ * made the filled rows a different color from the empty ones.
+ */
+    guicolor_T
+avim_mute_rgb(guicolor_T rgb)
+{
+    if (rgb == INVALCOLOR || rgb == CTERMCOLOR || rgb < 0)
+	return rgb;
+    return (guicolor_T)0xa6a6a6;
+}
+
+/*
+ * Normal has no highlight entry.  A dimmed cell still has to be grey, or
+ * the color restored by screen_stop_highlight() stays on the terminal.
+ */
+    static void
+avim_dim_normal(void)
+{
+#ifdef FEAT_TERMGUICOLORS
+    if (p_tgc)
+    {
+	if (cterm_normal_fg_gui_color != INVALCOLOR)
+	    term_fg_rgb_color(cterm_normal_fg_gui_color);
+	if (cterm_normal_bg_gui_color != INVALCOLOR)
+	    term_bg_rgb_color(cterm_normal_bg_gui_color);
+	return;
+    }
+#endif
+    if (t_colors > 1)
+    {
+	if (cterm_normal_fg_color > 0)
+	    term_fg_color(cterm_normal_fg_color - 1);
+	if (cterm_normal_bg_color > 0)
+	    term_bg_color(cterm_normal_bg_color - 1);
+    }
+}
+
+/*
  * Put character ScreenLines["off"] on the screen at position "row" and "col",
  * using the attributes from ScreenAttrs["off"].
  */
@@ -2577,26 +2702,44 @@ screen_char(unsigned off, int row, int col)
 
     /*
      * Stop highlighting first, so it's easier to move the cursor.
+     * A focus change greys a different panel without changing the highlight
+     * id, so the color has to be emitted again when the grey state changes.
      */
     if (screen_char_attr != 0)
 	attr = screen_char_attr;
     else
 	attr = ScreenAttrs[off];
-    if (screen_attr != attr)
-	screen_stop_highlight();
+    {
+	int dim = avim_cell_dim(row, col);
+	int redo = screen_attr != attr || dim != avim_drew_dim;
 
-    windgoto(row, col);
-
+	/*
+	 * Stop with dimming off, so the Normal colors restored here are the
+	 * real ones.  The following highlight is what the cell actually uses.
+	 */
+	if (redo)
+	{
+	    avim_dim_colors = FALSE;
+	    screen_stop_highlight();
+	}
+	avim_dim_colors = dim;
+	windgoto(row, col);
 #ifdef FEAT_PROP_POPUP
-    // The cell is output below, the terminal matches ScreenLines again.
-    unmark_suppressed_cell(row, col);
-    if (enc_utf8 && ScreenLinesUC[off] != 0
-	    && utf_char2cells(ScreenLinesUC[off]) == 2)
-	unmark_suppressed_cell(row, col + 1);
+	// The cell is output below, the terminal matches ScreenLines again.
+	unmark_suppressed_cell(row, col);
+	if (enc_utf8 && ScreenLinesUC[off] != 0
+		&& utf_char2cells(ScreenLinesUC[off]) == 2)
+	    unmark_suppressed_cell(row, col + 1);
 #endif
-
-    if (screen_attr != attr)
-	screen_start_highlight(attr);
+	if (redo)
+	{
+	    if (attr != 0)
+		screen_start_highlight(attr);
+	    else if (dim)
+		avim_dim_normal();
+	}
+	avim_drew_dim = dim;
+    }
 
     if (enc_utf8 && ScreenLinesUC[off] != 0)
     {
@@ -2650,6 +2793,7 @@ screen_char(unsigned off, int row, int col)
     }
 
     screen_cur_col++;
+    avim_dim_colors = FALSE;
 }
 
 /*

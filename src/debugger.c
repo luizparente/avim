@@ -929,6 +929,12 @@ dbg_find_breakpoint(
     char_u	*fname,	    // file or function name
     linenr_T	after)	    // after this line number
 {
+    // aVim session quit loads and runs its own script.  An expression
+    // breakpoint would stop there, because the watch is evaluated in that
+    // script's context, and the quit would wait at the debug prompt.
+    if (debug_suppress_break > 0)
+	return (linenr_T)0;
+
     return debuggy_find(file, fname, after, &dbg_breakp, NULL);
 }
 

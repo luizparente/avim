@@ -2040,7 +2040,12 @@ limit_agent_topline(void)
     int		used;
     int		height;
 
-    if (!term_in_normal_mode(curbuf) || !buf_is_avim_agent(curbuf))
+    if (buf_is_avim_helper(curbuf))
+    {
+	if (buf_avim_helper_input(curbuf))
+	    return;
+    }
+    else if (!term_in_normal_mode(curbuf) || !buf_is_avim_agent(curbuf))
 	return;
 
     height = curwin->w_height;

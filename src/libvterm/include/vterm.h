@@ -500,6 +500,7 @@ void vterm_state_reset(VTermState *state, int hard);
 
 void vterm_state_get_cursorpos(const VTermState *state, VTermPos *cursorpos);
 // VIM: added
+int  vterm_state_get_cursorvisible(const VTermState *state);
 void vterm_state_get_mousestate(const VTermState *state, VTermMouseState *mousestate);
 void vterm_state_get_default_colors(const VTermState *state, VTermColor *default_fg, VTermColor *default_bg);
 void vterm_state_get_palette_color(const VTermState *state, int index, VTermColor *col);
@@ -657,6 +658,11 @@ int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, 
 int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCell *cell);
 
 int vterm_screen_is_eol(const VTermScreen *screen, VTermPos pos);
+
+/* DEC private mode 2026.  While a synchronized update is open, cell reads
+ * return the screen as it was when the update began. */
+int  vterm_screen_sync_active(const VTermScreen *screen);
+void vterm_screen_sync_end(VTermScreen *screen);
 
 /**
  * Same as vterm_state_convert_color_to_rgb(), but takes a `screen` instead of a `state`

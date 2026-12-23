@@ -915,6 +915,15 @@ static void set_dec_mode(VTermState *state, int num, int val)
     state->mode.bracketpaste = val;
     break;
 
+  case 2026:
+    {
+      VTermScreen *screen = vterm_obtain_screen(state->vt);
+
+      if(screen)
+        vterm_screen_set_sync(screen, val);
+    }
+    break;
+
   default:
     DEBUG_LOG1("libvterm: Unknown DEC mode %d\n", num);
     return;
@@ -988,6 +997,10 @@ static void request_dec_mode(VTermState *state, int num)
 
     case 2004:
       reply = state->mode.bracketpaste;
+      break;
+
+    case 2026:
+      reply = vterm_screen_sync_active(vterm_obtain_screen(state->vt));
       break;
 
     default:
@@ -2364,6 +2377,11 @@ void vterm_state_reset(VTermState *state, int hard)
 void vterm_state_get_cursorpos(const VTermState *state, VTermPos *cursorpos)
 {
   *cursorpos = state->pos;
+}
+
+int vterm_state_get_cursorvisible(const VTermState *state)
+{
+  return state->mode.cursor_visible;
 }
 
 void vterm_state_get_mousestate(const VTermState *state, VTermMouseState *mousestate)

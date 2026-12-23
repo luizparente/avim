@@ -1811,6 +1811,7 @@ do_one_cmd(
     int		may_have_range;
 #ifdef FEAT_EVAL
     int		did_set_expr_line = FALSE;
+    int		save_is_export = is_export;
 #endif
     int		sourcing = flags & DOCMD_VERBOSE;
     int		did_append_cmd = FALSE;
@@ -1821,6 +1822,10 @@ do_one_cmd(
     ea.line2 = 1;
 #ifdef FEAT_EVAL
     ++ex_nesting_level;
+    // A command nested inside ":export" is not part of that export.  A redraw
+    // or a TermResponse while ":export def" is still being read used to fail
+    // with E1043 and abort startup.  Restored at doend.
+    is_export = FALSE;
 #endif
 
     // When the last file has not been edited :q has to be typed twice.
@@ -2753,7 +2758,7 @@ doend:
 
     if (did_set_expr_line)
 	set_expr_line(NULL, NULL);
-    is_export = FALSE;
+    is_export = save_is_export;
 #endif
 
     undo_cmdmod(&cmdmod);
@@ -6523,6 +6528,38 @@ avim_session_active(void)
  * "cmd" is run again when the user confirms.  FAIL means the quit waits.
  * OK means it may proceed, including when this is not such a session.
  */
+#ifdef FEAT_EVAL
+/*
+ * Sourcing the session script must not stop the quit.  'verbose' prints every
+ * file it searches, and 'more' then waits at "-- More --" until a key arrives.
+ * An expression breakpoint is evaluated while that script runs; suppress it
+ * so the quit is not left sitting at the debug prompt.
+ */
+    static void
+avim_session_quiet_begin(int *save_more, int *save_verbose)
+{
+    *save_more = p_more;
+    *save_verbose = p_verbose;
+    p_more = FALSE;
+    p_verbose = 0;
+    ++no_wait_return;
+    ++emsg_silent;
+    ++debug_suppress_break;
+}
+
+    static void
+avim_session_quiet_end(int save_more, int save_verbose)
+{
+    if (debug_suppress_break > 0)
+	--debug_suppress_break;
+    --emsg_silent;
+    --no_wait_return;
+    p_more = save_more;
+    p_verbose = save_verbose;
+    need_wait_return = FALSE;
+}
+#endif
+
     int
 avim_confirm_session_quit(char_u *cmd)
 {
@@ -6541,14 +6578,21 @@ avim_confirm_session_quit(char_u *cmd)
 	typval_T	rettv;
 	char		func[] = "avim#session#ConfirmQuit";
 	int		ok;
+	int		save_more;
+	int		save_verbose;
 
 	argv[0].v_type = VAR_STRING;
 	argv[0].vval.v_string = cmd;
 	argv[1].v_type = VAR_UNKNOWN;
+	avim_session_quiet_begin(&save_more, &save_verbose);
 	if (call_vim_function(func, 1, argv, &rettv) == FAIL)
+	{
+	    avim_session_quiet_end(save_more, save_verbose);
 	    return OK;
-	ok = tv_get_number(&rettv) != 0;
+	}
+	ok = tv_get_bool(&rettv);
 	clear_tv(&rettv);
+	avim_session_quiet_end(save_more, save_verbose);
 	return ok ? OK : FAIL;
     }
 #else
@@ -6571,8 +6615,15 @@ avim_session_mark_closing(void)
     if (!avim_session_active())
 	return;
     argv[0].v_type = VAR_UNKNOWN;
-    if (call_vim_function(func, 0, argv, &rettv) == OK)
-	clear_tv(&rettv);
+    {
+	int	save_more;
+	int	save_verbose;
+
+	avim_session_quiet_begin(&save_more, &save_verbose);
+	if (call_vim_function(func, 0, argv, &rettv) == OK)
+	    clear_tv(&rettv);
+	avim_session_quiet_end(save_more, save_verbose);
+    }
 #endif
 }
 
@@ -6597,7 +6648,7 @@ avim_session_exec(char_u *cmd)
     argv[1].v_type = VAR_UNKNOWN;
     if (call_vim_function(func, 1, argv, &rettv) == FAIL)
 	return FALSE;
-    ok = tv_get_number(&rettv) != 0;
+    ok = tv_get_bool(&rettv);
     clear_tv(&rettv);
     return ok;
 # else

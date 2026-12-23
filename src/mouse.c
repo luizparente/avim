@@ -2515,7 +2515,11 @@ static char_u e_avim_cannot_scroll_standard[] =
 agent_refuses_wheel(buf_T *buf UNUSED)
 {
 #if defined(FEAT_TERMINAL) && defined(FEAT_EVAL)
-    return buf != NULL && term_in_normal_mode(buf) && buf_is_avim_agent(buf);
+    if (buf == NULL)
+	return FALSE;
+    if (buf_is_avim_helper(buf) && !buf_avim_helper_input(buf))
+	return TRUE;
+    return term_in_normal_mode(buf) && buf_is_avim_agent(buf);
 #else
     return FALSE;
 #endif

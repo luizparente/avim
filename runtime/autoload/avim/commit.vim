@@ -3,7 +3,7 @@ vim9script
 # aVim: the Commit Dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 17
+# Last Change:	2026 Dec 21
 #
 # A modal dialog in the middle of the screen with a drop shadow:
 #
@@ -135,6 +135,11 @@ def ShowCursor()
   endif
   &t_ve = saved_t_ve
   cursor_hidden = false
+  # Standard Mode hides the cursor again after the dialog puts the sequence
+  # back.  Input Mode and the command line keep it.
+  if exists('*avim#SyncCursor')
+    avim#SyncCursor()
+  endif
 enddef
 
 # Open the dialog.

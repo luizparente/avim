@@ -70,6 +70,7 @@ static void win_update(win_T *wp);
 static void redraw_custom_statusline(win_T *wp);
 #endif
 static void borrow_stl_vsep_hl(void);
+static void avim_comp_note_popups(void);
 #if defined(FEAT_SEARCH_EXTRA) || defined(FEAT_CLIPBOARD)
 static int  did_update_one_window;
 #endif
@@ -78,6 +79,25 @@ static int  did_update_one_window;
 static void redraw_listener_cleanup(void);
 static void invoke_redraw_listener_start_or_end(bool start);
 #endif
+
+/*
+ * Popups are drawn by the editor.  The helper overlay is painted afterwards,
+ * so the compositor has to be told which cells to leave alone before this
+ * frame is written.
+ */
+    static void
+avim_comp_note_popups(void)
+{
+#ifdef FEAT_EVAL
+    static int busy = FALSE;
+
+    if (busy || getenv("AVIM_COMP_PORT") == NULL)
+        return;
+    busy = TRUE;
+    do_cmdline_cmd((char_u *)"if exists('*avim#CompPopups')|call avim#CompPopups()|endif");
+    busy = FALSE;
+#endif
+}
 
 /*
  * Based on the current value of curwin->w_topline, transfer a screenfull
@@ -173,6 +193,7 @@ update_screen(int type_arg)
     // in some windows.
     may_update_popup_mask(type);
 #endif
+    avim_comp_note_popups();
 
 #ifdef FEAT_SYN_HL
     ++display_tick;	    // let syntax code know we're in a next round of
@@ -990,6 +1011,9 @@ win_redr_ruler(win_T *wp, int always, int ignore_pum)
     void
 after_updating_screen(int may_resize_shell UNUSED)
 {
+    // Popup geometry can change while the frame is drawn.  Send the final
+    // rectangles before the compositor paints this frame's overlay.
+    avim_comp_note_popups();
     updating_screen = FALSE;
 #ifdef FEAT_GUI
     if (may_resize_shell)
@@ -1730,6 +1754,17 @@ win_update(win_T *wp)
 	return;
     }
 #endif
+
+    // The compositor paints this helper hole.  Leave the last overlay cells
+    // in place; the status line and the separator are drawn by the caller.
+    if (buf_avim_overlay(buf))
+    {
+	draw_vsep_win(wp, 0);
+	wp->w_redr_type = 0;
+	if (override_success)
+	    pop_highlight_overrides();
+	return;
+    }
 
 #ifdef FEAT_SEARCH_EXTRA
     init_search_hl(wp, &screen_search_hl);

@@ -15,6 +15,7 @@ func SetUp()
   call avim#search#Reset()
   call avim#fsearch#Reset()
   call avim#session#Ribbon()
+  call avim#shadow#Redefine()
   " The same for the color script: the tests below call it after changing
   " directory.
   call avim#colors#TrueColorTerminal({})
@@ -112,6 +113,43 @@ func s:Panel()
   return getwinvar(0, 'avim_panel', '')
 endfunc
 
+" Standard Mode hides the cursor.  Select Mode and the command line show it.
+func Test_avim_standard_mode_hides_cursor()
+  let save_ve = &t_ve
+  try
+    let &t_ve = 'AVIM-CURSOR'
+    call avim#Setup()
+    " The Agent starts in Terminal-Job, which is Input Mode.  The Diff
+    " Explorer is Standard Mode, and its buffer is not modifiable.
+    call win_gotoid(s:Panels().diff)
+    call assert_equal('n', mode())
+    call assert_equal('', &t_ve)
+    call feedkeys('v', 'xt')
+    call assert_equal('AVIM-CURSOR', &t_ve)
+    call feedkeys("\<Esc>", 'xt')
+    call assert_equal('', &t_ve)
+    " feedkeys(':', 'xt') does not stay on the command line.  Record 't_ve'
+    " while it is open, then leave it.
+    let g:avim_cmdline_ve = 'unset'
+    augroup avim_cursor_test
+      autocmd!
+      autocmd CmdlineEnter * let g:avim_cmdline_ve = &t_ve
+    augroup END
+    call feedkeys(":\<Esc>", 'xt')
+    call assert_equal('AVIM-CURSOR', g:avim_cmdline_ve)
+    call WaitForAssert({-> assert_equal('', &t_ve)})
+    call avim#Release()
+    call assert_equal('AVIM-CURSOR', &t_ve)
+  finally
+    autocmd! avim_cursor_test
+    augroup! avim_cursor_test
+    unlet! g:avim_cmdline_ve
+    silent! call avim#Release()
+    let &t_ve = save_ve
+    call feedkeys("\<Esc>", 'xt')
+  endtry
+endfunc
+
 func Test_avim_layout()
   call avim#Setup()
   let panels = s:Panels()
@@ -144,6 +182,18 @@ func Test_avim_layout()
 
   " The cursor starts in the Main Panel.
   call assert_equal(panels.main, win_getid())
+endfunc
+
+" setbufvar() of an option on a buffer that is not in a window inserts the
+" autocmd window and removes it again.  The panels stay open, so exit cannot
+" collapse to one window before it frees that autocmd window.  A
+" heap-use-after-free on that free is only reported by ASan or valgrind.
+func Test_avim_hidden_buf_option_at_exit()
+  call avim#Setup()
+  badd Xhidden-avim.txt
+  call setbufvar(bufnr('Xhidden-avim.txt'), '&modifiable', 0)
+  call assert_equal(0, getbufvar(bufnr('Xhidden-avim.txt'), '&modifiable'))
+  call assert_true(winnr('$') > 1)
 endfunc
 
 func Test_avim_tab_cycles_panels()
@@ -1054,6 +1104,39 @@ func Test_avim_icons_plain()
   call assert_match('^    ? new.txt *$', s:DiffLines()[3])
 endfunc
 
+" The colors the compositor sends for the Standard Mode copy of a panel.
+func Test_avim_panel_colors()
+  new
+  call setline(1, ['red and green', 'short'])
+  " of the second line: one run goes past the end, one starts after it, and one
+  " is not a run
+  call avim#shadow#Paint(bufnr(), ['1,3,e06c75,,0;9,5,98c379,334455,5;',
+        \ '3,99,ffffff,,0;40,4,ffffff,,0;junk;', '1,1,ffffff,,0;'])
+  let first = prop_list(1)
+  call assert_equal([[1, 3], [9, 5]], map(copy(first), '[v:val.col, v:val.length]'))
+  call assert_equal([[3, 3]], map(prop_list(2), '[v:val.col, v:val.length]'))
+  let red = hlget(first[0].type)[0]
+  call assert_equal('#e06c75', red.guifg)
+  call assert_false(has_key(red, 'guibg'), string(red))
+  let green = hlget(first[1].type)[0]
+  call assert_equal('#334455', green.guibg)
+  call assert_equal(#{bold: v:true, underline: v:true}, green.gui)
+  " without 'termguicolors'
+  if str2nr(&t_Co) >= 256
+    call assert_equal('168', red.ctermfg)
+  endif
+
+  " a color scheme clears the groups, they are defined again
+  highlight clear
+  call avim#shadow#Redefine()
+  call assert_equal('#e06c75', hlget(first[0].type)[0].guifg)
+
+  " painting again takes the old colors away
+  call avim#shadow#Paint(bufnr(), [''])
+  call assert_equal([], prop_list(1))
+  bwipe!
+endfunc
+
 " The line with the cursor lights up over the whole width, in the green of the
 " ribbon.  When the cursor is in another panel it is dim.
 func Test_avim_cursor_line_is_lit()
@@ -1319,7 +1402,9 @@ func Test_avim_commit_dialog_hides_cursor()
     call assert_match('AvimDlgCursor', join(s:DlgTypes(9), ' '))
     call feedkeys("\<Esc>", 'xt')
     call assert_false(avim#commit#IsOpen())
-    call assert_equal('AVIM-CURSOR', &t_ve)
+    " The dialog puts the sequence back, then Standard Mode hides the cursor
+    " again.
+    call assert_equal('', &t_ve)
   finally
     call avim#commit#Close()
     let &t_ve = save_ve
@@ -3543,4 +3628,39 @@ func Test_avim_fsearch_dialog()
   call assert_true(avim#fsearch#IsOpen())
   call feedkeys("\<Esc>", 'xt')
   call assert_false(avim#fsearch#IsOpen())
+endfunc
+
+" A redraw or an autocmd in the middle of :export used to be parsed as part
+" of that export.  Startup hits this while reading avim.vim: the screen
+" updates, and E1043 ("Invalid command after :export") stops VimEnter.
+func Test_avim_export_survives_redraw()
+  let save_port = getenv('AVIM_COMP_PORT')
+  call setenv('AVIM_COMP_PORT', '9')
+  let lines =<< trim END
+    vim9script
+    def Trigger(): number
+      redraw
+      doautocmd User AvimExportProbe
+      return 1
+    enddef
+    g:avim_export_probe = 0
+    autocmd! User AvimExportProbe
+    autocmd User AvimExportProbe g:avim_export_probe = 1
+    export var probed = Trigger()
+    autocmd! User AvimExportProbe
+    assert_equal(1, probed)
+    assert_equal(1, g:avim_export_probe)
+  END
+  call writefile(lines, 'Xexport.vim', 'D')
+  try
+    source Xexport.vim
+  finally
+    autocmd! User AvimExportProbe
+    unlet! g:avim_export_probe
+    if save_port is v:null || save_port == ''
+      call setenv('AVIM_COMP_PORT', v:null)
+    else
+      call setenv('AVIM_COMP_PORT', save_port)
+    endif
+  endtry
 endfunc

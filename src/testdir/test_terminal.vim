@@ -2789,6 +2789,34 @@ func Test_terminal_agent_burst()
   endtry
 endfunc
 
+" DEC mode 2026 keeps the previous screen until the update ends.  A missing
+" end marker must not hide the new text forever.
+func Test_terminal_synchronized_output()
+  CheckUnix
+  let buf = 0
+  try
+    let buf = term_start(&shell, {'term_rows': 8, 'term_cols': 40})
+    call WaitForAssert({-> assert_notequal('', term_getline(buf, 1))})
+    call term_sendkeys(buf, "printf '\\033[H\\033[JSYNC-BEFORE\\n'\<CR>")
+    call WaitForAssert({-> assert_match('SYNC-BEFORE', term_getline(buf, 1))})
+    call term_sendkeys(buf, "printf '\\033[?2026h\\033[H\\033[JSYNC-AFTER\\n'; touch Xsync_held; sleep 0.5; printf '\\033[?2026l'\<CR>")
+    call WaitForAssert({-> assert_true(filereadable('Xsync_held'))})
+    call assert_match('SYNC-BEFORE', term_getline(buf, 1))
+    call assert_notmatch('SYNC-AFTER', join(map(range(1, 8), {_, l -> term_getline(buf, l)}), "\n"))
+    call WaitForAssert({-> assert_match('SYNC-AFTER', term_getline(buf, 1))}, 2000)
+    call delete('Xsync_held')
+
+    call term_sendkeys(buf, "printf '\\033[?2026h\\033[H\\033[JSYNC-TIMEOUT\\n'\<CR>")
+    call WaitForAssert({-> assert_match('SYNC-TIMEOUT', term_getline(buf, 1))}, 2000)
+    call term_sendkeys(buf, "exit\<CR>")
+    call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))})
+  finally
+    if buf > 0 && bufexists(buf)
+      exe buf .. 'bwipe!'
+    endif
+  endtry
+endfunc
+
 " Typing in Terminal-Job mode keeps Vim's cursor on the terminal cursor.
 " A redraw must not leave it on the last padded row of an Agent snapshot,
 " below the line the job is using.

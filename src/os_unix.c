@@ -1396,7 +1396,22 @@ mch_suspend(void)
     sigcont_received = FALSE;
 # endif
 
-    kill(0, SIGTSTP);	    // send ourselves a STOP signal
+    /*
+     * The compositor calls setsid(), so this editor's process group is
+     * orphaned and the kernel discards SIGTSTP.  Stop the session parent,
+     * which is the process the shell started.
+     */
+    {
+	const char	*leader = getenv("AVIM_SESSION_LEADER");
+	pid_t		dest = 0;
+
+	if (leader != NULL && leader[0] != '\0')
+	    dest = (pid_t)atol(leader);
+	if (dest > 1 && dest != getpid())
+	    kill(dest, SIGTSTP);
+	else
+	    kill(0, SIGTSTP);	    // send ourselves a STOP signal
+    }
 
 # if defined(SIGCONT)
     /*

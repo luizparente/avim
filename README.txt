@@ -44,6 +44,10 @@ other Vim keys are unchanged.
     Space d f t m           go to the Diff Explorer, File Explorer, Terminal,
                             Main Panel
     Space c, Ctrl+Shift+C   open the Commit Dialog
+    Space s, :search {text} search for a literal substring in project file
+                            contents
+    Space o, :fsearch {name} search for a literal substring in project
+                            filenames
     Ctrl+], Ctrl+Esc,       in a terminal panel: leave the job, so the keys
     Shift+Esc               above work again
     Esc                     in the Built-In Terminal: leave typing

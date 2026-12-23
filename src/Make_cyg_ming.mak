@@ -893,6 +893,8 @@ OBJ = \
 	$(OUTDIR)/search.o \
 	$(OUTDIR)/session.o \
 	$(OUTDIR)/avimsup.o \
+	$(OUTDIR)/avimcomp.o \
+	$(OUTDIR)/avimagent.o \
 	$(OUTDIR)/sha256.o \
 	$(OUTDIR)/sign.o \
 	$(OUTDIR)/socketserver.o \
@@ -982,6 +984,9 @@ endif
 
 ifeq ($(CHANNEL),yes)
 OBJ += $(OUTDIR)/job.o $(OUTDIR)/channel.o
+LIB += -lws2_32
+endif
+ifneq ($(CHANNEL),yes)
 LIB += -lws2_32
 endif
 

@@ -278,10 +278,29 @@ the Agent keeps running while another tab is shown.
 							*avim-close-tab*
 <Space>x closes the file that is shown: its tab goes and the tab on the left
 of it is shown.  This works in Standard Mode, in a file in the Main Panel, in
-the other panels it does nothing.  The Agent cannot be closed.  A file that
-has changes that are not written is not closed either, you get a message:
-write it first, or use `:bdelete!` to throw the changes away.  The panels are
+the other panels it does nothing.  The Agent cannot be closed.  The panels are
 not closed.  Open the file again from an explorer.
+
+When the file has changes that are not written a dialog asks what to do with
+them: >
+
+	 Close file
+
+	 a.txt
+
+	 You have unsaved changes. Keep them?
+
+	    Save     Discard     Cancel
+<
+	Save		Write the file with `:write` and close it.
+	Discard		Throw the changes away and close the file, like
+			`:bdelete!`.
+	Cancel		Close the dialog, nothing changes.
+
+<Tab>, <S-Tab>, <Left> and <Right> move between the buttons, <CR> or <Space>
+press the one with the focus, which is Save at first.  <Esc> and CTRL-C
+cancel.  When the file cannot be written, for example because it is read-only
+or has no name yet, you get the message of `:write` and the file stays open.
 
 Every file that is opened has line numbers, always.  Also when you reset the
 'number' option.

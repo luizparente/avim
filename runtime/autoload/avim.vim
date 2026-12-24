@@ -1971,7 +1971,7 @@ def SetupAutocmds()
     autocmd WinEnter * CompFocus()
     autocmd OptionSet emoji AlignPanels()
     autocmd CmdlineEnter * SyncCursor()
-    autocmd SafeState * if InFile() != cursor_in_file | SyncCursor(false) | endif
+    autocmd SafeState * if CursorWanted() != cursor_wanted | SyncCursor(false) | endif
     autocmd CmdlineLeave * FlushHelperShadows()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
   augroup END
@@ -2059,16 +2059,34 @@ export def NextTab(step: number = 1)
 enddef
 
 # Close the tab that is shown in the Main Panel: the file is no longer open.
-# The Agent cannot be closed.  A file with changes that are not written is not
-# closed either, so that they cannot get lost by accident.  The panels stay.
-export def CloseTab()
+# The Agent cannot be closed.  For a file with changes that are not written a
+# dialog asks what to do, so that they cannot get lost by accident.  It calls
+# this again with "how" set to "save" or "discard" and the buffer it asked
+# about.  The panels stay.
+export def CloseTab(how: string = '', asked: number = 0)
   var nr = winbufnr(win_ids.main)
   var live = LiveTabs()
   var idx = index(live, nr)
-  if idx < 1
+  if idx < 1 || (how != '' && nr != asked)
     return
   endif
-  if getbufvar(nr, '&modified')
+  if how == 'save'
+    try
+      win_execute(win_ids.main, 'write', '')
+    catch
+      echohl ErrorMsg
+      echomsg substitute(v:exception, '^Vim(\a\+):', '', '')
+      echohl None
+      return
+    endtry
+    # ":write" asked whether to overwrite a newer file, and that was refused.
+    if getbufvar(nr, '&modified')
+      return
+    endif
+  elseif how == '' && getbufvar(nr, '&modified')
+    if avim#close#Open(nr)
+      return
+    endif
     echohl ErrorMsg
     echomsg 'aVim: ' .. fnamemodify(bufname(nr), ':t')
           .. ' has changes that are not written, write it first or use :bdelete!'
@@ -2078,7 +2096,7 @@ export def CloseTab()
   # Show the tab on the left of it, then the file can go.
   ShowBuffer(live[idx - 1])
   filter(tabs, (_, n) => n != nr)
-  execute 'bdelete ' .. nr
+  execute (how == 'discard' ? 'bdelete! ' : 'bdelete ') .. nr
   RedrawTabs()
 enddef
 
@@ -2444,8 +2462,9 @@ enddef
 var saved_t_ve = ''
 var cursor_seq_saved = false
 var standard_hid_cursor = false
-# What InFile() was when SyncCursor() was last called.
-var cursor_in_file = false
+# What CursorWanted() was when SyncCursor() was last called.  Not everything
+# that changes it has an event, the end of the hit-enter prompt does not.
+var cursor_wanted = false
 
 # Whether the current window shows a file, also a new one or a help file, and
 # not a panel, an explorer or the choice of a harness.
@@ -2479,7 +2498,7 @@ enddef
 # Vim draws the screen the next time, changing 't_ve' makes it do that.  This
 # is for a change of windows, more of them can follow before it is complete.
 export def SyncCursor(now: bool = true)
-  cursor_in_file = InFile()
+  cursor_wanted = CursorWanted()
   if !cursor_seq_saved
     saved_t_ve = &t_ve
     cursor_seq_saved = true

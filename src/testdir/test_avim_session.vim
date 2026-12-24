@@ -532,6 +532,55 @@ func Test_avim_session_file_cursor()
   endtry
 endfunc
 
+" The file was changed by something else since it was read: ":write" asks
+" before it overwrites that.  The prompt after it does not leave the cursor
+" visible in the panels.
+func Test_avim_session_close_unsaved()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, ":edit a.txt\<CR>")
+    call WaitForAssert({-> assert_match('1 one', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, 'Amine')
+    call WaitForAssert({-> assert_match('1 onemine', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    call writefile(['theirs, and longer'], repo .. '/a.txt')
+
+    for answer in ['n', 'y']
+      call term_sendkeys(buf, ' x')
+      call WaitForAssert({-> assert_match('Keep them?', s:Screen(buf))}, 10000)
+      call s:AssertCursor(buf, 0)
+      call term_sendkeys(buf, "\<CR>")
+      call WaitForAssert({-> assert_match('want to write to it', s:Screen(buf))}, 10000)
+      call assert_equal(['theirs, and longer'], readfile(repo .. '/a.txt'))
+      call term_sendkeys(buf, answer)
+      call WaitForAssert({-> assert_match('Press ENTER', s:Screen(buf))}, 10000)
+      call term_sendkeys(buf, "\<CR>")
+      call WaitForAssert({-> assert_notmatch('Press ENTER', s:Screen(buf))}, 10000)
+      if answer == 'n'
+        call assert_match('1 onemine', s:Screen(buf))
+        call assert_equal(['theirs, and longer'], readfile(repo .. '/a.txt'))
+        call s:AssertCursor(buf, 1)
+      endif
+    endfor
+    call assert_equal(['onemine'], readfile(repo .. '/a.txt'))
+    call WaitForAssert({-> assert_notmatch('onemine', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 0)
+
+    " The same prompt after a command in a panel.
+    call term_sendkeys(buf, ":echo \"x\\ny\"\<CR>")
+    call WaitForAssert({-> assert_match('Press ENTER', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<CR>")
+    call s:AssertCursor(buf, 0)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " Unfocused panels stay grey.  Input Mode does not put the color back.
 func Test_avim_session_unfocused_panels_stay_grey()
   CheckFeature terminal

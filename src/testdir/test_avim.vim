@@ -14,6 +14,7 @@ func SetUp()
   call avim#commit#Reset()
   call avim#search#Reset()
   call avim#fsearch#Reset()
+  call avim#close#Close()
   call avim#session#Ribbon()
   call avim#shadow#Redefine()
   " The same for the color script: the tests below call it after changing
@@ -32,6 +33,7 @@ func TearDown()
   call avim#commit#Reset()
   call avim#search#Reset()
   call avim#fsearch#Reset()
+  call avim#close#Close()
   call avim#Release()
   set timeoutlen&
   exe 'cd ' .. fnameescape(s:save_cwd)
@@ -1296,12 +1298,14 @@ func Test_avim_close_tab()
   call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
   call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
 
-  " a file with changes that are not written stays
+  " a file with changes that are not written stays, a dialog asks about them
   call setline(1, 'changed')
   call feedkeys(' x', 'xt')
   call assert_equal(['Agent', 'a.txt +'], avim#TabLabels())
   call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
-  call assert_match('has changes that are not written', execute('messages'))
+  call assert_true(avim#close#IsOpen())
+  call feedkeys("\<Esc>", 'xt')
+  call assert_false(avim#close#IsOpen())
   write
   call feedkeys(' x', 'xt')
   call assert_equal(['Agent'], avim#TabLabels())
@@ -1344,6 +1348,107 @@ func Test_avim_close_tab()
     call assert_equal(['Agent', 'new.txt', 'a.txt'], avim#TabLabels())
     call assert_equal(text, getbufline('a.txt', 1, '$'))
   endfor
+endfunc
+
+" The label of the button with the focus in the dialog for unsaved changes.
+func s:CloseFocus()
+  let buf = winbufnr(avim#close#Popup())
+  let line = getbufline(buf, 7)[0]
+  let props = filter(prop_list(7, {'bufnr': buf}), {_, p -> p.type == 'AvimDlgBtnFocus'})
+  return len(props) == 1 ? strpart(line, props[0].col - 1, props[0].length) : props
+endfunc
+
+" Closing a file with changes that are not written asks what to do with them.
+func Test_avim_close_unsaved()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  let save_ve = &t_ve
+  let &t_ve = 'AVIM-CURSOR'
+  call avim#Setup()
+  call avim#OpenFile('sub/b.txt')
+  call avim#OpenFile('a.txt')
+  let nr = bufnr()
+
+  " Without changes there is nothing to ask.  With them the dialog is over the
+  " file, in the middle, with a shadow, and hides the cursor.
+  call setline(1, 'changed')
+  call feedkeys(' x', 'xt')
+  call assert_true(avim#close#IsOpen())
+  call assert_equal(['Close file', '', 'a.txt', '',
+        \ 'You have unsaved changes. Keep them?', '',
+        \ '   Save      Discard      Cancel'],
+        \ map(getbufline(winbufnr(avim#close#Popup()), 1, '$'), {_, l -> trim(l, ' ', 2)}))
+  let pos = popup_getpos(avim#close#Popup())
+  call assert_equal(1, pos.visible)
+  call assert_inrange(-1, 1, (&columns - pos.width) / 2 + 1 - pos.col)
+  call assert_equal(2, len(popup_list()))
+  call assert_equal('', &t_ve)
+
+  " Save has the focus.  The keys go around, others do nothing.
+  let seen = [s:CloseFocus()]
+  for key in ["\<Tab>", "\<Right>", "\<Tab>", "\<S-Tab>", "\<Left>", 'd', ':', 'x']
+    call feedkeys(key, 'xt')
+    call add(seen, s:CloseFocus())
+  endfor
+  call assert_equal([' Save ', ' Discard ', ' Cancel ', ' Save ', ' Cancel ',
+        \ ' Discard ', ' Discard ', ' Discard ', ' Discard '], seen)
+
+  " Cancel, <Esc> and CTRL-C change nothing.
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  for key in ["\<Esc>", "\<C-C>"]
+    call assert_false(avim#close#IsOpen())
+    call assert_equal([], popup_list())
+    call assert_equal('AVIM-CURSOR', &t_ve)
+    call assert_equal([nr, 1, 'changed'], [bufnr(), &modified, getline(1)])
+    call assert_equal(['one', 'two'], readfile('a.txt'))
+    call feedkeys(' x', 'xt')
+    call assert_equal(' Save ', s:CloseFocus())
+    call feedkeys(key, 'xt')
+  endfor
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['Agent', 'b.txt', 'a.txt +'], avim#TabLabels())
+
+  " Discard: closed and the file is what it was.
+  call feedkeys(" x\<Tab>\<CR>", 'xt')
+  call assert_equal(['Agent', 'b.txt'], avim#TabLabels())
+  call assert_equal('b.txt', fnamemodify(bufname(), ':t'))
+  call assert_false(bufloaded(nr))
+  call assert_equal(['one', 'two'], readfile('a.txt'))
+
+  " Save: written and closed.
+  call avim#OpenFile('a.txt')
+  call assert_equal(['one', 'two'], getline(1, '$'))
+  call setline(1, 'changed')
+  call feedkeys(' x ', 'xt')
+  call assert_equal(['Agent', 'b.txt'], avim#TabLabels())
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  call assert_equal([], popup_list())
+
+  " What cannot be written stays open, with the message of ":write".
+  call avim#OpenFile('a.txt')
+  setlocal readonly
+  call setline(1, 'again')
+  call feedkeys(" x\<CR>", 'xt')
+  call assert_match('E45:', execute('1messages'))
+  call assert_equal(['Agent', 'b.txt', 'a.txt +'], avim#TabLabels())
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  call feedkeys(" x\<Tab>\<CR>", 'xt')
+  hide enew
+  call setline(1, 'new')
+  call feedkeys(' x', 'xt')
+  call assert_equal('[No Name]', getbufline(winbufnr(avim#close#Popup()), 3)[0])
+  call feedkeys("\<CR>", 'xt')
+  call assert_match('E32:', execute('1messages'))
+  call assert_equal([1, 'new'], [&modified, getline(1)])
+  call feedkeys(" x\<Tab>\<CR>", 'xt')
+  call assert_equal(['Agent', 'b.txt'], avim#TabLabels())
+
+  " An answer is only used for the file that it was about.
+  call setline(1, 'other')
+  call avim#CloseTab('discard', nr)
+  call assert_equal(['Agent', 'b.txt +'], avim#TabLabels())
+  call assert_equal('other', getline(1))
+  let &t_ve = save_ve
 endfunc
 
 " The lines of the Commit Dialog, without the spaces at the end.

@@ -1735,6 +1735,80 @@ func Test_avim_session_discard_dialog()
   endtry
 endfunc
 
+" <Space>q quits, after saving all the files or none.
+func Test_avim_session_quit_key()
+  CheckFeature terminal
+  for how in ['clean', 'cleany', 'save', 'discard']
+    let repo = s:Repo()
+    let buf = 0
+    try
+      call writefile(['two'], repo .. '/b.txt')
+      let buf = s:Start(repo)
+      call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 20000)
+      if how !~ 'clean'
+        for [name, text] in [['a', 'one'], ['b', 'two']]
+          call term_sendkeys(buf, $":hide edit {name}.txt\<CR>")
+          call WaitForAssert({-> assert_match('1 ' .. text, s:Screen(buf))}, 10000)
+          call term_sendkeys(buf, 'Amine')
+          call WaitForAssert({-> assert_match(text .. 'mine', s:Screen(buf))}, 10000)
+          call term_sendkeys(buf, "\<Esc>")
+          call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+        endfor
+      endif
+      call term_sendkeys(buf, ' q')
+      if how =~ 'clean'
+        call WaitForAssert({-> assert_match('Quit aVim?.*Yes      No', s:Screen(buf))}, 10000)
+        call s:AssertCursor(buf, 0)
+        call assert_match('running', term_getstatus(buf))
+        call term_sendkeys(buf, how == 'cleany' ? 'y' : "\<CR>")
+      else
+        call WaitForAssert({-> assert_match('Quit aVim.*a.txt, b.txt.*Keep them?', s:Screen(buf))}, 10000)
+        call assert_match('running', term_getstatus(buf))
+        call term_sendkeys(buf, how == 'save' ? "\<CR>" : "\<Tab>\<CR>")
+      endif
+      call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+      call assert_equal(0, job_info(term_getjob(buf)).exitval)
+      let end = how == 'save' ? 'mine' : ''
+      call assert_equal(['one' .. end], readfile(repo .. '/a.txt'), how)
+      call assert_equal(['two' .. end], readfile(repo .. '/b.txt'), how)
+    finally
+      call s:Stop(buf, repo)
+    endtry
+  endfor
+endfunc
+
+" An aVim without a compositor, started from a shell: quitting from a panel
+" gives the shell its cursor back.
+func Test_avim_session_quit_cursor()
+  CheckFeature terminal
+  CheckExecutable sh
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
+    let cmd = 'AVIM_SESSION_ID=x ' .. shellescape(fnamemodify(GetVimProg(), ':p'))
+          \ .. ' -u NORC -N -U NONE -i NONE --cmd "set t_u7="'
+          \ .. ' --cmd "let g:avim_harness = \"exec sleep 9999\""; echo BACK; exec cat'
+    let buf = term_start(['sh', '-c', cmd], #{cwd: repo, term_rows: 24, term_cols: 100})
+    call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>")
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, ' q')
+    call WaitForAssert({-> assert_match('Quit aVim?', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_match('BACK', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+  finally
+    if buf > 0
+      call job_stop(term_getjob(buf), 'kill')
+      call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 5000)
+      exe 'bwipe!' buf
+    endif
+    call delete(repo, 'rf')
+  endtry
+endfunc
+
 " No leaves the session and its files.  Yes then removes them.
 func Test_avim_session_quit_confirm()
   CheckUnix
@@ -1753,6 +1827,13 @@ func Test_avim_session_quit_confirm()
     call term_sendkeys(buf, 'n')
     call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
     call assert_true(filereadable(wt .. '/keep.txt'))
+    call assert_match('Session 2', term_getline(buf, 1))
+    " The key asks the same, and nothing before that.
+    call term_sendkeys(buf, ' q')
+    call WaitForAssert({-> assert_match('Are you sure\|Quit aVim', s:Screen(buf))}, 10000)
+    call assert_notmatch('Quit aVim', s:Screen(buf))
+    call term_sendkeys(buf, 'n')
+    call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
     call assert_match('Session 2', term_getline(buf, 1))
     call term_sendkeys(buf, "\<C-\>\<C-N>:wqa\<CR>")
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)

@@ -1953,6 +1953,7 @@ def SetupMappings()
   # Also mapped where it does nothing: <Space> opens a file in an explorer, and
   # then the "x" would delete a character in it.
   nnoremap <silent> <Space>x <ScriptCmd>CloseCurrentTab()<CR>
+  nnoremap <silent> <Space>q <ScriptCmd>Quit()<CR>
 enddef
 
 def SetupAutocmds()
@@ -1973,6 +1974,7 @@ def SetupAutocmds()
     autocmd CmdlineEnter * SyncCursor()
     autocmd SafeState * if CursorWanted() != cursor_wanted | SyncCursor(false) | endif
     autocmd CmdlineLeave * FlushHelperShadows()
+    autocmd VimLeave * RestoreCursor()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
   augroup END
 enddef
@@ -2058,6 +2060,12 @@ export def NextTab(step: number = 1)
   ShowBuffer(live[((idx + step) % n + n) % n])
 enddef
 
+# What the name of buffer "nr" is in a tab, a dialog and a message.
+def ShortName(nr: number): string
+  var name = fnamemodify(bufname(nr), ':t')
+  return name == '' ? '[No Name]' : name
+enddef
+
 # Close the tab that is shown in the Main Panel: the file is no longer open.
 # The Agent cannot be closed.  For a file with changes that are not written a
 # dialog asks what to do, so that they cannot get lost by accident.  It calls
@@ -2084,7 +2092,7 @@ export def CloseTab(how: string = '', asked: number = 0)
       return
     endif
   elseif how == '' && getbufvar(nr, '&modified')
-    if avim#close#Open(nr)
+    if avim#close#Open('Close file', [ShortName(nr)], $"avim#CloseTab('%s', {nr})")
       return
     endif
     echohl ErrorMsg
@@ -2098,6 +2106,44 @@ export def CloseTab(how: string = '', asked: number = 0)
   filter(tabs, (_, n) => n != nr)
   execute (how == 'discard' ? 'bdelete! ' : 'bdelete ') .. nr
   RedrawTabs()
+enddef
+
+# The buffers with changes that ":qall" would complain about, also when they are
+# not shown.
+def UnsavedBuffers(): list<number>
+  return getbufinfo({bufmodified: 1})->mapnew((_, b) => b.bufnr)
+        ->filter((_, nr) => getbufvar(nr, '&buftype') !~ '^[ntp]')
+enddef
+
+# <Space>q: do ":qall!".  A dialog asks first, and calls this again with "how"
+# set to "save" or "discard" when there are changes that are not written, and to
+# "yes" when there are none.
+export def Quit(how: string = '')
+  var error = ''
+  if how == 'save'
+    try
+      wall
+    catch
+      error = substitute(v:exception, '^Vim(\a\+):', '', '')
+    endtry
+  endif
+  var names = mapnew(UnsavedBuffers(), (_, nr) => ShortName(nr))
+  if how != 'discard' && !empty(names)
+    if how == '' && avim#close#Open('Quit aVim', names, "avim#Quit('%s')")
+      return
+    endif
+    echohl ErrorMsg
+    echomsg 'aVim: not saved: ' .. join(names, ', ') .. (error == '' ? '' : ' (' .. error .. ')')
+    echohl None
+    return
+  endif
+  # A later session asks a question of its own, one is enough.
+  if how == '' && !avim#session#AsksToQuit()
+        && avim#close#Open('Quit aVim?', [], "avim#Quit('%s')")
+    return
+  endif
+  # As if it was typed: a session asks before its worktree is removed.
+  feedkeys(":qall!\<CR>", 'in')
 enddef
 
 # <Space>x: close the file with the cursor.  In another panel this does nothing.
@@ -2532,6 +2578,15 @@ export def SyncCursor(now: bool = true)
       endif
     endif
     CompSend('CURSOR hide')
+  endif
+enddef
+
+# Do not leave the terminal without a cursor when aVim exits.
+def RestoreCursor()
+  if standard_hid_cursor
+    &t_ve = saved_t_ve
+    standard_hid_cursor = false
+    echoraw(saved_t_ve)
   endif
 enddef
 

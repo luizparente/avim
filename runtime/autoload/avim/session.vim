@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 21
+# Last Change:	2026 Dec 24
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  This script draws that list, asks for a new
@@ -801,6 +801,11 @@ export def MarkClosing()
     return
   endif
   Send('CLOSE')
+enddef
+
+# TRUE when ConfirmQuit() is going to ask.
+export def AsksToQuit(): bool
+  return MyId() > 1
 enddef
 
 # 1 when this quit may proceed.  0 when the dialog is asking.

@@ -57,6 +57,7 @@ other Vim keys are unchanged.
 | `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
+| `Space` `q`                   | quit aVim, asks first                                            |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `Enter` / `Space`, `l` / `h`  | in an explorer: open / close a directory, open a file            |
 

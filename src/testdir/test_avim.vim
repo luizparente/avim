@@ -48,6 +48,8 @@ func TearDown()
   silent! nunmap <Space>s
   silent! nunmap <Space>o
   silent! nunmap <Space>w
+  silent! nunmap <Space>x
+  silent! nunmap <Space>q
   silent! nunmap [w
   silent! nunmap ]w
   silent! call avim#session#Reset()
@@ -1449,6 +1451,88 @@ func Test_avim_close_unsaved()
   call assert_equal(['Agent', 'b.txt +'], avim#TabLabels())
   call assert_equal('other', getline(1))
   let &t_ve = save_ve
+endfunc
+
+" <Space>q asks before it quits, also when there is nothing to save.  Yes is in
+" test_avim_session.vim.
+func Test_avim_quit_confirm()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call avim#OpenFile('a.txt')
+  for key in ['n', 'N', "\<Esc>", "\<C-C>", "\<Tab>\<CR>", "\<Left> ", "\<Right>\<CR>"]
+    call feedkeys(' q', 'xt')
+    call assert_true(avim#close#IsOpen())
+    let buf = winbufnr(avim#close#Popup())
+    let text = getbufline(buf, 1, '$')
+    call assert_equal(['Quit aVim?', ''], text[0:1])
+    call assert_match('^ \+ Yes      No \+$', text[2])
+    call assert_equal(3, len(text))
+    call assert_equal(3, popup_getpos(avim#close#Popup()).core_height)
+    " Yes has the focus.
+    let props = filter(prop_list(3, {'bufnr': buf}), {_, p -> p.type == 'AvimDlgBtnFocus'})
+    call assert_equal([' Yes '], map(props, {_, p -> strpart(text[2], p.col - 1, p.length)}))
+    call feedkeys(key, 'xt')
+    call assert_false(avim#close#IsOpen(), key)
+    call assert_equal([], popup_list())
+    call assert_equal([panels.main, 'a.txt'], [win_getid(), bufname()])
+  endfor
+
+  " "y" and "n" are only for this question, not for the one about changes.
+  call setline(1, 'changed')
+  call feedkeys(' qyn', 'xt')
+  call assert_true(avim#close#IsOpen())
+  call assert_equal(7, popup_getpos(avim#close#Popup()).core_height)
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" <Space>q asks about the changes that are not written before it quits.  This has
+" the answers after which aVim stays, the others are in test_avim_session.vim.
+func Test_avim_quit_unsaved()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call avim#OpenFile('a.txt')
+  call setline(1, 'changed')
+  call avim#OpenFile('sub/b.txt')
+  setlocal readonly
+  call setline(1, 'changed')
+
+  " In every panel, and for files that are not shown.
+  for name in ['main', 'diff', 'term']
+    call win_gotoid(panels[name])
+    if name == 'term'
+      call feedkeys("\<C-\>\<C-N>", 'xt')
+    endif
+    call feedkeys(' q', 'xt')
+    call assert_true(avim#close#IsOpen(), name)
+    let text = getbufline(winbufnr(avim#close#Popup()), 1, '$')
+    call assert_equal(['Quit aVim', '', 'a.txt, b.txt', '',
+          \ 'You have unsaved changes. Keep them?', ''], text[0:5])
+    " Cancel and <Esc>
+    call feedkeys(name == 'diff' ? "\<S-Tab>\<CR>" : "\<Esc>", 'xt')
+    call assert_false(avim#close#IsOpen())
+    call assert_equal(panels[name], win_getid())
+    call assert_equal(['Agent', 'a.txt +', 'b.txt +'], avim#TabLabels())
+    call assert_equal(['one', 'two'], readfile('a.txt'))
+  endfor
+
+  " Save writes what can be written.  Not all of it can, so it does not quit.
+  call feedkeys(" q\<CR>", 'xt')
+  call assert_match('not saved: b.txt (E45:', execute('1messages'))
+  call assert_equal(['Agent', 'a.txt', 'b.txt +'], avim#TabLabels())
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  call assert_equal(['bee'], readfile('sub/b.txt'))
+
+  " Names that do not fit are counted.
+  call avim#OpenFile('a-file-with-a-name-that-is-long.txt')
+  call setline(1, 'new')
+  call feedkeys(' q', 'xt')
+  call assert_equal(['2 files'], getbufline(winbufnr(avim#close#Popup()), 3))
+  call feedkeys("\<Esc>", 'xt')
+  call assert_equal([], popup_list())
 endfunc
 
 " The lines of the Commit Dialog, without the spaces at the end.

@@ -6390,6 +6390,7 @@ avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
+avim-quit	avim.txt	/*avim-quit*
 avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*
 avim-session-keys	avim.txt	/*avim-session-keys*

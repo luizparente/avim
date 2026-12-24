@@ -130,6 +130,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
+	<Space>q	Quit aVim, see |avim-quit|.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
@@ -212,7 +213,23 @@ A panel is a window with the window variable "w:avim_panel".  Other windows,
 such as a |help| window, can be closed as usual.  `:only` closes those and
 keeps the panels.
 
-To exit aVim use `:qall`, `:wqall` or `:xall`.
+							*avim-quit*
+To exit aVim use <Space>q in Standard Mode, in any panel.  It does `:qall!`,
+the jobs in the Agent and the Built-In Terminal are ended.  A dialog asks
+first: "Quit aVim?".  Yes has the focus, so <CR> quits, and so does "y".  "n",
+<Esc> and CTRL-C do not quit.  When there are files with changes that are not
+written, also ones that are not shown, the dialog is the one for closing a
+file and asks what to do with them, see |avim-close-tab|:
+
+	Save		Write all the files with `:wall` and quit.  When a file
+			cannot be written aVim does not quit, a message tells
+			which file and why.
+	Discard		Throw the changes away and quit.
+	Cancel		Close the dialog and do not quit.
+
+`:qall`, `:wqall` and `:xall` work as in Vim.  A session that has a worktree
+asks before it is removed, see |:closesession|.  That is then the question for
+<Space>q, "Quit aVim?" is not asked as well.
 
 ==============================================================================
 3. Main Panel tabs					*avim-tabs*

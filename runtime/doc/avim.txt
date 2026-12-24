@@ -102,10 +102,11 @@ again in Input Mode, in Select Mode, and while the command line is open.
 
 The panel under the cursor is drawn in color.  Text in every other panel is
 a darker grey, so that panel looks faded and the colored one has the
-keyboard.  The background stays the color of the color scheme.  Input Mode
-does not change that.  A panel stays grey until the cursor is in it, and it
-stays in color for as long as the cursor stays there.  The ribbon and the
-borders stay in color.
+keyboard.  The background stays the color of the color scheme.  Block
+characters in a color that is darker than the grey keep it, an agent makes the
+edge of a colored area with them.  Input Mode does not change that.  A panel
+stays grey until the cursor is in it, and it stays in color for as long as the
+cursor stays there.  The ribbon and the borders stay in color.
 
 The panels cannot be closed, see |avim-no-close|.
 

@@ -3322,6 +3322,7 @@ term_color(char_u *s, int n)
 }
 
 extern int avim_dim_colors;
+extern int avim_dim_keeps(int r, int g, int b);
 extern guicolor_T avim_mute_rgb(guicolor_T rgb);
 
     void
@@ -3330,8 +3331,16 @@ term_fg_color(int n)
     // An unfocused aVim panel is grey.  screen.c sets avim_dim_colors for
     // the cell being drawn.
     if (avim_dim_colors && n >= 0)
-	// one darker grey, #6c6c6c, or what is closest to it
-	n = t_colors >= 256 ? 242 : t_colors >= 16 ? 8 : 7;
+    {
+#ifdef FEAT_TERMINAL
+	char_u	r, g, b, idx;
+
+	cterm_color2rgb(n, &r, &g, &b, &idx);
+	if (!avim_dim_keeps(r, g, b))
+#endif
+	    // one darker grey, #6c6c6c, or what is closest to it
+	    n = t_colors >= 256 ? 242 : t_colors >= 16 ? 8 : 7;
+    }
     // Use "AF" termcap entry if present, "Sf" entry otherwise
     if (*T_CAF)
 	term_color(T_CAF, n);

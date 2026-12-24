@@ -841,6 +841,11 @@ EXTERN int	highlight_stltermnc[9];		// On top of user
 		// When TRUE skip calling terminal_loop() once.  Used when
 		// typing ':' at the more prompt.
 EXTERN int	skip_term_loop INIT(= FALSE);
+
+		// Set in the process that runs the program of an aVim panel.
+		// The program expects the widths of a terminal there.  Vim
+		// uses more cells for characters that it displays as <xx>.
+EXTERN bool	utf_panel_widths INIT(= false);
 #endif
 #ifdef FEAT_GUI
 EXTERN char_u	*use_gvimrc INIT(= NULL);	// "-U" cmdline argument

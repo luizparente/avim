@@ -851,6 +851,17 @@ def ReplaceLines(nr: number, lines: list<string>)
   &shortmess = save_shm
 enddef
 
+# 'emoji' changed.
+def AlignPanels()
+  for nr in [comp_agent, term_buf]
+    if nr != 0 && getbufvar(nr, '&buftype') == 'nofile'
+      for win in win_findbuf(nr)
+        win_execute(win, 'avim#shadow#Align()')
+      endfor
+    endif
+  endfor
+enddef
+
 # Start with an empty copy.
 def ClearShadow(panel: string)
   var nr = panel == 'main' ? comp_agent : term_buf
@@ -890,6 +901,7 @@ def StartHelperAgent(cmd: string): number
     setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
     setlocal nonumber norelativenumber nowrap nolist nospell
     setlocal signcolumn=no foldcolumn=0
+    avim#shadow#Align()
     b:avim_panel = 'main'
     b:avim_helper_input = 0
     b:avim_overlay = 0
@@ -965,6 +977,7 @@ def StartHelperShell(): number
     setlocal buftype=nofile bufhidden=hide noswapfile nobuflisted
     setlocal nonumber norelativenumber nowrap nolist nospell
     setlocal signcolumn=no foldcolumn=0 winfixheight
+    avim#shadow#Align()
     b:avim_panel = 'term'
     b:avim_helper_input = 0
     b:avim_overlay = 0
@@ -1952,6 +1965,7 @@ def SetupAutocmds()
     autocmd OptionSet number ForceNumber()
     autocmd ModeChanged * OnModeChanged()
     autocmd WinEnter * CompFocus()
+    autocmd OptionSet emoji AlignPanels()
     autocmd CmdlineEnter * SyncCursor()
     autocmd CmdlineLeave * FlushHelperShadows()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()

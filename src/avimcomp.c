@@ -1198,6 +1198,30 @@ cell_is_space(const avim_cell_T *cell)
         && (cell->attr & (AVIM_ATTR_UNDERLINE | AVIM_ATTR_STRIKE)) == 0;
 }
 
+#define DIM_COLOR 0x6c6c6c
+
+/*
+ * The text color of "cell" in a panel that does not have the cursor.
+ */
+    static unsigned int
+dim_color(const avim_cell_T *cell)
+{
+    const unsigned char *s = (const unsigned char *)cell->text;
+    unsigned int fg = cell->fg;
+
+    /* Hidden text stays hidden. */
+    if (fg == cell->bg)
+        return fg;
+    /* U+2580 to U+259F: a block is not text but part of a surface, such as
+     * the edge of an input field, next to cells with that background.  Grey
+     * must not make it stand out. */
+    if (cell->len == 3 && s[0] == 0xe2 && s[1] == 0x96 && s[2] < 0xa0
+            && ((fg >> 16 & 0xff) * 299 + (fg >> 8 & 0xff) * 587
+                + (fg & 0xff) * 114) / 1000 <= (DIM_COLOR & 0xff))
+        return fg;
+    return DIM_COLOR;
+}
+
 /*
  * Get what the window of "p" has to show at "r" and "c", which are from zero.
  */
@@ -1230,7 +1254,7 @@ want_cell(const comp_panel_T *p, int r, int c, avim_cell_T *cell)
         cell->attr = 0;
     }
     else if (p != focus_panel)
-        cell->fg = 0x6c6c6c;
+        cell->fg = dim_color(cell);
 }
 
 /*

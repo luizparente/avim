@@ -2579,11 +2579,25 @@ avim_cell_dim(int row, int col)
     return here != focus;
 }
 
-/* Set while a cell of an unfocused aVim panel is being drawn. */
+/* Set while a cell of an unfocused aVim panel is being drawn.  Two for a block
+ * character, see avim_dim_keeps(). */
 int avim_dim_colors = FALSE;
 
 /* The dim state of the SGR sequence last emitted by screen_char(). */
 static int avim_drew_dim = FALSE;
+
+/*
+ * Return TRUE when color "r", "g", "b" is used for a block character and is
+ * not brighter than the grey.  A block is not text but part of a surface, such
+ * as the edge of an input field, next to cells with that background.  Grey
+ * would make it stand out.
+ */
+    int
+avim_dim_keeps(int r, int g, int b)
+{
+    return avim_dim_colors == 2
+			&& (r * 299 + g * 587 + b * 114) / 1000 <= 0x6c;
+}
 
 /*
  * Foreground of an unfocused panel.  One darker grey, so the panel looks
@@ -2595,6 +2609,9 @@ static int avim_drew_dim = FALSE;
 avim_mute_rgb(guicolor_T rgb)
 {
     if (rgb == INVALCOLOR || rgb == CTERMCOLOR || rgb < 0)
+	return rgb;
+    if (avim_dim_keeps((int)(rgb >> 16 & 0xff), (int)(rgb >> 8 & 0xff),
+						       (int)(rgb & 0xff)))
 	return rgb;
     return (guicolor_T)0x6c6c6c;
 }
@@ -2712,7 +2729,12 @@ screen_char(unsigned off, int row, int col)
 	attr = ScreenAttrs[off];
     {
 	int dim = avim_cell_dim(row, col);
-	int redo = screen_attr != attr || dim != avim_drew_dim;
+	int redo;
+
+	if (dim && enc_utf8 && ScreenLinesUC[off] >= 0x2580
+					    && ScreenLinesUC[off] <= 0x259f)
+	    dim = 2;
+	redo = screen_attr != attr || dim != avim_drew_dim;
 
 	/*
 	 * Stop with dimming off, so the Normal colors restored here are the
@@ -2763,7 +2785,7 @@ screen_char(unsigned off, int row, int col)
 	}
 	else if (utf_ambiguous_width(ScreenLinesUC[off]))
 	{
-	    if (*p_ambw == 'd'
+	    if (utf_char2cells(ScreenLinesUC[off]) > 1
 #ifdef FEAT_GUI
 		    && !gui.in_use
 #endif

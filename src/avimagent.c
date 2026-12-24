@@ -316,7 +316,7 @@ cell_from_vterm(const VTermScreen *screen, const VTermScreenCell *from,
 {
     VTermColor fg = from->fg;
     VTermColor bg = from->bg;
-    int i, n = 0;
+    int i, wide, n = 0;
 
     avim_cell_blank(cell);
     vterm_screen_convert_color_to_rgb(screen, &fg);
@@ -352,13 +352,23 @@ cell_from_vterm(const VTermScreen *screen, const VTermScreenCell *from,
          * second half of a wide character that was overwritten. */
         if (c < 0x20 || (c >= 0x7f && c < 0xa0) || c > 0x10ffff)
             break;
+        /* Does not show, and terminals do not agree about what it does. */
+        if (c >= 0x100 && !utf_printable((int)c))
+            continue;
         n += utf32_utf8(c, cell->text + n);
     }
+    /* When half of a wide character is overwritten nothing is left of it.
+     * The emulator goes by the cell after it, which still has the other half
+     * or no longer has it. */
+    wide = from->chars[0] >= 0x1100 && from->chars[0] <= 0x10ffff
+        && utf_uint2cells(from->chars[0]) == 2;
+    if (wide && from->width != 2)
+        n = 0;
     if (n > 0)
         cell->len = (unsigned char)n;
     else
         cell->text[0] = ' ';
-    cell->width = from->width == 2 ? 2 : 1;
+    cell->width = wide && from->width == 2 ? 2 : 1;
 }
 
 /* Fill "cells" from "cols" cells of the emulator. */
@@ -2243,11 +2253,11 @@ avimagent_run(int argc, char **argv)
     /* The helper starts before option defaults are installed.  libvterm asks
      * utf_char2cells() for the width of every non-ASCII character, and that
      * reads 'ambiwidth' and 'emoji'.  A NULL 'ambiwidth' crashes on the first
-     * box-drawing character a harness prints. */
+     * box-drawing character a harness prints.  'emoji' stays off: it makes
+     * characters wide that take one cell in a terminal, such as U+23FA. */
     if (p_ambw == NULL)
         p_ambw = (char_u *)"single";
-    if (p_emoji == NULL)
-        p_emoji = (char_u *)TRUE;
+    utf_panel_widths = true;
 
 # ifndef _WIN32
     agent_unix();

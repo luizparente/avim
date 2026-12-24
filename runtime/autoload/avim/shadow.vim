@@ -14,6 +14,22 @@ vim9script
 const MAX_COLORS = 2000
 const CUBE = [0, 95, 135, 175, 215, 255]
 
+# Vim uses two cells for these while 'emoji' is set, like ambiguous emojis in
+# mbyte.c.  A terminal uses one, and so do the panels.
+const NARROW = "[\u23ed-\u23ef\u23f1-\u23f2\u23f8-\u23fa\u24c2\u261d\u26c8\u26cf"
+      .. "\u26d1\u26d3\u26e9\u26f0-\u26f1\u26f7-\u26f9\u270c-\u270d"
+      .. "\u2934-\u2935\U0001f170-\U0001f189\U0001f1e6-\U0001f1ff\U0001f321"
+      .. "\U0001f324-\U0001f32c\U0001f336\U0001f37d\U0001f396-\U0001f397"
+      .. "\U0001f399-\U0001f39b\U0001f39e-\U0001f39f\U0001f3cb-\U0001f3ce"
+      .. "\U0001f3d4-\U0001f3df\U0001f3f3-\U0001f3f5\U0001f3f7\U0001f43f"
+      .. "\U0001f441\U0001f4fd\U0001f549-\U0001f54a\U0001f56f-\U0001f570"
+      .. "\U0001f573-\U0001f579\U0001f587\U0001f58a-\U0001f58d\U0001f590"
+      .. "\U0001f5a5\U0001f5a8\U0001f5b1-\U0001f5b2\U0001f5bc"
+      .. "\U0001f5c2-\U0001f5c4\U0001f5d1-\U0001f5d3\U0001f5dc-\U0001f5de"
+      .. "\U0001f5e1\U0001f5e3\U0001f5e8\U0001f5ef\U0001f5f3\U0001f5fa"
+      .. "\U0001f6cb-\U0001f6cf\U0001f6e0-\U0001f6e5\U0001f6e9\U0001f6f0"
+      .. "\U0001f6f3]"
+
 # The groups that were made, by name, to define them again.
 var groups: dict<list<any>> = {}
 
@@ -124,6 +140,18 @@ export def Paint(nr: number, rows: list<string>, only: list<number> = [])
   for [name, places] in items(found)
     prop_add_list({type: name, bufnr: nr}, places)
   endfor
+enddef
+
+# Set up the current window and buffer to show a panel with the columns that its
+# program uses.  Where Vim takes a cell more for a character, hide the blank
+# after it.  The blank stays in the text.
+export def Align()
+  silent! syntax clear avimGap
+  setlocal conceallevel=0 concealcursor=
+  if has('conceal') && strdisplaywidth("\u23fa") == 2
+    execute 'syntax match avimGap /' .. NARROW .. '\@1<= / conceal'
+    setlocal conceallevel=3 concealcursor=nvic
+  endif
 enddef
 
 # ":highlight clear", which a color scheme does, takes the colors away.

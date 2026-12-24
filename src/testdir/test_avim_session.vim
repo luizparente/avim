@@ -497,6 +497,94 @@ func Test_avim_session_unfocused_panels_stay_grey()
   endtry
 endfunc
 
+" Characters that Vim displays as <xx> or takes for wide emojis have the width
+" of a terminal in a panel.  The agent only redraws cells that it changes, one
+" cell off leaves letters behind.
+func Test_avim_session_character_widths()
+  CheckFeature termguicolors
+  let repo = s:Repo()
+  let buf = 0
+  " The terminal of the test has to use one cell as well.
+  set noemoji
+  try
+    call writefile(split(join([
+          \ "\e[2;1H> Try «edit» · é here to... to create",
+          \ "\e[3;1HA · Max · Claude",
+          \ "\e[4;1H\u23fa Reply \u23f8 paused",
+          \ "\e[5;1H\U0001f468\u200d\U0001f469 | a\u200bb |",
+          \ "\e[6;1H日本|日本|",
+          \ "\e[7;1HREADY"], ''), "\n", 1), repo .. '/one.txt', 'b')
+    " Only the cells that differ, and in row 6 one half of a wide character.
+    call writefile([join([
+          \ "\e[2;3Hcan you please\e[0m\e[2;17H\e[K",
+          \ "\e[4;1H \e[4;9H \e[4;11HPAUSED",
+          \ "\e[6;2Hx\e[6;8Hy",
+          \ "\e[7;1HDONE "], '')], repo .. '/two.txt', 'b')
+    let buf = s:StartHarness(repo, ['stty raw -echo', 'cat one.txt',
+          \ 'while ! test -f go; do sleep .05; done', 'cat two.txt',
+          \ 'exec sleep 9999'], 'READY')
+    let top = s:Find(buf, 'READY')
+    let Row = {n -> substitute(strcharpart(term_getline(buf, top[0] - 7 + n),
+          \ top[1] - 1), '\s*$', '', '')}
+    for mode in ['standard', 'input']
+      if mode == 'input'
+        call s:EnterInput(buf)
+      endif
+      call WaitForAssert({-> assert_equal('A · Max · Claude', Row(3))}, 10000)
+      call assert_equal('> Try «edit» · é here to... to create', Row(2), mode)
+      " What Vim draws after a wide emoji is in the same column.
+      call assert_equal("\u23fa Reply \u23f8 paused", Row(4), mode)
+      call assert_equal('日本|日本|', Row(6), mode)
+      let col = strdisplaywidth(matchstr(Row(5), '.*|\ze a'))
+      call assert_equal(6, col, mode .. ': ' .. Row(5))
+    endfor
+    call writefile([], repo .. '/go')
+    for mode in ['input', 'standard']
+      if mode == 'standard'
+        call s:LeaveInput(buf)
+      endif
+      call WaitForAssert({-> assert_equal('DONE', Row(7))}, 10000)
+      call assert_equal('> can you please', Row(2), mode)
+      call assert_equal('  Reply   PAUSED', Row(4), mode)
+      call assert_equal(' x本|日y |', Row(6), mode)
+    endfor
+  finally
+    call s:Stop(buf, repo)
+    set emoji&
+  endtry
+endfunc
+
+" The edge of a colored area that is made of half blocks does not stand out in
+" a panel without the cursor.  Hidden text does not become visible.
+func Test_avim_session_unfocused_blocks()
+  CheckFeature termguicolors
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'printf "\033[38;2;20;27;34m▄▄EDGE\033[0m\r\n"',
+          \ 'printf "\033[38;2;250;250;250m▀▀TOP\033[0m\r\n"',
+          \ 'printf "\033[38;2;20;27;34;48;2;20;27;34mHIDDEN\033[0m\r\n"',
+          \ 'echo READY', 'exec sleep 9999'], 'READY')
+    let edge = s:Find(buf, '▄▄EDGE')
+    let bright = s:Find(buf, '▀▀TOP')
+    let hidden = s:Find(buf, 'HIDDEN')
+    " The colors of the program with the cursor in the panel.
+    call WaitForAssert({-> assert_equal('#141b22', s:Fg(buf, edge))}, 10000)
+    call assert_equal('#fafafa', s:Fg(buf, bright))
+    " Standard Mode without the cursor, painted by the compositor.
+    call term_sendkeys(buf, "\<Tab>")
+    call WaitForAssert({-> assert_equal('#6c6c6c', s:WordFg(buf, 'READY'))},
+          \ 10000)
+    call WaitForAssert({-> assert_equal('#141b22', s:Fg(buf, edge))}, 10000)
+    call assert_equal('#6c6c6c', s:WordFg(buf, 'EDGE'))
+    call assert_equal('#6c6c6c', s:Fg(buf, bright))
+    call assert_equal('#141b22', s:Fg(buf, hidden))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " Ghostty encodes CTRL-] as a kitty sequence.  That still leaves Input Mode.
 func Test_avim_session_kitty_ctrl_bracket_leaves_input()
   CheckFeature terminal

@@ -93,7 +93,7 @@ avim_comp_note_popups(void)
     long save_p_verbose = p_verbose;
 
     if (busy || getenv("AVIM_COMP_PORT") == NULL)
-        return;
+	return;
     busy = TRUE;
     // A message here would be on the screen that is being drawn.
     p_verbose = 0;

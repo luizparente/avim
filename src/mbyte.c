@@ -1353,13 +1353,28 @@ static struct interval ambiguous[] =
 
 #if defined(FEAT_TERMINAL)
 /*
+ * Return true when "c" does not take a cell in a terminal: a joiner, a
+ * zero-width space, a mark for the text direction, or the vowel or final
+ * consonant of a Hangul syllable.
+ */
+    static bool
+utf_no_cell(UINT32_T c)
+{
+    return c >= 0x100 && (!utf_printable((int)c)
+	    || (c >= 0x1160 && c <= 0x11ff) || (c >= 0xd7b0 && c <= 0xd7fb));
+}
+
+/*
  * utf_char2cells() with different argument type for libvterm.
  */
     int
 utf_uint2cells(UINT32_T c)
 {
-    if (c >= 0x100 && utf_iscomposing((int)c))
+    if (c >= 0x100 && utf_iscomposing_uint(c))
 	return 0;
+    // Everything below 0x100 takes one cell.
+    if (utf_panel_widths && c < 0x100)
+	return 1;
     return utf_char2cells((int)c);
 }
 #endif
@@ -2462,7 +2477,7 @@ utf_char2bytes(int c, char_u *buf)
     int
 utf_iscomposing_uint(UINT32_T c)
 {
-    return utf_iscomposing((int)c);
+    return utf_iscomposing((int)c) || (utf_panel_widths && utf_no_cell(c));
 }
 #endif
 

@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 23
+# Last Change:	2026 Dec 24
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -678,7 +678,7 @@ def CompFocus()
     endif
   endif
   CompLayout()
-  SyncCursor()
+  SyncCursor(false)
 enddef
 
 # "SHADOW row text" and the like: the row and what comes after it.
@@ -1398,6 +1398,8 @@ def ArriveInTerminalNow()
 enddef
 
 def FinishPanelResize(previous: list<number>)
+  # The window of the terminal had an empty buffer first, as if it was a file.
+  SyncCursor(false)
   FitPanel('main', previous)
   if &buftype == 'terminal'
     ArriveInTerminalNow()
@@ -1967,6 +1969,7 @@ def SetupAutocmds()
     autocmd WinEnter * CompFocus()
     autocmd OptionSet emoji AlignPanels()
     autocmd CmdlineEnter * SyncCursor()
+    autocmd SafeState * if InFile() != cursor_in_file | SyncCursor(false) | endif
     autocmd CmdlineLeave * FlushHelperShadows()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
   augroup END
@@ -2433,17 +2436,25 @@ def OnModeChanged()
   SyncCursor()
 enddef
 
-# The cursor is shown while the user is typing or selecting, and on the
-# command line.  Standard Mode hides it.  A dialog that already cleared
-# 't_ve' keeps that sequence until it puts the saved one back.
+# The cursor is shown in a file, while the user is typing or selecting, and on
+# the command line.  Standard Mode hides it in the panels.  A dialog that
+# already cleared 't_ve' keeps that sequence until it puts the saved one back.
 var saved_t_ve = ''
 var cursor_seq_saved = false
 var standard_hid_cursor = false
+# What InFile() was when SyncCursor() was last called.
+var cursor_in_file = false
+
+# Whether the current window shows a file, also a new one or a help file, and
+# not a panel, an explorer or the choice of a harness.
+def InFile(): bool
+  return index(['', 'acwrite', 'nowrite', 'help'], &buftype) >= 0
+enddef
 
 def CursorWanted(): bool
   var m: string
 
-  if helper_input || shell_input
+  if helper_input || shell_input || InFile()
     return true
   endif
   m = mode(1)
@@ -2459,11 +2470,14 @@ def CursorWanted(): bool
   return false
 enddef
 
-# Hide the host cursor in Standard Mode, and show it again for Input Mode,
-# Select Mode, and the command line.  The compositor paints the shell even
+# Hide the host cursor in Standard Mode, and show it again for a file, Input
+# Mode, Select Mode, and the command line.  The compositor paints the shell even
 # while that panel is unfocused, and that paint would show the cursor again
-# unless it is told to keep it hidden.
-export def SyncCursor()
+# unless it is told to keep it hidden.  Without "now" the change is seen when
+# Vim draws the screen the next time, changing 't_ve' makes it do that.  This
+# is for a change of windows, more of them can follow before it is complete.
+export def SyncCursor(now: bool = true)
+  cursor_in_file = InFile()
   if !cursor_seq_saved
     saved_t_ve = &t_ve
     cursor_seq_saved = true
@@ -2480,7 +2494,7 @@ export def SyncCursor()
       standard_hid_cursor = false
       if AtPrompt()
         echoraw(saved_t_ve)
-      else
+      elseif now
         redraw
       endif
     endif
@@ -2492,7 +2506,9 @@ export def SyncCursor()
       endif
       &t_ve = ''
       standard_hid_cursor = true
-      redraw
+      if now
+        redraw
+      endif
     endif
     CompSend('CURSOR hide')
   endif

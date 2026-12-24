@@ -449,6 +449,89 @@ func Test_avim_session_standard_cursor()
   endtry
 endfunc
 
+func s:AssertCursor(buf, visible)
+  call WaitForAssert({-> assert_equal(a:visible, term_getcursor(a:buf)[2].visible)}, 10000)
+endfunc
+
+" A file has a cursor in Standard Mode, whatever way it gets in the window.
+" The panels, the explorers and the dialogs do not.
+func Test_avim_session_file_cursor()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call writefile(['one', 'CHANGED'], repo .. '/a.txt')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('a\.txt', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, "\<C-]>")
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 0)
+
+    " Browse the changes: the cursor is on the text and follows the keys.
+    call term_sendkeys(buf, ' d')
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, "gg/a.txt\<CR>\<CR>")
+    call WaitForAssert({-> assert_match('CHANGED', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, 'G0')
+    call WaitForAssert({-> assert_equal(s:Find(buf, 'CHANGED'), term_getcursor(buf)[0:1])}, 10000)
+    call term_sendkeys(buf, 'll')
+    let pos = s:Find(buf, 'CHANGED')
+    call WaitForAssert({-> assert_equal([pos[0], pos[1] + 2], term_getcursor(buf)[0:1])}, 10000)
+    call s:AssertCursor(buf, 1)
+
+    " The other tab is the Agent.
+    call term_sendkeys(buf, "\<S-Tab>")
+    call WaitForAssert({-> assert_notmatch('CHANGED', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, "\<S-Tab>")
+    call WaitForAssert({-> assert_match('CHANGED', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+
+    " Showing another tab from an explorer does not show the cursor there.
+    call term_sendkeys(buf, ' f')
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, "\<S-Tab>")
+    call WaitForAssert({-> assert_notmatch('CHANGED', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<S-Tab>")
+    call WaitForAssert({-> assert_match('CHANGED', s:Screen(buf))}, 10000)
+    call term_wait(buf, 200)
+    call s:AssertCursor(buf, 0)
+
+    " A dialog on top of a file.
+    call term_sendkeys(buf, ' m')
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, ' o')
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, "\<Esc>")
+    call s:AssertCursor(buf, 1)
+
+    " Showing the terminal goes there, hiding it goes back to the file.
+    call term_sendkeys(buf, ' t')
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, ' t')
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, ' t')
+    call s:AssertCursor(buf, 1)
+
+    " A new file, and a file without a name.
+    call term_sendkeys(buf, "\<S-Tab>")
+    call s:AssertCursor(buf, 0)
+    call term_sendkeys(buf, ":edit fresh.txt\<CR>")
+    call WaitForAssert({-> assert_match('fresh.txt', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, "ihello\<Esc>")
+    call WaitForAssert({-> assert_match('hello', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, ":w\<CR>:enew\<CR>")
+    call WaitForAssert({-> assert_match('No Name', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " Unfocused panels stay grey.  Input Mode does not put the color back.
 func Test_avim_session_unfocused_panels_stay_grey()
   CheckFeature terminal

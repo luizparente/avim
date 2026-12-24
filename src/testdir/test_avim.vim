@@ -151,6 +151,50 @@ func Test_avim_standard_mode_hides_cursor()
   endtry
 endfunc
 
+" A file shows the cursor in Standard Mode, the panels do not.
+func Test_avim_file_shows_cursor()
+  let repo = s:MakeRepo()
+  let save_ve = &t_ve
+  try
+    let &t_ve = 'AVIM-CURSOR'
+    call avim#Setup()
+    let panels = s:Panels()
+    call win_gotoid(panels.diff)
+    call assert_equal('', &t_ve)
+
+    call avim#OpenFile(repo .. '/a.txt')
+    call assert_equal(['main', 'n', ''], [s:Panel(), mode(), &buftype])
+    call assert_equal('AVIM-CURSOR', &t_ve)
+    " It stays when a mode or the command line ends.
+    call feedkeys("v\<Esc>:\<Esc>", 'xt')
+    call assert_equal('AVIM-CURSOR', &t_ve)
+
+    " A dialog hides it and puts it back.
+    call avim#search#Open()
+    call assert_equal('', &t_ve)
+    call avim#search#Close()
+    call assert_equal('AVIM-CURSOR', &t_ve)
+
+    " The panels still hide it, back in the file it is there again.
+    call win_gotoid(panels.diff)
+    call assert_equal('', &t_ve)
+    call avim#Goto('main')
+    call assert_equal('AVIM-CURSOR', &t_ve)
+
+    " Hiding and showing the terminal goes through other windows.
+    call avim#HideTerminal()
+    call assert_equal(['main', 'AVIM-CURSOR'], [s:Panel(), &t_ve])
+    call avim#ShowTerminal()
+    call assert_equal('term', s:Panel())
+    call WaitForAssert({-> assert_match('normal', term_getstatus(bufnr()))})
+    call assert_equal('', &t_ve)
+  finally
+    silent! call avim#search#Close()
+    silent! call avim#Release()
+    let &t_ve = save_ve
+  endtry
+endfunc
+
 func Test_avim_layout()
   call avim#Setup()
   let panels = s:Panels()

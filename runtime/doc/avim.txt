@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 23
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 24
 
 
 		  aVim REFERENCE MANUAL
@@ -96,8 +96,9 @@ terminal is hidden, the label is in the 'statusline' of the Main Panel, which
 is then the bottom right corner.  The colors are in the highlight groups
 AvimModeStandard, AvimModeInput and AvimModeSelect.
 
-In Standard Mode the cursor is hidden.  The panels and the explorers mark
-the current line, so moving around does not need it.  The cursor is shown
+In Standard Mode the cursor is hidden in the panels and the explorers, they
+mark the current line, so moving around does not need it.  In a file, also a
+new one or a help file, the cursor is always shown.  Elsewhere it is shown
 again in Input Mode, in Select Mode, and while the command line is open.
 
 The panel under the cursor is drawn in color.  Text in every other panel is

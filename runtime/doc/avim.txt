@@ -129,6 +129,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>f	Go to the File Explorer.
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
+	<Space>x	Close the file with the cursor, see |avim-close-tab|.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
@@ -275,13 +276,12 @@ works when the cursor is in another panel, the cursor stays there.  The job in
 the Agent keeps running while another tab is shown.
 
 							*avim-close-tab*
-"X" (Shift and x) closes the file that is shown: its tab goes and the tab on
-the left of it is shown.  This works in Standard Mode, in a file in the Main
-Panel, and replaces the Vim meaning of "X" there (delete the character before
-the cursor, `dh` does that).  The Agent cannot be closed.  A file that has
-changes that are not written is not closed either, you get a message: write it
-first, or use `:bdelete!` to throw the changes away.  The panels are not
-closed.  Open the file again from an explorer.
+<Space>x closes the file that is shown: its tab goes and the tab on the left
+of it is shown.  This works in Standard Mode, in a file in the Main Panel, in
+the other panels it does nothing.  The Agent cannot be closed.  A file that
+has changes that are not written is not closed either, you get a message:
+write it first, or use `:bdelete!` to throw the changes away.  The panels are
+not closed.  Open the file again from an explorer.
 
 Every file that is opened has line numbers, always.  Also when you reset the
 'number' option.

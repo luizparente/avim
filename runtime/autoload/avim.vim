@@ -907,7 +907,6 @@ def StartHelperAgent(cmd: string): number
     b:avim_overlay = 0
     nnoremap <buffer> <silent> i <ScriptCmd>EnterAgentInput()<CR>
     nnoremap <buffer> <silent> a <ScriptCmd>EnterAgentInput()<CR>
-    nnoremap <buffer> <silent> X <ScriptCmd>CloseTab()<CR>
   finally
     starting_agent = false
     &shortmess = save_shm
@@ -1951,6 +1950,9 @@ def SetupMappings()
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
   nnoremap <silent> <Space>t <ScriptCmd>ToggleTerminal()<CR>
+  # Also mapped where it does nothing: <Space> opens a file in an explorer, and
+  # then the "x" would delete a character in it.
+  nnoremap <silent> <Space>x <ScriptCmd>CloseCurrentTab()<CR>
 enddef
 
 def SetupAutocmds()
@@ -2080,6 +2082,13 @@ export def CloseTab()
   RedrawTabs()
 enddef
 
+# <Space>x: close the file with the cursor.  In another panel this does nothing.
+def CloseCurrentTab()
+  if bufnr() == winbufnr(win_ids.main)
+    CloseTab()
+  endif
+enddef
+
 # Open "path" as a tab in the Main Panel and go there.
 export def OpenFile(path: string)
   win_execute(win_ids.main, 'hide edit ' .. fnameescape(path))
@@ -2170,10 +2179,6 @@ def OnBufWinEnter()
   # While the terminal is hidden this is the corner that shows the mode.
   &l:statusline = MainStatusline()
   if &buftype != ''
-    # The Agent is a terminal.  "X" still has to reach CloseTab(), which
-    # leaves the Agent open.  Without this mapping Vim tries to delete a
-    # character from the snapshot and reports E21.
-    nnoremap <buffer> <silent> X <ScriptCmd>CloseTab()<CR>
     RedrawTabs()
     return
   endif
@@ -2189,9 +2194,6 @@ def OnBufWinEnter()
   nnoremap <buffer> <silent> <S-Right> <ScriptCmd>JumpDiff(1)<CR>
   nnoremap <buffer> <silent> <S-Up> <ScriptCmd>JumpDiff(-1)<CR>
   nnoremap <buffer> <silent> <S-Left> <ScriptCmd>JumpDiff(-1)<CR>
-  # "X" (Shift and x) closes the file.  This replaces the Vim meaning, deleting
-  # the character before the cursor, "dh" does that.
-  nnoremap <buffer> <silent> X <ScriptCmd>CloseTab()<CR>
   LoadHead(nr)
   RedrawTabs()
 enddef

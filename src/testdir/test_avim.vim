@@ -1269,7 +1269,7 @@ func Test_avim_cursor_line_is_lit()
   delfunc s:Lit
 endfunc
 
-" "X" (Shift and x) closes the file that is shown in the Main Panel.
+" <Space>x closes the file that is shown in the Main Panel.
 func Test_avim_close_tab()
   call s:MakeRepo()
   call writefile(['one', 'TWO'], 'a.txt')
@@ -1284,33 +1284,32 @@ func Test_avim_close_tab()
   let nbufs = len(getbufinfo({'buflisted': 1}))
 
   " the tab goes, the one on its left is shown
-  call feedkeys('X', 'xt')
+  call feedkeys(' x', 'xt')
   call assert_equal(['Agent', 'a.txt', 'new.txt'], avim#TabLabels())
   call assert_equal('new.txt', fnamemodify(bufname(), ':t'))
   call assert_equal(panels.main, win_getid())
   call assert_equal(nbufs - 1, len(getbufinfo({'buflisted': 1})))
-  call assert_notequal('', maparg('X', 'n'))
   let [_, active] = s:TabBar()
   call assert_equal('new.txt', active)
 
-  call feedkeys('X', 'xt')
+  call feedkeys(' x', 'xt')
   call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
   call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
 
   " a file with changes that are not written stays
   call setline(1, 'changed')
-  call feedkeys('X', 'xt')
+  call feedkeys(' x', 'xt')
   call assert_equal(['Agent', 'a.txt +'], avim#TabLabels())
   call assert_equal('a.txt', fnamemodify(bufname(), ':t'))
   call assert_match('has changes that are not written', execute('messages'))
   write
-  call feedkeys('X', 'xt')
+  call feedkeys(' x', 'xt')
   call assert_equal(['Agent'], avim#TabLabels())
   call assert_equal('terminal', &buftype)
   call assert_equal(panels.main, win_getid())
 
   " the Agent is not a file, nothing is closed
-  call feedkeys('X', 'xt')
+  call feedkeys(' x', 'xt')
   call assert_equal(['Agent'], avim#TabLabels())
   call assert_equal(panels, s:Panels())
   call assert_equal(1, tabpagenr('$'))
@@ -1319,9 +1318,32 @@ func Test_avim_close_tab()
   call avim#OpenFile('new.txt')
   call avim#OpenFile('a.txt')
   call assert_equal(['Agent', 'new.txt', 'a.txt'], avim#TabLabels())
-  " only in the Main Panel
-  call win_gotoid(panels.diff)
+  " "X" is the one of Vim
   call assert_equal('', maparg('X', 'n'))
+  call setline(1, 'abc')
+  call cursor(1, 3)
+  call feedkeys('X', 'xt')
+  call assert_equal('ac', getline(1))
+  call assert_equal(['Agent', 'new.txt', 'a.txt +'], avim#TabLabels())
+  undo
+  write
+
+  " In an explorer <Space> opens the file on the cursor line.  With "x" after
+  " it nothing is opened, closed or changed.
+  call win_gotoid(panels.diff)
+  call WaitForAssert({-> assert_match('a\.txt', join(s:DiffLines(), "\n"))})
+  call search('a\.txt')
+  let text = getbufline('a.txt', 1, '$')
+  for name in ['diff', 'term']
+    call win_gotoid(panels[name])
+    if name == 'term'
+      call feedkeys("\<C-\>\<C-N>", 'xt')
+    endif
+    call feedkeys(' x', 'xt')
+    call assert_equal(panels[name], win_getid())
+    call assert_equal(['Agent', 'new.txt', 'a.txt'], avim#TabLabels())
+    call assert_equal(text, getbufline('a.txt', 1, '$'))
+  endfor
 endfunc
 
 " The lines of the Commit Dialog, without the spaces at the end.

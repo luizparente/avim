@@ -51,7 +51,7 @@ other Vim keys are unchanged.
     Ctrl+], Ctrl+Esc,       in a terminal panel: leave the job, so the keys
     Shift+Esc               above work again
     Esc                     in the Built-In Terminal: leave typing
-    X                       close the file tab that is shown
+    Space x                 close the file tab that is shown
     Shift+Arrows            jump to the next or previous change in a file
     Enter / Space, l / h    in an explorer: open / close a directory, open a
                             file

@@ -18,6 +18,8 @@ work in Insert mode or Terminal-Job mode.  CTRL-] leaves a terminal job.
 			|:toggleterminal|
 	<Space>c	Commit Dialog.  |avim-commit|
 	<Space>n	New file.  |avim-new-file|
+	<Space><Del>	Delete a file, in the File Explorer.  |avim-delete-file|
+			On macOS <Space><BS> too.
 	<Space>x	Close the file in the Main Panel.  |avim-close-tab|
 	<Space>q	Quit aVim.  |avim-quit|
 	<S-Down>	Next change in a file.  <S-Right> does the same.

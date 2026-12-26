@@ -130,6 +130,8 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
 	<Space>n	Open a new empty file, see |avim-new-file|.
+	<Space><Del>	Delete a file, in the File Explorer, see
+			|avim-delete-file|.  On macOS <Space><BS> too.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
 	<Space>q	Quit aVim, see |avim-quit|.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
@@ -444,6 +446,28 @@ The line with the cursor is lit over its whole width, in the green of the
 ribbon.  When the cursor is in another panel the line is marked with a dim
 green, so that you see where you were.  This does not use 'cursorline', the
 other windows are not changed.
+
+							*avim-delete-file*
+In the File Explorer, <Space><Del> deletes the file on the cursor line, after
+a dialog asked about it: >
+
+	 This file is about to be deleted
+
+	 a.txt
+
+	    Delete      Cancel
+<
+	Delete		Delete the file.  It does not go to a trash can, it
+			cannot be undone.
+	Cancel		Close the dialog, nothing changes.  It has the focus,
+			so that <CR> alone does not delete.
+
+<Tab>, <S-Tab>, <Left> and <Right> move between the buttons, <CR> or <Space>
+press the one with the focus, <Esc> and CTRL-C cancel.  A tab with the file is
+closed, unless it has changes that are not written.  Directories cannot be
+deleted this way.  <Del> of the numeric keypad works too.  On macOS <Space><BS>
+does the same, <BS> is the key that a Mac keyboard labels "delete".
+In the Diff Explorer the keys do nothing, elsewhere they are those of Vim.
 
 ==============================================================================
 5. Changes in a file					*avim-changes*

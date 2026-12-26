@@ -1,7 +1,8 @@
 vim9script
 
 # aVim: the dialog for closing a file, or quitting, with changes that are not
-# written, and the one that asks for the name of a new file
+# written, the one that asks for the name of a new file and the one that asks
+# before a file is deleted
 #
 # Maintainer:	Luiz Parente
 # Last Change:	2026 Dec 26
@@ -32,9 +33,12 @@ vim9script
 #
 # Cancel goes back to the dialog that was there before.
 #
+# The one for deleting has the name of the file and the buttons Delete and
+# Cancel.
+#
 # It only asks.  The answer goes to the function that opened it, avim#CloseTab(),
-# avim#Quit() or avim#SaveNew().  See ":help avim-close-tab", ":help avim-quit"
-# and ":help avim-new-file".
+# avim#Quit(), avim#SaveNew() or avim#DeleteFile().  See ":help avim-close-tab",
+# ":help avim-quit", ":help avim-new-file" and ":help avim-delete-file".
 
 # The label of each button and what that function is told, '' for nothing.
 const UNSAVED_BUTTONS = [
@@ -48,6 +52,10 @@ const CONFIRM_BUTTONS = [
 ]
 const NAME_BUTTONS = [
   [' Save ', 'save'],
+  [' Cancel ', ''],
+]
+const DELETE_BUTTONS = [
+  [' Delete ', 'delete'],
   [' Cancel ', ''],
 ]
 const GAP = '    '
@@ -64,6 +72,8 @@ var buttons: list<list<string>> = []
 var rows = 0
 # The names of the files the question is about, empty for Yes and No.
 var files: list<string> = []
+# What is asked about them, empty when the title says it.
+var question = ''
 # The function call for the answer, with "%s" where the answer goes.
 var callback = ''
 var saved_t_ve = ''
@@ -291,6 +301,12 @@ def Render()
   var name = join(files, ', ')
   if len(files) > 1 && strdisplaywidth(name) > WIDTH
     name = len(files) .. ' files'
+  elseif question == '' && strdisplaywidth(name) > WIDTH
+    # The end of a long name tells more than the start.
+    while strdisplaywidth(name) > WIDTH - 3
+      name = strcharpart(name, 1)
+    endwhile
+    name = '...' .. name
   endif
   var text: list<dict<any>> = [
     {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]},
@@ -300,7 +316,11 @@ def Render()
     text += [
       {text: name, props: [{col: 1, length: strlen(name), type: 'AvimDlgDim'}]},
       {text: '', props: []},
-      {text: QUESTION, props: []},
+    ]
+  endif
+  if question != ''
+    text += [
+      {text: question, props: []},
       {text: '', props: []},
     ]
   endif
@@ -371,10 +391,30 @@ export def Open(heading: string, names: list<string>, call: string): bool
   endif
   naming = false
   files = names
+  question = empty(names) ? '' : QUESTION
   buttons = empty(names) ? CONFIRM_BUTTONS : UNSAVED_BUTTONS
   focus = 0
   width = WIDTH
   return Create(heading, height, call)
+enddef
+
+# Ask before the file "name" is deleted.  "call" is what to call when the answer
+# is Delete.  Cancel has the focus, so that <CR> alone does not delete.  Return
+# FALSE when the screen is too small for the dialog.
+export def OpenDelete(name: string, call: string): bool
+  if IsOpen()
+    return true
+  endif
+  if &columns < WIDTH + 6 || &lines < 10
+    return false
+  endif
+  naming = false
+  files = [name]
+  question = ''
+  buttons = DELETE_BUTTONS
+  focus = 1
+  width = WIDTH
+  return Create('This file is about to be deleted', 5, call)
 enddef
 
 # Ask for the name of a new file.  "call" is what to call when there is an

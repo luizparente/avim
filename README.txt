@@ -52,6 +52,8 @@ other Vim keys are unchanged.
     Shift+Esc               above work again
     Esc                     in the Built-In Terminal: leave typing
     Space n                 open a new empty file, "Untitled"
+    Space Del               in the File Explorer: delete a file, asks first
+                            (macOS: also Space Backspace)
     Space x                 close the file tab that is shown, asks about
                             unsaved changes
     Space q                 quit aVim, asks first

@@ -1685,6 +1685,106 @@ func Test_avim_new_file_quit()
         \ avim#TabLabels())
 endfunc
 
+" The line of "name" in the File Explorer, with the cursor on it.
+func s:OnFile(name)
+  call avim#GotoView('files')
+  call assert_true(search('\<' .. a:name) > 0, a:name)
+endfunc
+
+" <Space><Del> in the File Explorer deletes a file, after asking.
+func Test_avim_delete_file()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call writefile(['gone'], 'gone.txt')
+  call writefile(['kept'], 'kept.txt')
+  call avim#Setup()
+  call feedkeys("\<C-\>\<C-N>", 'xt')
+
+  " The dialog, Cancel has the focus.  Cancel and <Esc> delete nothing.
+  for key in ["\<CR>", "\<Esc>", ' ', "\<Tab>\<Tab>\<CR>"]
+    call s:OnFile('gone.txt')
+    call feedkeys(" \<Del>", 'xt')
+    call assert_true(avim#close#IsOpen())
+    call assert_equal(['This file is about to be deleted', '', 'gone.txt', '',
+          \ '   Delete      Cancel'],
+          \ map(s:NameDlg(), {i, l -> i == 4 ? '   ' .. trim(l) : l}))
+    call feedkeys(key, 'xt')
+    call assert_false(avim#close#IsOpen(), keytrans(key))
+    call assert_true(filereadable('gone.txt'))
+  endfor
+
+  " Delete removes it, also from the tabs and the explorers.
+  call avim#OpenFile('kept.txt')
+  call avim#OpenFile('gone.txt')
+  call s:OnFile('gone.txt')
+  call feedkeys(" \<Del>\<Tab>\<CR>", 'xt')
+  call assert_false(filereadable('gone.txt'))
+  call assert_equal(['Agent', 'kept.txt'], avim#TabLabels())
+  call assert_equal(s:Panels().diff, win_getid())
+  call assert_equal(-1, match(s:DiffLines(), 'gone\.txt'))
+
+  " A tab with changes that are not written stays.
+  call avim#OpenFile('kept.txt')
+  call setline(1, 'changed')
+  call s:OnFile('kept.txt')
+  call feedkeys(" \<kDel>\<Left>\<CR>", 'xt')
+  call assert_false(filereadable('kept.txt'))
+  call assert_equal(['Agent', 'kept.txt +'], avim#TabLabels())
+
+  " <Space><BS> is for the "delete" key of a Mac keyboard, only there.
+  call writefile(['mac'], 'mac.txt')
+  call avim#GotoView('diff')
+  call s:OnFile('a.txt')
+  if has('mac')
+    call assert_match('AskDelete', maparg('<Space><BS>', 'n'))
+    call feedkeys(" \<BS>", 'xt')
+    call assert_equal('a.txt', s:NameDlg()[2])
+    call feedkeys("\<Esc>", 'xt')
+    call avim#GotoView('diff')
+    call assert_equal('<Nop>', maparg('<Space><BS>', 'n'))
+  else
+    call assert_equal('', maparg('<Space><BS>', 'n'))
+    call avim#GotoView('diff')
+    call assert_equal('', maparg('<Space><BS>', 'n'))
+  endif
+
+  " Not on a directory or the title.
+  call s:OnFile('sub')
+  call feedkeys(" \<Del>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_true(isdirectory('sub'))
+  call cursor(1, 1)
+  call feedkeys(" \<Del>", 'xt')
+  call assert_false(avim#close#IsOpen())
+
+  " A file in a directory, and one that is gone already.
+  call s:OnFile('sub')
+  call feedkeys("l", 'xt')
+  call s:OnFile('b.txt')
+  call feedkeys(" \<Del>", 'xt')
+  call delete('sub/b.txt')
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  call assert_match('cannot delete .*b\.txt', execute('1messages'))
+
+  " The Diff Explorer does nothing with the keys.
+  call avim#GotoView('diff')
+  call WaitForAssert({-> assert_match('a\.txt\|kept\.txt', join(s:DiffLines(), "\n"))})
+  call search('kept\.txt')
+  let tabs = avim#TabLabels()
+  call feedkeys(" \<Del>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal([s:Panels().diff, tabs], [win_getid(), avim#TabLabels()])
+
+  " In a file it is what it is in Vim.
+  call avim#OpenFile('a.txt')
+  call cursor(1, 1)
+  call feedkeys(" \<Del>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal('oe', getline(1))
+  call assert_true(filereadable('a.txt'))
+  undo
+endfunc
+
 " <Space>q asks before it quits, also when there is nothing to save.  Yes is in
 " test_avim_session.vim.
 func Test_avim_quit_confirm()

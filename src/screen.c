@@ -2538,16 +2538,16 @@ avim_popup_covers(int row, int col)
 
     for (wp = first_popupwin; wp != NULL; wp = wp->w_next)
 	if ((wp->w_popup_flags & (POPF_HIDDEN | POPF_HIDDEN_FORCE)) == 0
-		&& row >= wp->w_winrow && row < wp->w_winrow + wp->w_height
-		&& col >= wp->w_wincol && col < wp->w_wincol + wp->w_width)
+		&& row >= wp->w_winrow && row < wp->w_winrow + popup_height(wp)
+		&& col >= wp->w_wincol && col < wp->w_wincol + popup_width(wp))
 	    return TRUE;
     if (curtab != NULL)
 	for (wp = curtab->tp_first_popupwin; wp != NULL; wp = wp->w_next)
 	    if ((wp->w_popup_flags & (POPF_HIDDEN | POPF_HIDDEN_FORCE)) == 0
 		    && row >= wp->w_winrow
-		    && row < wp->w_winrow + wp->w_height
+		    && row < wp->w_winrow + popup_height(wp)
 		    && col >= wp->w_wincol
-		    && col < wp->w_wincol + wp->w_width)
+		    && col < wp->w_wincol + popup_width(wp))
 		return TRUE;
 #else
     (void)row;

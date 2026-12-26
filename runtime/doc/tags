@@ -6378,6 +6378,7 @@ avim-commit-error	avim.txt	/*avim-commit-error*
 avim-commit-push	avim.txt	/*avim-commit-push*
 avim-commit-run	avim.txt	/*avim-commit-run*
 avim-cursor-line	avim.txt	/*avim-cursor-line*
+avim-delete-file	avim.txt	/*avim-delete-file*
 avim-diff-explorer	avim.txt	/*avim-diff-explorer*
 avim-disable	avim.txt	/*avim-disable*
 avim-file-explorer	avim.txt	/*avim-file-explorer*

@@ -629,6 +629,43 @@ func Test_avim_session_unfocused_panels_stay_grey()
   endtry
 endfunc
 
+" A dialog over a panel without the cursor has its color all the way around:
+" the border and the padding are part of it, not of that panel.
+func Test_avim_session_dialog_border_not_grey()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call writefile(['x'], repo .. '/b.txt')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('b.txt', s:Screen(buf))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>")
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, ' f')
+    call WaitForAssert({-> assert_match('File Explorer', s:Screen(buf))}, 10000)
+    " Below the title is the only file.
+    call term_sendkeys(buf, "jj \<Del>")
+    call WaitForAssert({-> assert_match('about to be deleted', s:Screen(buf))}, 10000)
+
+    " The dialog is over the Main Panel, which does not have the cursor.
+    let [top, left] = s:Find(buf, "\u256d")
+    let right = s:Find(buf, "\u256e")[1]
+    let bottom = s:Find(buf, "\u2570")[0]
+    call assert_true(top > 0 && bottom > top && right > left)
+    let cells = map(range(left, right), {_, c -> [top, c]})
+          \ + map(range(left, right), {_, c -> [bottom, c]})
+          \ + map(range(top, bottom), {_, r -> [r, left]})
+          \ + map(range(top, bottom), {_, r -> [r, right]})
+    let color = s:Fg(buf, [top, left])
+    call assert_notequal('#6c6c6c', color)
+    call WaitForAssert({-> assert_equal([], filter(copy(cells),
+          \ {_, pos -> s:Fg(buf, pos) != color}))}, 10000)
+    call term_sendkeys(buf, "\<Esc>")
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " Characters that Vim displays as <xx> or takes for wide emojis have the width
 " of a terminal in a panel.  The agent only redraws cells that it changes, one
 " cell off leaves letters behind.

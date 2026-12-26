@@ -314,6 +314,14 @@ def SetupExplorerBuffer(view: string)
   nnoremap <buffer> <silent> l <ScriptCmd>SetDir(true)<CR>
   nnoremap <buffer> <silent> <Left> <ScriptCmd>SetDir(false)<CR>
   nnoremap <buffer> <silent> h <ScriptCmd>SetDir(false)<CR>
+  # Only the File Explorer deletes.  In the Diff Explorer the keys do nothing:
+  # without a mapping <Space> would open the file and <Del> would delete a
+  # character in it.  <kDel> is the one of the keypad.  The "delete" key of a
+  # Mac keyboard is <BS>.
+  for key in ['<Del>', '<kDel>'] + (has('mac') ? ['<BS>'] : [])
+    execute 'nnoremap <buffer> <silent> <Space>' .. key .. ' '
+          .. (view == 'files' ? '<ScriptCmd>AskDelete()<CR>' : '<Nop>')
+  endfor
 enddef
 
 # Navigation {{{1
@@ -2330,6 +2338,57 @@ def Activate()
   endif
   var root = b:avim_view == 'diff' && git_root != '' ? git_root : getcwd()
   OpenFile(root .. '/' .. item.path)
+enddef
+
+# The file that the dialog of <Space><Del> is about.
+var delete_path = ''
+
+# <Space><Del> in the File Explorer: ask, then delete the file on the cursor
+# line.  Not a directory.
+def AskDelete()
+  var item = CursorItem()
+  if get(item, 'kind', '') != 'file'
+    return
+  endif
+  delete_path = getcwd() .. '/' .. item.path
+  if !avim#close#OpenDelete(strtrans(fnamemodify(item.path, ':t')), "avim#DeleteFile('%s')")
+    echohl ErrorMsg
+    echomsg 'aVim: the window is too small to ask, the file is not deleted'
+    echohl None
+  endif
+enddef
+
+# The answer "Delete" of that dialog.  A tab with the file is closed, unless it
+# has changes that are not written: then that is the only copy of them.
+export def DeleteFile(how: string)
+  var path = delete_path
+  delete_path = ''
+  if how != 'delete' || path == ''
+    return
+  endif
+  # Looked up while the file is there, a link is not found afterwards.
+  var open = filter(LiveTabs()[1 : ],
+        (_, nr) => fnamemodify(bufname(nr), ':p') == path)
+  if delete(path) != 0
+    echohl ErrorMsg
+    echomsg 'aVim: cannot delete ' .. path
+    echohl None
+  else
+    for nr in open
+      if getbufvar(nr, '&modified')
+        continue
+      endif
+      if winbufnr(win_ids.main) == nr
+        var live = LiveTabs()
+        ShowBuffer(live[index(live, nr) - 1])
+      endif
+      filter(tabs, (_, n) => n != nr)
+      execute 'bdelete ' .. nr
+    endfor
+    RedrawTabs()
+  endif
+  Refresh()
+  RedrawView('files')
 enddef
 
 def ToggleDir(view: string, path: string)

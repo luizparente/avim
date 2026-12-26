@@ -154,10 +154,13 @@ moves the cursor right.  All other Vim keys are unchanged.
 :toggleterminal is a command of aVim, written in lower case, like `:topleft`
 (`:to` is still `:topleft`).  Without the panels it gives an error.
 The shell keeps running.  The Main Panel grows into the freed space, and a
-program running there is resized and redrawn to that height.  When the cursor
-was in the terminal, it moves to the Main Panel.  Showing puts the terminal
-under the Main Panel at the height it last had and moves the cursor there.
-The Main Panel shrinks, and a program running there is resized and redrawn.
+program running there is resized and redrawn to that height.  Showing puts the
+terminal under the Main Panel at the height it last had.  The Main Panel
+shrinks, and a program running there is resized and redrawn.
+
+The cursor stays where it is when the terminal is hidden or shown, to go to
+the terminal use <Tab>.  Only when the cursor is in the terminal that is being
+hidden it moves to the Main Panel.
 
 When arriving in a terminal panel you are in Terminal-Normal mode.  Use "i" or
 "a" to start typing in the job.  In the Built-In Terminal <Esc> goes back to

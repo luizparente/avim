@@ -1644,9 +1644,10 @@ def ClampTermHeight(): number
   return min([want, room - keep])
 enddef
 
-# Show the Built-In Terminal under the Main Panel and move the cursor there.
-# Does nothing when it is already shown.
-export def ShowTerminal()
+# Show the Built-In Terminal under the Main Panel.  The cursor stays in the
+# window that has it, unless "enter" is true, for going to the terminal.  Does
+# nothing when it is already shown.
+export def ShowTerminal(enter: bool = false)
   if TermIsOpen()
     return
   endif
@@ -1658,6 +1659,7 @@ export def ShowTerminal()
   var shell = term_buf
   var main_buf = winbufnr(win_ids.main)
   var previous = TermSize(main_buf)
+  var from = win_getid()
   if win_gotoid(win_ids.main) == 0
     return
   endif
@@ -1770,6 +1772,11 @@ export def ShowTerminal()
       LeaveJobMapping()
     endif
   finally
+    # Before the size is settled: a terminal in the Main Panel is put back in
+    # Terminal-Normal mode there, when the cursor is in it.
+    if !enter && win_id2win(from) > 0
+      win_gotoid(from)
+    endif
     FinishPanelResize(previous)
     CompLayout()
   endtry
@@ -1848,7 +1855,7 @@ enddef
 
 export def Goto(name: string)
   if name == 'term' && !TermIsOpen()
-    ShowTerminal()
+    ShowTerminal(true)
     return
   endif
   ResumeTerminal()

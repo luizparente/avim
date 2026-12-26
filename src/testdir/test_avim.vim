@@ -190,7 +190,11 @@ func Test_avim_file_shows_cursor()
     call avim#HideTerminal()
     call assert_equal(['main', 'AVIM-CURSOR'], [s:Panel(), &t_ve])
     call avim#ShowTerminal()
+    call assert_equal(['main', 'AVIM-CURSOR'], [s:Panel(), &t_ve])
+    call avim#Goto('term')
     call assert_equal('term', s:Panel())
+    " Arriving in a terminal is a key that waits to be processed.
+    call feedkeys('', 'xt')
     call WaitForAssert({-> assert_match('normal', term_getstatus(bufnr()))})
     call assert_equal('', &t_ve)
   finally
@@ -276,8 +280,54 @@ func Test_avim_space_mappings()
   call assert_equal(panels.diff, win_getid())
   call assert_equal(2, len(winlayout()[1][1][1]))
   call feedkeys(" t", 'xt')
-  call assert_equal('term', s:Panel())
+  call assert_equal(panels.diff, win_getid())
   call assert_equal(3, len(winlayout()[1][1][1]))
+endfunc
+
+" Showing and hiding the Built-In Terminal leaves the cursor where it is.
+func Test_avim_terminal_toggle_keeps_focus()
+  call writefile(['alpha'], 'Xavim-focus.txt', 'D')
+  call avim#Setup()
+  let panels = s:Panels()
+  let agent = winbufnr(panels.main)
+  let termbuf = winbufnr(panels.term)
+
+  " The Diff Explorer, the File Explorer, the Agent and a file, with each way
+  " to toggle.
+  for where in ['diff', 'files', 'agent', 'file']
+    if where == 'diff' || where == 'files'
+      call avim#GotoView(where)
+    elseif where == 'agent'
+      call avim#Goto('main')
+    else
+      call avim#OpenFile('Xavim-focus.txt')
+    endif
+    let win = win_getid()
+    let buf = bufnr()
+    for how in [' t', ' t', ":tt\<CR>", ":tt\<CR>"]
+      call feedkeys(how, 'xt')
+      call assert_equal([win, buf], [win_getid(), bufnr()], where .. ' ' .. how)
+      " The Agent stays ready for the panel keys, it does not take them.
+      if where == 'agent'
+        call assert_match('normal', term_getstatus(agent), how)
+      endif
+      " A terminal without the cursor keeps running.
+      if win_id2win(win_getid()) > 0 && len(win_findbuf(termbuf)) == 1
+        call assert_notmatch('normal', term_getstatus(termbuf), where)
+      endif
+    endfor
+    call assert_equal(1, len(win_findbuf(termbuf)))
+  endfor
+
+  " Going to the terminal still goes there, also while it is hidden.  Hiding
+  " it then leaves the cursor in the Main Panel, showing it keeps it there.
+  call avim#HideTerminal()
+  call avim#Goto('term')
+  call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()])
+  call feedkeys(' t', 'xt')
+  call assert_equal(panels.main, win_getid())
+  call feedkeys(' t', 'xt')
+  call assert_equal(panels.main, win_getid())
 endfunc
 
 " Output of a terminal is suspended in Terminal-Normal mode.  Only the
@@ -3257,9 +3307,11 @@ func Test_avim_terminal_toggle()
   call assert_equal(['AVIM-HIDDEN-OK'], readfile('Xavim-hidden'))
   call delete('Xavim-hidden')
 
-  " show the same shell, at the same height, and go there
+  " show the same shell, at the same height, and stay there
   call win_gotoid(panels.diff)
   call avim#ShowTerminal()
+  call assert_equal(panels.diff, win_getid())
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
   call assert_equal(height, winheight(0))
@@ -3285,20 +3337,20 @@ func Test_avim_terminal_toggle()
   call assert_match('^running', term_getstatus(termbuf))
   call assert_match('normal', term_getstatus(agent))
 
-  " :tt from another panel hides.  The next :tt shows and moves there.
+  " :tt from another panel hides.  The next :tt shows.  The cursor stays.
   " History keeps what was typed.  :stopinsert is not this command.
   call win_gotoid(panels.diff)
   call avim#ShowTerminal()
-  call assert_equal('term', s:Panel())
-  call win_gotoid(panels.diff)
+  call assert_equal(panels.diff, win_getid())
   call feedkeys(":tt\<CR>", 'xt')
   call assert_equal('tt', histget('cmd', -1))
   call assert_equal(panels.diff, win_getid())
   call assert_equal(2, len(winlayout()[1][1][1]))
   call feedkeys(":tt\<CR>", 'xt')
   call assert_equal('tt', histget('cmd', -1))
-  call assert_equal('term', s:Panel())
-  call assert_equal(termbuf, bufnr())
+  call assert_equal(panels.diff, win_getid())
+  call assert_equal(termbuf, winbufnr(s:Panels().term))
+  call avim#Goto('term')
   let g:avim_tt_bar = 0
   call feedkeys(":tt | let g:avim_tt_bar = 1\<CR>", 'xt')
   call assert_equal(1, g:avim_tt_bar)
@@ -3306,7 +3358,8 @@ func Test_avim_terminal_toggle()
   call assert_equal(2, len(winlayout()[1][1][1]))
   unlet g:avim_tt_bar
   call feedkeys(":tt\<CR>", 'xt')
-  call assert_equal('term', s:Panel())
+  call assert_equal(panels.main, win_getid())
+  call avim#Goto('term')
   call assert_equal(termbuf, bufnr())
   call feedkeys(":stopinsert\<CR>", 'xt')
   call assert_equal('stopinsert', histget('cmd', -1))
@@ -3314,7 +3367,7 @@ func Test_avim_terminal_toggle()
   call assert_equal(termbuf, bufnr())
 
   " :toggleterminal is the same command.  From the terminal, the cursor
-  " returns to the Main Panel.  The next one shows the same shell.
+  " goes to the Main Panel.  The next one shows the same shell.
   call feedkeys(":toggleterminal\<CR>", 'xt')
   call assert_equal('toggleterminal', histget('cmd', -1))
   call assert_equal(panels.main, win_getid())
@@ -3322,8 +3375,8 @@ func Test_avim_terminal_toggle()
   call assert_match('normal', term_getstatus(agent))
   call feedkeys(":toggleterminal\<CR>", 'xt')
   call assert_equal('toggleterminal', histget('cmd', -1))
-  call assert_equal('term', s:Panel())
-  call assert_equal(termbuf, bufnr())
+  call assert_equal(panels.main, win_getid())
+  call assert_equal(termbuf, winbufnr(s:Panels().term))
 
   " Toggling never puts the Agent in a second window, and the bottom window
   " is always the original shell.
@@ -3378,6 +3431,7 @@ func Test_avim_terminal_toggle_keeps_the_agent()
   call assert_equal(winheight(main), term_getsize(agent)[0])
 
   call avim#ShowTerminal()
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
   let panels = s:Panels()
@@ -3401,6 +3455,7 @@ func Test_avim_terminal_toggle_keeps_the_agent()
     call assert_equal('main', getbufvar(agent, 'avim_panel'))
     call assert_equal(0, len(win_findbuf(termbuf)))
     call avim#ShowTerminal()
+    call avim#Goto('term')
     call assert_equal('term', s:Panel())
     call assert_equal(termbuf, bufnr())
     call assert_equal(1, len(win_findbuf(agent)))
@@ -3416,6 +3471,7 @@ func Test_avim_terminal_toggle_keeps_the_agent()
   call assert_equal(panels.main, win_getid())
   call assert_match('normal', term_getstatus(agent))
   call avim#ShowTerminal()
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
   call assert_equal(job, term_getjob(agent))
@@ -3435,6 +3491,7 @@ func Test_avim_terminal_toggle_keeps_the_agent()
   call win_gotoid(s:Panels().diff)
   call avim#HideTerminal()
   call avim#ShowTerminal()
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   let panels = s:Panels()
   call assert_equal(file, winbufnr(panels.main))
@@ -3457,6 +3514,7 @@ func Test_avim_terminal_toggle_keeps_the_agent()
     call win_gotoid(s:Panels().diff)
     call avim#HideTerminal()
     call avim#ShowTerminal()
+    call avim#Goto('term')
     call assert_equal('term', s:Panel())
     call assert_equal(termbuf, bufnr())
     call assert_equal(1, len(win_findbuf(termbuf)))
@@ -3480,6 +3538,7 @@ func Test_avim_terminal_restarts_while_hidden()
   call term_sendkeys(termbuf, "exit\<CR>")
   call WaitForAssert({-> assert_false(bufexists(termbuf))})
   call avim#ShowTerminal()
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   call assert_notequal(termbuf, bufnr())
   call assert_match('^running', term_getstatus(bufnr()))
@@ -3553,8 +3612,13 @@ func Test_avim_terminal_redraws_the_agent()
   call s:AssertAgentFills(agent, job)
 
   let main = win_getid()
+  " With the cursor in the Agent it stays there, on the new screen.
   call avim#ShowTerminal()
-  call assert_equal('term', s:Panel())
+  call assert_equal(main, win_getid())
+  call s:AssertAgentFills(agent, job)
+
+  " From the terminal the program keeps running.
+  call avim#Goto('term')
   call assert_notmatch('normal', term_getstatus(agent))
   let mainh = winheight(main)
   call WaitForAssert({-> assert_equal(mainh, term_getsize(agent)[0])})
@@ -3583,6 +3647,7 @@ func Test_avim_terminal_show_keeps_a_file_split()
   call win_gotoid(panels.diff)
   call avim#HideTerminal()
   call avim#ShowTerminal()
+  call avim#Goto('term')
   call assert_equal('term', s:Panel())
   call assert_equal(termbuf, bufnr())
   call assert_true(win_id2win(extra) > 0)
@@ -3610,6 +3675,7 @@ func Test_avim_terminal_height_leaves_the_main_panel()
     set lines=18
     let room = winheight(main)
     call avim#ShowTerminal()
+    call avim#Goto('term')
     call assert_equal('term', s:Panel())
     call assert_true(winheight(0) >= 1)
     call assert_true(winheight(main) >= 3 || winheight(main) >= room)

@@ -629,6 +629,50 @@ func Test_avim_session_unfocused_panels_stay_grey()
   endtry
 endfunc
 
+" Showing and hiding the Built-In Terminal leaves the cursor where it is, also
+" with the helper processes.
+func Test_avim_session_toggle_keeps_focus()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call writefile(['x'], repo .. '/b.txt')
+    let buf = s:StartHarness(repo, ['echo AGENT-READY', 'exec cat'], 'AGENT-READY')
+    call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 10000)
+    let n = 0
+    for [go, panel] in [[' m', 'main'], [' d', 'diff'], [' f', 'diff'],
+          \ [" m:edit b.txt\r", 'main']]
+      call term_sendkeys(buf, go)
+      sleep 300m
+      for i in range(2)
+        call term_sendkeys(buf, ' t')
+        sleep 700m
+        let n += 1
+        call term_sendkeys(buf, ":echo 'AT' .. " .. n .. " .. '=' .. w:avim_panel\r")
+        call WaitForAssert({-> assert_match('AT' .. n .. '=' .. panel, s:Screen(buf))}, 10000)
+      endfor
+    endfor
+
+    " Back in the Agent the keys of Input Mode reach it, not the shell.
+    call term_sendkeys(buf, "\<S-Tab>")
+    sleep 300m
+    call term_sendkeys(buf, ' t')
+    sleep 700m
+    call term_sendkeys(buf, ' t')
+    sleep 700m
+    call term_sendkeys(buf, 'i')
+    call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "TO-THE-AGENT\r")
+    call WaitForAssert({-> assert_match('TO-THE-AGENT', s:Screen(buf))}, 10000)
+    " Above the line between the Main Panel and the terminal.
+    let typed = s:Find(buf, 'TO-THE-AGENT')[0]
+    let ready = s:Find(buf, 'AGENT-READY')[0]
+    call assert_inrange(ready + 1, ready + 3, typed)
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " The rows of the Agent that show "~": it has been scrolled past its last line.
 func s:Gap(buf)
   return len(filter(split(s:ScreenAll(a:buf), "\n"), {_, l -> l =~ "\u2502\\~"}))

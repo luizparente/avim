@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 24
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 26
 
 
 		  aVim REFERENCE MANUAL
@@ -129,6 +129,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>f	Go to the File Explorer.
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
+	<Space>n	Open a new empty file, see |avim-new-file|.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
 	<Space>q	Quit aVim, see |avim-quit|.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
@@ -219,7 +220,8 @@ the jobs in the Agent and the Built-In Terminal are ended.  A dialog asks
 first: "Quit aVim?".  Yes has the focus, so <CR> quits, and so does "y".  "n",
 <Esc> and CTRL-C do not quit.  When there are files with changes that are not
 written, also ones that are not shown, the dialog is the one for closing a
-file and asks what to do with them, see |avim-close-tab|:
+file and asks what to do with them, see |avim-close-tab|.  New files are part
+of this, see |avim-new-file|:
 
 	Save		Write all the files with `:wall` and quit.  When a file
 			cannot be written aVim does not quit, a message tells
@@ -292,6 +294,43 @@ see what a key sends, type CTRL-V and then the key in Insert mode.
 works when the cursor is in another panel, the cursor stays there.  The job in
 the Agent keeps running while another tab is shown.
 
+							*avim-new-file*
+<Space>n opens a new empty file in a tab of its own, called "Untitled", and
+goes there.  You stay in Standard Mode, press "i" to start typing.  Each time
+you get another one.  As in Vim, opening a file while an "Untitled" that was
+not touched is shown puts the file in its place.
+
+While it has no text, <Space>x closes it and <Space>q quits without asking
+about it.  With text they ask what to do, as for any file.  "Save" then asks
+for the name: >
+
+	 Save Untitled
+
+	 File name
+	 src/new.c
+
+	       Save      Cancel
+<
+	Save		Write the file, as `:write` does, and go on.
+	Cancel		Go back to the question before, nothing is written.
+
+The cursor starts in the name, where <CR> is Save.  <Tab>, <S-Tab>, <Up> and
+<Down> move between the name and the buttons, <CR> or <Space> press the button
+with the focus.  On the buttons, <Left> and <Right> move between them.  <Esc>
+is Cancel.  CTRL-C closes the dialog and nothing changes.
+The name is a path from the current directory of aVim, see |:pwd|, or an
+absolute path, "~" is your home directory.  When the file cannot be written,
+the dialog says why and stays open, so that you can change the name.
+Directories are not made for you.  When there is a file with that name
+already, Save has to be pressed once more to replace it.
+
+When <Space>q saves several new files, it asks for one name after the other.
+The other files are written after the last one.  A new file that was written
+stays written when you go back.
+
+This is only for files made with <Space>n.  `:write {name}` works for them as
+for any other buffer.
+
 							*avim-close-tab*
 <Space>x closes the file that is shown: its tab goes and the tab on the left
 of it is shown.  This works in Standard Mode, in a file in the Main Panel, in
@@ -318,6 +357,8 @@ them: >
 press the one with the focus, which is Save at first.  <Esc> and CTRL-C
 cancel.  When the file cannot be written, for example because it is read-only
 or has no name yet, you get the message of `:write` and the file stays open.
+A new file made with <Space>n is asked for its name instead, see
+|avim-new-file|.
 
 Every file that is opened has line numbers, always.  Also when you reset the
 'number' option.

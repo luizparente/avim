@@ -1,10 +1,10 @@
 vim9script
 
 # aVim: the dialog for closing a file, or quitting, with changes that are not
-# written
+# written, and the one that asks for the name of a new file
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 24
+# Last Change:	2026 Dec 26
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the one that closes a session:
@@ -20,8 +20,21 @@ vim9script
 # Quitting without such changes has only a title, "Quit aVim?", and the buttons
 # Yes and No.
 #
-# It only asks.  The answer goes to the function that opened it, avim#CloseTab()
-# or avim#Quit().  See ":help avim-close-tab" and ":help avim-quit".
+# The one for the name of a new file has a line to type it in:
+#
+#   Save Untitled
+#
+#   File name
+#   src/new.c|
+#
+#
+#         Save      Cancel
+#
+# Cancel goes back to the dialog that was there before.
+#
+# It only asks.  The answer goes to the function that opened it, avim#CloseTab(),
+# avim#Quit() or avim#SaveNew().  See ":help avim-close-tab", ":help avim-quit"
+# and ":help avim-new-file".
 
 # The label of each button and what that function is told, '' for nothing.
 const UNSAVED_BUTTONS = [
@@ -33,9 +46,15 @@ const CONFIRM_BUTTONS = [
   [' Yes ', 'yes'],
   [' No ', ''],
 ]
+const NAME_BUTTONS = [
+  [' Save ', 'save'],
+  [' Cancel ', ''],
+]
 const GAP = '    '
 const QUESTION = 'You have unsaved changes. Keep them?'
 const WIDTH = 36
+# The dialog for a name is wider, for a path.
+const NAME_WIDTH = 60
 
 var dialog = 0
 var shadow = 0
@@ -49,6 +68,16 @@ var files: list<string> = []
 var callback = ''
 var saved_t_ve = ''
 var cursor_hidden = false
+var width = WIDTH
+# The dialog for a name: what is typed, where the cursor is in it, what was
+# wrong with the last answer and the name that <CR> replaces the file of.
+var naming = false
+var path = ''
+var pcol = 0
+var error = ''
+var replace = ''
+var replacing = false
+var back = ''
 
 def HideCursor()
   if cursor_hidden
@@ -74,6 +103,16 @@ enddef
 
 export def Popup(): number
   return dialog
+enddef
+
+# The name that was typed.
+export def Path(): string
+  return path
+enddef
+
+# The answer is to replace the file that is there.
+export def Replace(): bool
+  return replacing
 enddef
 
 # Close the dialog without an answer.
@@ -102,7 +141,84 @@ def Answer(what: string)
   endif
 enddef
 
+# Run "cmd" after the filter returned.
+def Later(cmd: string)
+  Close()
+  feedkeys("\<Cmd>call " .. cmd .. "\<CR>", 'in')
+enddef
+
+# Save in the dialog for a name.
+def AcceptName()
+  var typed = trim(path)
+  if typed == ''
+    error = 'Type a file name.'
+    focus = 0
+    return
+  endif
+  replacing = typed == replace
+  path = typed
+  Later(callback)
+enddef
+
+# "focus" is 0 for the line with the name, then one for each button.
+def NameKey(key: string)
+  var before = strcharpart(path, 0, pcol)
+  var after = strcharpart(path, pcol)
+  var c = char2nr(key)
+  # CTRL-C does not get here, Vim closes the popup.
+  if key == "\<Esc>"
+    Later(back)
+    return
+  elseif key == "\<Tab>" || key == "\<Down>"
+    focus = (focus + 1) % (len(buttons) + 1)
+  elseif key == "\<S-Tab>" || key == "\<Up>"
+    focus = (focus + len(buttons)) % (len(buttons) + 1)
+  elseif key == "\<CR>" || key == "\<NL>" || (key == ' ' && focus > 0)
+    if focus > 0 && buttons[focus - 1][1] == ''
+      Later(back)
+      return
+    endif
+    AcceptName()
+  elseif focus > 0
+    # On the buttons, the keys do not change the name.
+    if key == "\<Left>" || key == "\<Right>"
+      focus = focus == 1 ? 2 : 1
+    endif
+  elseif key == "\<BS>" || key == "\<C-H>" || key == "\x7f"
+    if pcol > 0
+      path = strcharpart(before, 0, pcol - 1) .. after
+      pcol -= 1
+      error = ''
+    endif
+  elseif key == "\<Del>"
+    path = before .. strcharpart(after, 1)
+    error = ''
+  elseif key == "\<Left>"
+    pcol = max([0, pcol - 1])
+  elseif key == "\<Right>"
+    pcol = min([strchars(path), pcol + 1])
+  elseif key == "\<Home>" || key == "\<C-A>"
+    pcol = 0
+  elseif key == "\<End>" || key == "\<C-E>"
+    pcol = strchars(path)
+  elseif key == "\<C-U>"
+    path = after
+    pcol = 0
+    error = ''
+  elseif c >= 32 && c != 127 && (c < 128 || c >= 160)
+    var text = substitute(key, '[[:cntrl:]]', '', 'g')
+    path = before .. text .. after
+    pcol += strchars(text)
+    error = ''
+  endif
+  Render()
+enddef
+
 def Filter(id: number, key: string): bool
+  if naming
+    NameKey(key)
+    return true
+  endif
   var step = 0
   if key == "\<Right>" || key == "\<Tab>"
     step = 1
@@ -122,20 +238,60 @@ def Filter(id: number, key: string): bool
   return true
 enddef
 
-def Render()
-  var name = join(files, ', ')
-  if len(files) > 1 && strdisplaywidth(name) > WIDTH
-    name = len(files) .. ' files'
+# The dialog for a name.
+def RenderName()
+  # Show the end of a name that does not fit, up to the cursor.
+  var from = 0
+  while strdisplaywidth(strcharpart(path, from, pcol - from)) > width - 1
+    from += 1
+  endwhile
+  var shown = strcharpart(path, from)
+  while strdisplaywidth(shown) > width
+    shown = strcharpart(shown, 0, strchars(shown) - 1)
+  endwhile
+  var line = shown .. repeat(' ', width - strdisplaywidth(shown))
+  var input: list<dict<any>> = [
+    {col: 1, length: strlen(line), type: 'AvimDlgInput'},
+  ]
+  if focus == 0
+    add(input, {col: byteidx(line, pcol - from) + 1,
+          length: strlen(strcharpart(line, pcol - from, 1)),
+          type: 'AvimDlgCursor'})
   endif
-  var width = strlen(join(mapnew(buttons, (_, b) => b[0]), GAP))
-  var line = repeat(' ', (WIDTH - width) / 2)
+  popup_settext(dialog, [
+    {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]},
+    {text: '', props: []},
+    {text: 'File name', props: [{col: 1, length: 9, type: 'AvimDlgLabel'}]},
+    {text: line, props: input},
+    {text: error, props: [{col: 1, length: strlen(error), type: 'AvimDlgErr'}]},
+    {text: '', props: []},
+    ButtonRow(focus - 1),
+  ])
+enddef
+
+# The buttons in the middle of the line, "lit" is the one with the focus.
+def ButtonRow(lit: number): dict<any>
+  var used = strlen(join(mapnew(buttons, (_, b) => b[0]), GAP))
+  var line = repeat(' ', (width - used) / 2)
   var props: list<dict<any>> = []
   for i in range(len(buttons))
     var label = buttons[i][0]
     add(props, {col: strlen(line) + 1, length: strlen(label),
-          type: i == focus ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'})
+          type: i == lit ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'})
     line ..= label .. GAP
   endfor
+  return {text: line, props: props}
+enddef
+
+def Render()
+  if naming
+    RenderName()
+    return
+  endif
+  var name = join(files, ', ')
+  if len(files) > 1 && strdisplaywidth(name) > WIDTH
+    name = len(files) .. ' files'
+  endif
   var text: list<dict<any>> = [
     {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]},
     {text: '', props: []},
@@ -148,11 +304,16 @@ def Render()
       {text: '', props: []},
     ]
   endif
-  popup_settext(dialog, text + [{text: line, props: props}])
+  popup_settext(dialog, text + [ButtonRow(focus)])
 enddef
 
 def Place()
-  var outer_w = WIDTH + 4
+  if naming
+    width = max([1, min([NAME_WIDTH, &columns - 6])])
+    popup_setoptions(dialog, {minwidth: width, maxwidth: width})
+    Render()
+  endif
+  var outer_w = width + 4
   var outer_h = rows + 2
   var line = max([1, (&lines - outer_h) / 2 + 1])
   var col = max([1, (&columns - outer_w) / 2 + 1])
@@ -171,12 +332,20 @@ def SetupHighlight()
   highlight default AvimDlgNormal ctermfg=252 ctermbg=235 guifg=#abb2bf guibg=#1e2127
   highlight default AvimDlgShadow ctermfg=NONE ctermbg=232 guifg=NONE guibg=#050505
   highlight default AvimDlgDim ctermfg=244 guifg=#7f848e
+  highlight default AvimDlgLabel ctermfg=250 guifg=#abb2bf cterm=bold gui=bold
+  highlight default AvimDlgErr ctermfg=204 guifg=#e06c75 cterm=bold gui=bold
+  highlight default AvimDlgInput ctermbg=238 guibg=#2c313a
   avim#colors#DefineDialog()
-  for type in ['AvimDlgTitle', 'AvimDlgDim', 'AvimDlgBtn', 'AvimDlgBtnFocus']
+  for type in ['AvimDlgTitle', 'AvimDlgDim', 'AvimDlgBtn', 'AvimDlgBtnFocus',
+      'AvimDlgLabel', 'AvimDlgErr', 'AvimDlgInput']
     if empty(prop_type_get(type))
       prop_type_add(type, {highlight: type})
     endif
   endfor
+  # Over the box it is typed in.
+  if empty(prop_type_get('AvimDlgCursor'))
+    prop_type_add('AvimDlgCursor', {highlight: 'AvimDlgCursor', priority: 100})
+  endif
 enddef
 
 # Border characters.  The source stays ASCII so this file still compiles
@@ -200,13 +369,45 @@ export def Open(heading: string, names: list<string>, call: string): bool
   if &columns < WIDTH + 6 || &lines < height + 5
     return false
   endif
+  naming = false
+  files = names
+  buttons = empty(names) ? CONFIRM_BUTTONS : UNSAVED_BUTTONS
+  focus = 0
+  width = WIDTH
+  return Create(heading, height, call)
+enddef
+
+# Ask for the name of a new file.  "call" is what to call when there is an
+# answer, Path() has it, and "cancel" what to call to go back.  "text" is what
+# is in the line at first, "message" what was wrong with it, and "may_replace"
+# the name that <CR> replaces the file of.  Return FALSE when the screen is too
+# small for the dialog.
+export def OpenName(heading: string, call: string, cancel: string,
+    text: string, message: string, may_replace: string): bool
+  if IsOpen()
+    return true
+  endif
+  if &columns < WIDTH + 6 || &lines < 12
+    return false
+  endif
+  naming = true
+  path = text
+  pcol = strchars(text)
+  error = message
+  replace = may_replace
+  replacing = false
+  back = cancel
+  buttons = NAME_BUTTONS
+  focus = 0
+  width = WIDTH
+  return Create(heading, 7, call)
+enddef
+
+def Create(heading: string, height: number, call: string): bool
   SetupHighlight()
   title = heading
-  files = names
   callback = call
-  buttons = empty(names) ? CONFIRM_BUTTONS : UNSAVED_BUTTONS
   rows = height
-  focus = 0
   HideCursor()
   dialog = popup_create([''], {
     zindex: 300,

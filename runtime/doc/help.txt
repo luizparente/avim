@@ -17,6 +17,7 @@ work in Insert mode or Terminal-Job mode.  CTRL-] leaves a terminal job.
 	<Space>t	Hide or show the Built-In Terminal.
 			|:toggleterminal|
 	<Space>c	Commit Dialog.  |avim-commit|
+	<Space>n	New file.  |avim-new-file|
 	<Space>x	Close the file in the Main Panel.  |avim-close-tab|
 	<Space>q	Quit aVim.  |avim-quit|
 	<S-Down>	Next change in a file.  <S-Right> does the same.

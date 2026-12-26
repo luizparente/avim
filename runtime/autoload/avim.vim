@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 24
+# Last Change:	2026 Dec 26
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -1949,6 +1949,7 @@ def SetupMappings()
   nnoremap <silent> <Space>d <ScriptCmd>GotoView('diff')<CR>
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
+  nnoremap <silent> <Space>n <ScriptCmd>NewFile()<CR>
   nnoremap <silent> <Space>t <ScriptCmd>ToggleTerminal()<CR>
   # Also mapped where it does nothing: <Space> opens a file in an explorer, and
   # then the "x" would delete a character in it.
@@ -1985,10 +1986,7 @@ enddef
 export def TabLabels(): list<string>
   var labels: list<string> = []
   for nr in LiveTabs()
-    var label = nr == tabs[0] ? 'Agent' : fnamemodify(bufname(nr), ':t')
-    if label == ''
-      label = '[No Name]'
-    endif
+    var label = nr == tabs[0] ? 'Agent' : ShortName(nr)
     # A terminal is always 'modified'.
     if nr != tabs[0] && getbufvar(nr, '&modified')
       label ..= ' +'
@@ -2063,7 +2061,107 @@ enddef
 # What the name of buffer "nr" is in a tab, a dialog and a message.
 def ShortName(nr: number): string
   var name = fnamemodify(bufname(nr), ':t')
-  return name == '' ? '[No Name]' : name
+  if name != ''
+    return name
+  endif
+  return IsUntitled(nr) ? 'Untitled' : '[No Name]'
+enddef
+
+# A file made with <Space>n that does not have a name yet.
+def IsUntitled(nr: number): bool
+  return bufname(nr) == '' && getbufvar(nr, 'avim_untitled', false)
+enddef
+
+# There is no text in it, so there is nothing to save.
+def IsEmptyUntitled(nr: number): bool
+  return IsUntitled(nr) && getbufline(nr, 1, '$') == ['']
+enddef
+
+# <Space>n: a new empty file, in a tab of its own.  The cursor goes there, in
+# Standard Mode.
+def NewFile()
+  # Not ":enew", that uses an empty buffer again instead of making a new one.
+  var nr = bufadd('')
+  bufload(nr)
+  setbufvar(nr, '&buflisted', true)
+  setbufvar(nr, 'avim_untitled', true)
+  ShowBuffer(nr)
+  Goto('main')
+enddef
+
+# Ask for the name to write the new file "nr" under.  "then" is what to do once
+# it is written, "close" or "quit".  "path", "error" and "replace" are what was
+# typed before, why that was not written and the file that <CR> may replace.
+def AskName(nr: number, then: string, path: string = '', error: string = '',
+    replace: string = ''): bool
+  ShowBuffer(nr)
+  var back = then == 'close' ? $"avim#CloseTab('', {nr})" : 'avim#Quit()'
+  if avim#close#OpenName('Save ' .. ShortName(nr), $"avim#SaveNew({nr}, '{then}')",
+        back, path, error, replace)
+    return true
+  endif
+  echohl ErrorMsg
+  echomsg 'aVim: the window is too small to ask for a file name, use :write {name}'
+  echohl None
+  return false
+enddef
+
+# The answer of the dialog of AskName().
+export def SaveNew(nr: number, then: string)
+  if winbufnr(win_ids.main) != nr || !IsUntitled(nr)
+    return
+  endif
+  var path = avim#close#Path()
+  # A relative path starts in the current directory of aVim, also when the
+  # window has one of its own.
+  var full = path =~ '^\~' ? fnamemodify(path, ':p')
+        : isabsolutepath(path) ? path : getcwd(-1) .. '/' .. path
+  var exists = !isdirectory(full) && getftype(full) != ''
+  var replace = avim#close#Replace()
+  if exists && !replace
+    if filewritable(full) == 1
+      AskName(nr, then, path, 'File exists. Save again to replace it.', path)
+    else
+      AskName(nr, then, path, 'File exists and cannot be written.')
+    endif
+    return
+  endif
+
+  var filetype = getbufvar(nr, '&filetype')
+  var error = ''
+  try
+    win_execute(win_ids.main,
+          (exists ? 'write! ' : 'write ') .. fnameescape(full), '')
+  catch
+    error = substitute(v:exception, '^Vim(\a\+):', '', '')
+    # The name is in the line above, without it the reason fits.
+    error = substitute(error, '\V (' .. escape(full, '\') .. ')', '', '')
+  endtry
+  if error != ''
+    # ":write" gives the buffer the name before it writes.  Take it back, the
+    # file is still a new one.
+    if bufname(nr) != ''
+      win_execute(win_ids.main, 'silent! keepalt :0file')
+      setbufvar(nr, '&filetype', filetype)
+      setbufvar(nr, '&modified', true)
+      RedrawTabs()
+    endif
+    AskName(nr, then, path, error)
+    return
+  endif
+  # ":write" asked a question and it was refused, or 'cpoptions' has no "F".
+  if bufname(nr) == ''
+    return
+  endif
+  LoadHead(nr)
+  RedrawTabs()
+  Refresh()
+  RedrawView('files')
+  if then == 'close'
+    CloseTab()
+  else
+    Quit('save')
+  endif
 enddef
 
 # Close the tab that is shown in the Main Panel: the file is no longer open.
@@ -2076,6 +2174,24 @@ export def CloseTab(how: string = '', asked: number = 0)
   var live = LiveTabs()
   var idx = index(live, nr)
   if idx < 1 || (how != '' && nr != asked)
+    return
+  endif
+  if IsUntitled(nr)
+    # Without text there is nothing to lose, also when 'modified' is set.
+    if how == 'discard' || IsEmptyUntitled(nr)
+      ShowBuffer(live[idx - 1])
+      filter(tabs, (_, n) => n != nr)
+      execute 'bwipeout! ' .. nr
+      RedrawTabs()
+      return
+    endif
+    if how == 'save'
+      AskName(nr, 'close')
+    elseif !avim#close#Open('Close file', [ShortName(nr)], $"avim#CloseTab('%s', {nr})")
+      echohl ErrorMsg
+      echomsg 'aVim: Untitled has changes that are not written, write it first or use :bdelete!'
+      echohl None
+    endif
     return
   endif
   if how == 'save'
@@ -2112,7 +2228,8 @@ enddef
 # not shown.
 def UnsavedBuffers(): list<number>
   return getbufinfo({bufmodified: 1})->mapnew((_, b) => b.bufnr)
-        ->filter((_, nr) => getbufvar(nr, '&buftype') !~ '^[ntp]')
+        ->filter((_, nr) => getbufvar(nr, '&buftype') !~ '^[ntp]'
+          && !IsEmptyUntitled(nr))
 enddef
 
 # <Space>q: do ":qall!".  A dialog asks first, and calls this again with "how"
@@ -2121,6 +2238,20 @@ enddef
 export def Quit(how: string = '')
   var error = ''
   if how == 'save'
+    # The new files need a name first, one at a time.  The others are written
+    # after that, so that <Esc> in the question for a name leaves them as they
+    # are.
+    var untitled = filter(UnsavedBuffers(), (_, nr) => IsUntitled(nr))
+    if !empty(untitled)
+      AskName(untitled[0], 'quit')
+      return
+    endif
+    # ":wall" would complain that the empty ones have no name.
+    for info in getbufinfo({bufmodified: 1})
+      if IsEmptyUntitled(info.bufnr)
+        setbufvar(info.bufnr, '&modified', false)
+      endif
+    endfor
     try
       wall
     catch

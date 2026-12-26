@@ -56,6 +56,7 @@ other Vim keys are unchanged.
 | `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |
 | `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
+| `Space` `n`                   | open a new empty file, "Untitled"                                |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
 | `Space` `q`                   | quit aVim, asks first                                            |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |

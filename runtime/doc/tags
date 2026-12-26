@@ -6388,6 +6388,7 @@ avim-job-ends	avim.txt	/*avim-job-ends*
 avim-keys	avim.txt	/*avim-keys*
 avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
+avim-new-file	avim.txt	/*avim-new-file*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
 avim-quit	avim.txt	/*avim-quit*

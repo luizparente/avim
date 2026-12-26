@@ -43,6 +43,7 @@ func TearDown()
   silent! nunmap <Space>f
   silent! nunmap <Space>e
   silent! nunmap <Space>m
+  silent! nunmap <Space>n
   silent! nunmap <Space>t
   silent! nunmap <Space>c
   silent! nunmap <Space>s
@@ -1451,6 +1452,237 @@ func Test_avim_close_unsaved()
   call assert_equal(['Agent', 'b.txt +'], avim#TabLabels())
   call assert_equal('other', getline(1))
   let &t_ve = save_ve
+endfunc
+
+" The lines of the dialog that asks for a file name.
+func s:NameDlg()
+  return map(getbufline(winbufnr(avim#close#Popup()), 1, '$'), {_, l -> trim(l, ' ', 2)})
+endfunc
+
+" The button with the focus in the dialog for a name, and whether the cursor is
+" in the name.
+func s:NameFocus()
+  let buf = winbufnr(avim#close#Popup())
+  let line = getbufline(buf, 7)[0]
+  let lit = filter(prop_list(7, {'bufnr': buf}), {_, p -> p.type == 'AvimDlgBtnFocus'})
+  let cursor = filter(prop_list(4, {'bufnr': buf}), {_, p -> p.type == 'AvimDlgCursor'})
+  return [empty(lit) ? '' : strpart(line, lit[0].col - 1, lit[0].length), len(cursor)]
+endfunc
+
+" <Space>n makes a new file, in a tab of its own, in Standard Mode.  While it is
+" empty it is closed without a question.
+func Test_avim_new_file()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+
+  " From any panel.
+  for name in ['main', 'diff', 'term']
+    call win_gotoid(panels[name])
+    if name != 'diff'
+      call feedkeys("\<C-\>\<C-N>", 'xt')
+    endif
+    call feedkeys(' n', 'xt')
+    call assert_equal([panels.main, 'n'], [win_getid(), mode()], name)
+    call assert_equal(['', '', 1], [bufname(), &buftype, &number])
+    call assert_equal([''], getline(1, '$'))
+    call assert_equal(['Agent', 'Untitled'], avim#TabLabels())
+    call assert_equal('Untitled', s:TabBar()[1])
+
+    call feedkeys(' x', 'xt')
+    call assert_false(avim#close#IsOpen())
+    call assert_equal(['Agent'], avim#TabLabels())
+  endfor
+
+  " Each one is a tab of its own, also while the one before is empty.
+  call feedkeys(' n n', 'xt')
+  call assert_equal(['Agent', 'Untitled', 'Untitled'], avim#TabLabels())
+
+  " Text that was typed and removed again is no text.
+  call feedkeys("iabc\<Esc>0D", 'xt')
+  call assert_equal(1, &modified)
+  call feedkeys(' x', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['Agent', 'Untitled'], avim#TabLabels())
+
+  " An empty line more is text.  Also when 'modified' is reset.
+  call setline(1, ['', ''])
+  set nomodified
+  call feedkeys(' x', 'xt')
+  call assert_true(avim#close#IsOpen())
+  call assert_equal(['Close file', '', 'Untitled'], s:NameDlg()[0:2])
+
+  " Discard
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  call assert_equal(['Agent'], avim#TabLabels())
+
+  " A file that is opened takes the place of an empty new one, as in Vim.  It is
+  " an ordinary file then.
+  call feedkeys(' n', 'xt')
+  call avim#OpenFile('a.txt')
+  call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
+  call assert_equal(0, get(b:, 'avim_untitled', 0))
+endfunc
+
+" Save for a new file asks for its name.  <Esc> goes back.
+func Test_avim_new_file_save()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call writefile(['old'], 'old.txt')
+  call writefile(['locked'], 'locked.txt')
+  call setfperm('locked.txt', 'r--r--r--')
+  call avim#Setup()
+  call feedkeys("\<C-\>\<C-N>", 'xt')
+  call feedkeys(' n', 'xt')
+  call setline(1, 'hello')
+
+  call feedkeys(" x\<CR>", 'xt')
+  call assert_true(avim#close#IsOpen())
+  call assert_equal(['Save Untitled', '', 'File name', '', '', '',
+        \ '   Save      Cancel'],
+        \ map(s:NameDlg(), {i, l -> i == 6 ? '   ' .. trim(l) : l}))
+  " The cursor is in the name, no button has the focus.
+  call assert_equal(['', 1], s:NameFocus())
+
+  " The keys edit the name.
+  call feedkeys("sup/c.tx\<Home>\<Del>\<Del>\<Del>sux\<BS>b\<End>t", 'xt')
+  call assert_equal('sub/c.txt', s:NameDlg()[3])
+
+  " Back to the question about the changes, nothing is written.
+  call feedkeys("\<Esc>", 'xt')
+  call assert_equal('Close file', s:NameDlg()[0])
+  call assert_equal(' Save ', s:CloseFocus())
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(['Save Untitled', '', 'File name', ''], s:NameDlg()[0:3])
+  " CTRL-C closes the dialog and leaves the file as it is.
+  call feedkeys("\<C-C>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal([], popup_list())
+  call assert_equal(['Agent', 'Untitled +'], avim#TabLabels())
+  call feedkeys(" x\<CR>sub/c.txt", 'xt')
+  call assert_false(filereadable('sub/c.txt'))
+
+  " <Tab> and the arrows go around the name and the buttons.  Other keys do not
+  " change the name there.
+  let seen = []
+  for key in ["\<Tab>", "\<Tab>", "\<Tab>", "\<S-Tab>", "\<Up>", "\<Up>",
+        \ "\<Down>", "\<Right>", "\<Right>", "\<Left>", 'z', "\<BS>"]
+    call feedkeys(key, 'xt')
+    call add(seen, s:NameFocus())
+  endfor
+  call assert_equal([[' Save ', 0], [' Cancel ', 0], ['', 1], [' Cancel ', 0],
+        \ [' Save ', 0], ['', 1], [' Save ', 0], [' Cancel ', 0], [' Save ', 0],
+        \ [' Cancel ', 0], [' Cancel ', 0], [' Cancel ', 0]], seen)
+  call assert_equal('sub/c.txt', s:NameDlg()[3])
+
+  " Cancel goes back, with <CR> or <Space>, nothing is written.
+  for key in ["\<CR>", ' ']
+    call feedkeys(key, 'xt')
+    call assert_equal('Close file', s:NameDlg()[0], key)
+    call assert_false(filereadable('sub/c.txt'))
+    call feedkeys("\<CR>\<S-Tab>", 'xt')
+  endfor
+  call feedkeys("\<Tab>", 'xt')
+
+  " No name
+  call feedkeys("  \<CR>", 'xt')
+  call assert_equal('Type a file name.', s:NameDlg()[4])
+  call feedkeys("\<C-U>", 'xt')
+
+  " What cannot be written is said in the dialog, and it stays a new file.
+  for [name, message] in [['nodir/c.txt', 'E212:'], ['sub', 'E17:'],
+        \ ['locked.txt', 'File exists and cannot be written.']]
+    call feedkeys("\<C-U>" .. name .. "\<CR>", 'xt')
+    call assert_true(avim#close#IsOpen(), name)
+    call assert_match(message, s:NameDlg()[4])
+    call assert_equal(name, s:NameDlg()[3])
+    call assert_equal(['', 1, ''], [bufname(), &modified, &filetype])
+    call assert_equal(['Agent', 'Untitled +'], avim#TabLabels())
+  endfor
+  call assert_equal(['locked'], readfile('locked.txt'))
+
+  " A file that is there is only replaced when asked twice.
+  call feedkeys("\<C-U>old.txt\<CR>", 'xt')
+  call assert_match('File exists', s:NameDlg()[4])
+  call assert_equal(['old'], readfile('old.txt'))
+  " Another name is another question.
+  call feedkeys("\<C-U>a.txt\<CR>", 'xt')
+  call assert_match('File exists', s:NameDlg()[4])
+  call assert_equal(['one', 'two'], readfile('a.txt'))
+
+  " Written under a path from the current directory, and closed.
+  call feedkeys("\<C-U>sub/c.txt\<CR>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal([], popup_list())
+  call assert_equal(['hello'], readfile('sub/c.txt'))
+  call assert_equal(['Agent'], avim#TabLabels())
+
+  " The Save button writes too.
+  call feedkeys(' n', 'xt')
+  call setline(1, 'button')
+  call feedkeys(" x\<CR>button.txt\<Tab> ", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['button'], readfile('button.txt'))
+
+  " Replace, with an absolute path and special characters in the name.
+  let other = tempname() .. ' %#.txt'
+  call writefile(['there'], other)
+  call feedkeys(' n', 'xt')
+  call setline(1, 'again')
+  call feedkeys(" x\<CR>" .. other .. "\<CR>", 'xt')
+  call assert_equal(['there'], readfile(other))
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal(['again'], readfile(other))
+  call assert_equal(['Agent'], avim#TabLabels())
+  call delete(other)
+endfunc
+
+" <Space>q asks for the name of every new file with text, when saving.
+func Test_avim_new_file_quit()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  call feedkeys("\<C-\>\<C-N>", 'xt')
+
+  " An empty new file is nothing to save.
+  call feedkeys(' n', 'xt')
+  call feedkeys("ix\<Esc>0D", 'xt')
+  call feedkeys(' q', 'xt')
+  call assert_equal('Quit aVim?', s:NameDlg()[0])
+  call feedkeys("\<Esc>", 'xt')
+
+  call setline(1, 'first')
+  call feedkeys(' n', 'xt')
+  call setline(1, 'second')
+  call avim#OpenFile('a.txt')
+  call setline(1, 'changed')
+  call avim#OpenFile('sub/b.txt')
+  setlocal readonly
+  call setline(1, 'changed')
+
+  call feedkeys(' q', 'xt')
+  call assert_equal('Untitled, Untitled, a.txt, b.txt', s:NameDlg()[2])
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal('Save Untitled', s:NameDlg()[0])
+  call assert_equal(['first'], getline(1, '$'))
+  " Back, and no file was written yet.
+  call feedkeys("\<Esc>", 'xt')
+  call assert_equal('Quit aVim', s:NameDlg()[0])
+  call assert_equal(['one', 'two'], readfile('a.txt'))
+
+  call feedkeys("\<CR>one.txt\<CR>", 'xt')
+  call assert_equal(['first'], readfile('one.txt'))
+  call assert_equal('Save Untitled', s:NameDlg()[0])
+  call assert_equal(['second'], getline(1, '$'))
+  " The last one, then the others are written.  b.txt cannot be, so aVim stays.
+  call feedkeys("two.txt\<CR>", 'xt')
+  call assert_equal(['second'], readfile('two.txt'))
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  call assert_match('not saved: b.txt (E45:', execute('1messages'))
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['Agent', 'one.txt', 'two.txt', 'a.txt', 'b.txt +'],
+        \ avim#TabLabels())
 endfunc
 
 " <Space>q asks before it quits, also when there is nothing to save.  Yes is in

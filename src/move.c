@@ -2029,48 +2029,54 @@ scrolldown(
 
 /*
  * The Agent in Terminal-Normal mode is a snapshot of the harness screen.
- * Keep its last line on the bottom row: a higher topline lifts that line
- * and fills the rest of the panel with "~".
+ * Keep its last line on the bottom row of "wp": a higher topline lifts that
+ * line and fills the rest of the panel with "~".
+ *
+ * Also called when the window is drawn.  A change of the height moves the
+ * topline to keep the cursor in place, and the copy for the new height only
+ * arrives after that.  The window does not need to be the current one.
  */
-    static void
-limit_agent_topline(void)
+    void
+limit_agent_topline(win_T *wp UNUSED)
 {
 #if defined(FEAT_TERMINAL) && defined(FEAT_EVAL)
+    buf_T	*buf = wp->w_buffer;
     linenr_T	lnum;
     int		used;
     int		height;
 
-    if (buf_is_avim_helper(curbuf))
+    if (buf_is_avim_helper(buf))
     {
-	if (buf_avim_helper_input(curbuf))
+	if (buf_avim_helper_input(buf))
 	    return;
     }
-    else if (!term_in_normal_mode(curbuf) || !buf_is_avim_agent(curbuf))
+    else if (!term_in_normal_mode(buf) || !buf_is_avim_agent(buf))
 	return;
 
-    height = curwin->w_height;
+    height = wp->w_height;
     if (height <= 0)
 	return;
 
-    lnum = curbuf->b_ml.ml_line_count;
+    lnum = buf->b_ml.ml_line_count;
     if (lnum < 1)
 	return;
 
     // Walk up from the last line until one window of screen rows is filled.
-    used = plines_nofill(lnum);
+    used = plines_win_nofill(wp, lnum, TRUE);
     while (lnum > 1 && used < height)
     {
-	int h = plines_nofill(lnum - 1);
+	int h = plines_win_nofill(wp, lnum - 1, TRUE);
 
 	if (used + h > height)
 	    break;
 	used += h;
 	--lnum;
     }
-    if (curwin->w_topline > lnum)
+    if (wp->w_topline > lnum)
     {
-	curwin->w_topline = lnum;
-	curwin->w_skipcol = 0;
+	wp->w_topline = lnum;
+	wp->w_skipcol = 0;
+	wp->w_valid &= ~(VALID_WROW|VALID_CROW|VALID_BOTLINE);
     }
 #endif
 }
@@ -2186,7 +2192,7 @@ scrollup(
 	(void)hasFolding(curwin->w_topline, &curwin->w_topline, NULL);
 #endif
 
-    limit_agent_topline();
+    limit_agent_topline(curwin);
 
     curwin->w_valid &= ~(VALID_WROW|VALID_CROW|VALID_BOTLINE);
     if (curwin->w_cursor.lnum < curwin->w_topline)

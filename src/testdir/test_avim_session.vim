@@ -629,6 +629,55 @@ func Test_avim_session_unfocused_panels_stay_grey()
   endtry
 endfunc
 
+" The rows of the Agent that show "~": it has been scrolled past its last line.
+func s:Gap(buf)
+  return len(filter(split(s:ScreenAll(a:buf), "\n"), {_, l -> l =~ "\u2502\\~"}))
+endfunc
+
+" The Agent in Standard Mode never ends in "~" rows, whatever changed its
+" height and wherever its cursor is.
+func Test_avim_session_agent_no_gap()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call writefile(['x'], repo .. '/b.txt')
+    let buf = s:StartHarness(repo, ['seq 1 100', 'echo END-OF-CHAT', 'exec sleep 9999'],
+          \ 'END-OF-CHAT')
+    let prompt = 'Standard Mode'
+    call WaitForAssert({-> assert_match(prompt, s:Screen(buf))}, 10000)
+    let results = {}
+    for [where, keys] in [['bottom', 'G'], ['middle', 'Gkkkkk'], ['top', 'gg']]
+      " Hide the terminal, put the cursor somewhere, show the terminal.
+      call term_sendkeys(buf, ' t')
+      sleep 700m
+      call term_sendkeys(buf, ' m' .. keys)
+      sleep 300m
+      call term_sendkeys(buf, ' t')
+      sleep 700m
+      let results[where .. ' shown'] = s:Gap(buf)
+      call term_sendkeys(buf, "\<C-\>\<C-N> m")
+      sleep 700m
+      let results[where .. ' back'] = s:Gap(buf)
+    endfor
+
+    " The height changes while a file is shown, then back to the Agent.
+    call term_sendkeys(buf, ' tG')
+    sleep 700m
+    call term_sendkeys(buf, ":edit b.txt\r")
+    sleep 300m
+    call term_sendkeys(buf, ' t')
+    sleep 700m
+    call term_sendkeys(buf, "\<C-\>\<C-N> m\<S-Tab>")
+    sleep 700m
+    let results['other tab'] = s:Gap(buf)
+
+    call assert_equal(filter(copy(results), '0'), filter(results, 'v:val > 0'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " A dialog over a panel without the cursor has its color all the way around:
 " the border and the padding are part of it, not of that panel.
 func Test_avim_session_dialog_border_not_grey()

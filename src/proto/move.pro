@@ -38,6 +38,7 @@ void textpos2screenpos(win_T *wp, pos_T *pos, int *rowp, int *scolp, int *ccolp,
 void f_screenpos(typval_T *argvars, typval_T *rettv);
 void f_virtcol2col(typval_T *argvars, typval_T *rettv);
 void scroll_redraw(int up, long count);
+void limit_agent_topline(win_T *wp);
 void scrolldown(long line_count, int byfold);
 void scrollup(long line_count, int byfold);
 void adjust_skipcol(void);

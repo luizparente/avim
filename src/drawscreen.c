@@ -1797,6 +1797,9 @@ win_update(win_T *wp)
 	return;
     }
 
+    // The height or the buffer can have changed since the last scroll.
+    limit_agent_topline(wp);
+
 #ifdef FEAT_SEARCH_EXTRA
     init_search_hl(wp, &screen_search_hl);
 #endif

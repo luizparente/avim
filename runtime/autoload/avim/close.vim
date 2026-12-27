@@ -36,9 +36,13 @@ vim9script
 # The one for deleting has the name of the file and the buttons Delete and
 # Cancel.
 #
+# The one for a new session is the one for a name of a file, with the label
+# "Session name (also its git branch)" and the buttons Create and Cancel.
+#
 # It only asks.  The answer goes to the function that opened it, avim#CloseTab(),
-# avim#Quit(), avim#SaveNew() or avim#DeleteFile().  See ":help avim-close-tab",
-# ":help avim-quit", ":help avim-new-file" and ":help avim-delete-file".
+# avim#Quit(), avim#SaveNew(), avim#DeleteFile() or avim#session#Create().  See
+# ":help avim-close-tab", ":help avim-quit", ":help avim-new-file",
+# ":help avim-delete-file" and ":help :newsession".
 
 # The label of each button and what that function is told, '' for nothing.
 const UNSAVED_BUTTONS = [
@@ -52,6 +56,10 @@ const CONFIRM_BUTTONS = [
 ]
 const NAME_BUTTONS = [
   [' Save ', 'save'],
+  [' Cancel ', ''],
+]
+const SESSION_BUTTONS = [
+  [' Create ', 'create'],
   [' Cancel ', ''],
 ]
 const DELETE_BUTTONS = [
@@ -88,6 +96,9 @@ var error = ''
 var replace = ''
 var replacing = false
 var back = ''
+# The line above the name, and what an empty one is told.
+var label = ''
+var wanted = ''
 
 def HideCursor()
   if cursor_hidden
@@ -151,17 +162,19 @@ def Answer(what: string)
   endif
 enddef
 
-# Run "cmd" after the filter returned.
+# Run "cmd" after the filter returned.  Without one, only close.
 def Later(cmd: string)
   Close()
-  feedkeys("\<Cmd>call " .. cmd .. "\<CR>", 'in')
+  if cmd != ''
+    feedkeys("\<Cmd>call " .. cmd .. "\<CR>", 'in')
+  endif
 enddef
 
 # Save in the dialog for a name.
 def AcceptName()
   var typed = trim(path)
   if typed == ''
-    error = 'Type a file name.'
+    error = wanted
     focus = 0
     return
   endif
@@ -271,7 +284,7 @@ def RenderName()
   popup_settext(dialog, [
     {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]},
     {text: '', props: []},
-    {text: 'File name', props: [{col: 1, length: 9, type: 'AvimDlgLabel'}]},
+    {text: label, props: [{col: 1, length: strlen(label), type: 'AvimDlgLabel'}]},
     {text: line, props: input},
     {text: error, props: [{col: 1, length: strlen(error), type: 'AvimDlgErr'}]},
     {text: '', props: []},
@@ -285,10 +298,10 @@ def ButtonRow(lit: number): dict<any>
   var line = repeat(' ', (width - used) / 2)
   var props: list<dict<any>> = []
   for i in range(len(buttons))
-    var label = buttons[i][0]
-    add(props, {col: strlen(line) + 1, length: strlen(label),
+    var button = buttons[i][0]
+    add(props, {col: strlen(line) + 1, length: strlen(button),
           type: i == lit ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'})
-    line ..= label .. GAP
+    line ..= button .. GAP
   endfor
   return {text: line, props: props}
 enddef
@@ -427,6 +440,27 @@ export def OpenName(heading: string, call: string, cancel: string,
   if IsOpen()
     return true
   endif
+  label = 'File name'
+  wanted = 'Type a file name.'
+  buttons = NAME_BUTTONS
+  return OpenLine(heading, call, cancel, text, message, may_replace)
+enddef
+
+# Ask for the name of a new session, which is also its git branch.  The
+# arguments are the ones of OpenName().  Cancel only closes the dialog.
+export def OpenSession(call: string, text: string, message: string): bool
+  if IsOpen()
+    return true
+  endif
+  label = 'Session name (also its git branch)'
+  wanted = 'Type a session name.'
+  buttons = SESSION_BUTTONS
+  return OpenLine('New session', call, '', text, message, '')
+enddef
+
+# The dialog with a line to type a name in.
+def OpenLine(heading: string, call: string, cancel: string, text: string,
+    message: string, may_replace: string): bool
   if &columns < WIDTH + 6 || &lines < 12
     return false
   endif
@@ -437,7 +471,6 @@ export def OpenName(heading: string, call: string, cancel: string,
   replace = may_replace
   replacing = false
   back = cancel
-  buttons = NAME_BUTTONS
   focus = 0
   width = WIDTH
   return Create(heading, 7, call)

@@ -15,6 +15,12 @@
  * and leaves it once, on the way out.  Copies of a child drop the enter and
  * leave sequences, so one session quitting cannot paint the shell's screen.
  *
+ * A later session is named by the user, and the name is its git branch.  The
+ * worktree directory is "session-N".  Which branch belongs to which directory
+ * is kept in the branch's own section of the repository config, git removes
+ * that section together with the branch.  A branch "avim/session-N" without
+ * such a record is from a session that was not named.
+ *
  * A later session loses its worktree only when it is closed on purpose:
  * :closesession, :qa, :qall, :quitall, :wqa or :xa, with or without !,
  * after the user confirms.  Session 1 is the directory aVim was started
@@ -115,6 +121,9 @@ extern char **environ;
 #define SUP_LINK	(SUP_MAX + 4)
 #define SUP_LINE	(64 * 1024)	/* longest line from a session */
 #define SUP_EXEC	(60 * 1024)	/* longest command to run on exit */
+#define SUP_NAME	128		/* a session name, it is a branch */
+#define SUP_MARKS	(64 * 1024)	/* the recorded names, from git */
+#define SUP_MARK	"avimsession"	/* "branch.<name>.avimsession" */
 
 /* Light colors that stay readable on #16181d.  The same list is in
  * runtime/autoload/avim/colors.vim.  Session 1 is not given one. */
@@ -159,10 +168,10 @@ typedef struct {
     int		closing;
     int		thread_live;
     int		link;			/* index into links, -1 if none */
-    char	name[32];
+    char	name[SUP_NAME];
     char	accent[16];
     char	worktree[SUP_PATH];
-    char	branch[64];
+    char	branch[SUP_NAME];
     char	*ring;
     size_t	head;
     size_t	len;
@@ -198,13 +207,14 @@ typedef struct {
     int		id;
     int		pending;
     char	path[SUP_PATH];
-    char	branch[64];
+    char	branch[SUP_NAME];
 } stale_T;
 
 static stale_T	stale[SUP_MAX];
 static int	stale_n;
 static int	stale_answered;
 static char	stale_msg[8192];
+static char		*stale_marks;	/* only while scan_stale() runs */
 
 typedef struct {
     int		kind;
@@ -212,7 +222,7 @@ typedef struct {
     int		new_id;
     char	cwd[SUP_PATH];
     char	path[SUP_PATH];
-    char	branch[64];
+    char	branch[SUP_NAME];
     char	accent[16];
     char	main_root[SUP_PATH];
     char	err[512];
@@ -1453,7 +1463,7 @@ resolve_main(const char *cwd, char *out, size_t outlen, char *common,
 branch_exists(const char *cwd, const char *branch)
 {
     char	*argv[8];
-    char	ref[128];
+    char	ref[SUP_NAME + 32];
 
     snprintf(ref, sizeof ref, "refs/heads/%s", branch);
     argv[0] = git_exe;
@@ -1467,6 +1477,197 @@ branch_exists(const char *cwd, const char *branch)
     return run_capture(argv, cwd, NULL, 0, 1) == 0;
 }
 
+/* The branch of a session that was not named. */
+    static void
+default_branch(char *dst, size_t dstlen, int id)
+{
+    snprintf(dst, dstlen, "avim/session-%d", id);
+}
+
+/* What session "id" with "branch" is called. */
+    static void
+session_name(char *dst, size_t dstlen, int id, const char *branch)
+{
+    char	def[SUP_NAME];
+
+    default_branch(def, sizeof def, id);
+    if (strcmp(branch, def) == 0)
+	snprintf(dst, dstlen, "Session %d", id);
+    else
+	snprintf(dst, dstlen, "%s", branch);
+}
+
+/* NULL when "name" can be the name of a new session, otherwise why not.  git
+ * has the last word, see job_add(). */
+    static const char *
+name_problem(const char *name)
+{
+    static const char	reserved[] = "avim/session-";
+    const char		*p;
+    size_t		i;
+
+    if (name[0] == '\0')
+	return "aVim: a session needs a name";
+    if (strlen(name) >= SUP_NAME)
+	return "aVim: that session name is too long";
+    /* A leading "-" would be read as an option of git. */
+    if (name[0] == '-' || strcmp(name, "HEAD") == 0)
+	return "aVim: not a valid branch name";
+    for (p = name; *p != '\0'; ++p)
+    {
+	if ((unsigned char)*p <= ' ' || *p == 0x7f)
+	    return "aVim: not a valid branch name";
+#ifdef _WIN32
+	/* git gets its arguments in the ANSI code page, the name is UTF-8. */
+	if ((unsigned char)*p >= 0x80)
+	    return "aVim: use an ASCII session name";
+#endif
+    }
+    /* "avim/session-N" belongs to the sessions that were not named. */
+    for (i = 0; reserved[i] != '\0'; ++i)
+	if (tolower((unsigned char)name[i]) != reserved[i])
+	    return NULL;
+    for (p = name + i; isdigit((unsigned char)*p); ++p)
+	;
+    if (p != name + i && *p == '\0')
+	return "aVim: that name is reserved";
+    return NULL;
+}
+
+/* The recorded session names of the repository, one config entry per line.
+ * The caller frees it.  NULL when there is no memory. */
+    static char *
+marks_read(const char *cwd)
+{
+    char	*argv[8];
+    char	*out = malloc(SUP_MARKS);
+
+    if (out == NULL)
+	return NULL;
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)cwd;
+    argv[3] = "config";
+    argv[4] = "--local";
+    argv[5] = "--get-regexp";
+    argv[6] = "^branch\\..*\\." SUP_MARK "$";
+    argv[7] = NULL;
+    /* Exit status 1 means there are none. */
+    if (run_capture(argv, cwd, out, SUP_MARKS, 0) != 0)
+	out[0] = '\0';
+    return out;
+}
+
+/* Take the next record from "*pp": a branch and the worktree of its session.
+ * The line is "branch.<name>.avimsession <name> <path>".  git moves or copies
+ * the section when the branch is renamed or copied, then the two names differ
+ * and the record does not count: only a branch a session made is ever
+ * removed.  Returns 0 at the end. */
+    static int
+marks_next(const char **pp, char *branch, size_t blen, char *path,
+								size_t plen)
+{
+    static const char	suffix[] = "." SUP_MARK;
+    const size_t	slen = sizeof suffix - 1;
+
+    while (**pp != '\0')
+    {
+	const char	*line = *pp;
+	const char	*end = strchr(line, '\n');
+	const char	*sp, *name, *value;
+	size_t		n, vn;
+
+	if (end == NULL)
+	{
+	    /* A line that was cut off. */
+	    *pp += strlen(line);
+	    return 0;
+	}
+	*pp = end + 1;
+	if (end > line && end[-1] == '\r')
+	    --end;
+	sp = memchr(line, ' ', (size_t)(end - line));
+	if (sp == NULL || (size_t)(sp - line) <= 7 + slen
+		|| strncmp(line, "branch.", 7) != 0
+		|| strncmp(sp - slen, suffix, slen) != 0)
+	    continue;
+	name = line + 7;
+	n = (size_t)(sp - slen - name);
+	value = sp + 1;
+	vn = (size_t)(end - value);
+	if (n >= blen || vn <= n + 1 || vn - n - 1 >= plen
+		|| strncmp(value, name, n) != 0 || value[n] != ' ')
+	    continue;
+	memcpy(branch, name, n);
+	branch[n] = '\0';
+	memcpy(path, value + n + 1, vn - n - 1);
+	path[vn - n - 1] = '\0';
+	if (name_problem(branch) != NULL)
+	    continue;
+	return 1;
+    }
+    return 0;
+}
+
+/* The branch recorded for the worktree "path".  Returns 0 when none is. */
+    static int
+marks_find(const char *marks, const char *path, char *branch, size_t blen)
+{
+    char	name[SUP_NAME];
+    char	wt[SUP_PATH];
+    const char	*p = marks;
+
+    if (p == NULL)
+	return 0;
+    while (marks_next(&p, name, sizeof name, wt, sizeof wt))
+	if (strcmp(wt, path) == 0)
+	{
+	    snprintf(branch, blen, "%s", name);
+	    return 1;
+	}
+    return 0;
+}
+
+/* Record that "branch" is the session in "path". */
+    static int
+mark_write(const char *cwd, const char *branch, const char *path)
+{
+    char	*argv[8];
+    char	key[SUP_NAME + 32];
+    char	value[SUP_NAME + SUP_PATH + 2];
+
+    snprintf(key, sizeof key, "branch.%s." SUP_MARK, branch);
+    snprintf(value, sizeof value, "%s %s", branch, path);
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)cwd;
+    argv[3] = "config";
+    argv[4] = "--local";
+    argv[5] = key;
+    argv[6] = value;
+    argv[7] = NULL;
+    return run_capture(argv, cwd, NULL, 0, 1) == 0;
+}
+
+/* Forget the record of "branch", the branch stays. */
+    static void
+mark_drop(const char *cwd, const char *branch)
+{
+    char	*argv[8];
+    char	key[SUP_NAME + 32];
+
+    snprintf(key, sizeof key, "branch.%s." SUP_MARK, branch);
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)cwd;
+    argv[3] = "config";
+    argv[4] = "--local";
+    argv[5] = "--unset-all";
+    argv[6] = key;
+    argv[7] = NULL;
+    (void)run_capture(argv, cwd, NULL, 0, 1);
+}
+
     static void
 job_add(sup_job_T *j)
 {
@@ -1475,6 +1676,9 @@ job_add(sup_job_T *j)
     char	base[256];
     char	dir[SUP_PATH];
     char	owner[SUP_PATH + 8];
+    char	ref[SUP_NAME + 32];
+    char	other[SUP_NAME];
+    char	*marks;
     char	err[512];
     int		code;
     int		tries;
@@ -1488,27 +1692,51 @@ job_add(sup_job_T *j)
 						: "aVim: not a git repository");
 	return;
     }
+    snprintf(ref, sizeof ref, "refs/heads/%s", j->branch);
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = j->cwd;
+    argv[3] = "check-ref-format";
+    argv[4] = ref;
+    argv[5] = NULL;
+    if (run_capture(argv, j->cwd, NULL, 0, 1) != 0)
+    {
+	snprintf(j->err, sizeof j->err, "aVim: not a valid branch name");
+	return;
+    }
+    /* A session makes its own branch: closing it removes the branch, which
+     * must not happen to one that was there before. */
+    if (branch_exists(j->cwd, j->branch))
+    {
+	snprintf(j->err, sizeof j->err,
+		"aVim: a branch named %s already exists", j->branch);
+	return;
+    }
     dirname_of(j->main_root, parent, sizeof parent);
     basename_of(j->main_root, base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
+    marks = marks_read(j->cwd);
     /* Another aVim in the same repository may own this number: its worktree
      * or branch is there.  Take the next free one instead of failing. */
     for (tries = 0; ; ++tries)
     {
 	snprintf(j->path, sizeof j->path, "%s/session-%d", dir, j->new_id);
-	snprintf(j->branch, sizeof j->branch, "avim/session-%d", j->new_id);
+	default_branch(ref, sizeof ref, j->new_id);
 	snprintf(owner, sizeof owner, "%s.owner", j->path);
 	if (!path_exists(j->path) && !path_exists(owner)
-				&& !branch_exists(j->cwd, j->branch))
+		&& !branch_exists(j->cwd, ref)
+		&& !marks_find(marks, j->path, other, sizeof other))
 	    break;
 	if (tries >= 64 || j->new_id >= 100000)
 	{
 	    snprintf(j->err, sizeof j->err,
 		    "aVim: no free session number in %s", dir);
+	    free(marks);
 	    return;
 	}
 	++j->new_id;
     }
+    free(marks);
 #ifdef _WIN32
     CreateDirectoryA(dir, NULL);
 #else
@@ -1528,6 +1756,10 @@ job_add(sup_job_T *j)
     code = run_capture(argv, j->cwd, err, sizeof err, 1);
     if (code != 0)
     {
+	/* A failing hook leaves the worktree behind.  Record it, so that the
+	 * next start offers it under its name. */
+	if (path_exists(j->path) && branch_exists(j->cwd, j->branch))
+	    (void)mark_write(j->cwd, j->branch, j->path);
 	one_line(err);
 	trim_end(err);
 	if (err[0] == '\0')
@@ -1537,6 +1769,10 @@ job_add(sup_job_T *j)
 	    snprintf(j->err, sizeof j->err, "aVim: %s", err);
 	return;
     }
+    /* The session works without the record, say so and go on. */
+    if (!mark_write(j->cwd, j->branch, j->path))
+	snprintf(j->err, sizeof j->err,
+		"aVim: could not record the name in the git config");
     j->ok = 1;
 }
 
@@ -1584,7 +1820,10 @@ job_remove(sup_job_T *j)
     argv[4] = "-D";
     argv[5] = j->branch;
     argv[6] = NULL;
-    (void)run_capture(argv, cwd, NULL, 0, 1);
+    /* git refuses when the branch is checked out somewhere else.  It is kept,
+     * and no longer counts as a session's. */
+    if (run_capture(argv, cwd, NULL, 0, 1) != 0)
+	mark_drop(cwd, j->branch);
     snprintf(owner, sizeof owner, "%s.owner", j->path);
     remove(owner);
     dirname_of(j->path, dir, sizeof dir);
@@ -1801,7 +2040,8 @@ finish_job(void)
 		s->p.master = -1;
 		s->p.pid = -1;
 #endif
-		snprintf(s->name, sizeof s->name, "Session %d", done.new_id);
+		session_name(s->name, sizeof s->name, done.new_id,
+								done.branch);
 		snprintf(s->accent, sizeof s->accent, "%s", done.accent);
 		snprintf(s->worktree, sizeof s->worktree, "%s", done.path);
 		snprintf(s->branch, sizeof s->branch, "%s", done.branch);
@@ -1823,6 +2063,9 @@ finish_job(void)
 		else
 		{
 		    write_owner(s->worktree);
+		    /* Created, with something to say about it. */
+		    if (done.kind == JOB_ADD && done.err[0] != '\0')
+			err_to(done.req_id, done.err);
 		    if (done.kind == JOB_ADD)
 			sup_attach(s->id, 1);
 		    else
@@ -2084,7 +2327,7 @@ build_child_env(sup_sess_T *s)
 	++n;
     e = malloc((size_t)(n + 7) * sizeof(char *));
     id = malloc(64);
-    name = malloc(64);
+    name = malloc(SUP_NAME + 32);
     accent = malloc(64);
     port = malloc(64);
     tok = malloc(80);
@@ -2097,7 +2340,7 @@ build_child_env(sup_sess_T *s)
 	return NULL;
     }
     snprintf(id, 64, "AVIM_SESSION_ID=%d", s->id);
-    snprintf(name, 64, "AVIM_SESSION_NAME=%s", s->name);
+    snprintf(name, SUP_NAME + 32, "AVIM_SESSION_NAME=%s", s->name);
     snprintf(accent, 64, "AVIM_SESSION_ACCENT=%s", s->accent);
     snprintf(port, 64, "AVIM_SESSION_PORT=%d", sup_port);
     snprintf(tok, 80, "AVIM_SESSION_TOKEN=%s", token);
@@ -2932,8 +3175,9 @@ stale_add(const char *dir, int id)
     stale[stale_n].id = id;
     stale[stale_n].pending = 1;
     snprintf(stale[stale_n].path, sizeof stale[stale_n].path, "%s", path);
-    snprintf(stale[stale_n].branch, sizeof stale[stale_n].branch,
-	    "avim/session-%d", id);
+    if (!marks_find(stale_marks, path, stale[stale_n].branch,
+					    sizeof stale[stale_n].branch))
+	default_branch(stale[stale_n].branch, sizeof stale[stale_n].branch, id);
     ++stale_n;
 }
 
@@ -3011,17 +3255,37 @@ scan_stale(void)
     dirname_of(root, parent, sizeof parent);
     basename_of(root, base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
+    stale_marks = marks_read(start_cwd);
     scan_names(dir, dir);
     /* The branches are in the git directory shared by every worktree.  The
      * working directory may hold a ".git" file, not a directory. */
     snprintf(refs, sizeof refs, "%s/refs/heads/avim", common);
     scan_names(refs, dir);
+    /* A named session whose directory is gone only has its record left. */
+    if (stale_marks != NULL)
+    {
+	const char	*p = stale_marks;
+	char		branch[SUP_NAME];
+	char		wt[SUP_PATH];
+	size_t		n = strlen(dir);
+
+	while (marks_next(&p, branch, sizeof branch, wt, sizeof wt))
+	    if (strncmp(wt, dir, n) == 0 && wt[n] == '/')
+		stale_consider(dir, wt + n + 1);
+    }
+    free(stale_marks);
+    stale_marks = NULL;
     if (stale_n == 0)
 	return;
     u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u, "STALE\n");
-    for (i = 0; i < stale_n && u + 64 < sizeof stale_msg; ++i)
+    for (i = 0; i < stale_n && u + SUP_NAME + 32 < sizeof stale_msg; ++i)
+    {
+	char	name[SUP_NAME];
+
+	session_name(name, sizeof name, stale[i].id, stale[i].branch);
 	u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u,
-		"%d\tSession %d\n", stale[i].id, stale[i].id);
+		"%d\t%s\n", stale[i].id, name);
+    }
     if (u + 5 < sizeof stale_msg)
 	snprintf(stale_msg + u, sizeof stale_msg - u, "END\n");
 }
@@ -3046,7 +3310,7 @@ spawn_existing(int id, const char *accent, const char *path, const char *branch)
     s->p.master = -1;
     s->p.pid = -1;
 #endif
-    snprintf(s->name, sizeof s->name, "Session %d", id);
+    session_name(s->name, sizeof s->name, id, branch);
     snprintf(s->accent, sizeof s->accent, "%s", accent);
     snprintf(s->worktree, sizeof s->worktree, "%s", path);
     snprintf(s->branch, sizeof s->branch, "%s", branch);
@@ -3137,16 +3401,23 @@ cmd_discard(sup_link_T *L)
 }
 
     static void
-cmd_create(sup_link_T *L)
+cmd_create(sup_link_T *L, const char *name)
 {
     sup_sess_T	*s;
     sup_job_T	j;
+    const char	*problem;
 
     if (L->idx < 0 || L->idx >= SUP_MAX)
 	return;
     s = &sess[L->idx];
     if (!s->alive)
 	return;
+    problem = name_problem(name);
+    if (problem != NULL)
+    {
+	link_want_err(L, problem);
+	return;
+    }
     if (q_count >= SUP_MAX || (job_live && q_count >= SUP_MAX - 1))
     {
 	link_want_err(L, "aVim: a session is already being created");
@@ -3179,6 +3450,7 @@ cmd_create(sup_link_T *L)
 	return;
     }
     snprintf(j.cwd, sizeof j.cwd, "%s", s->worktree);
+    snprintf(j.branch, sizeof j.branch, "%s", name);
     pick_accent(j.accent, sizeof j.accent);
     enqueue_job(&j);
 }
@@ -3276,8 +3548,8 @@ sup_on_line(sup_link_T *L, char *line)
 	link_want_table(L);
 	return;
     }
-    if (strcmp(line, "CREATE") == 0)
-	cmd_create(L);
+    if (strncmp(line, "CREATE ", 7) == 0)
+	cmd_create(L, line + 7);
     else if (strncmp(line, "ATTACH ", 7) == 0)
 	cmd_attach(L, line + 7);
     else if (strcmp(line, "CLOSE") == 0)

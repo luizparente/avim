@@ -6797,21 +6797,25 @@ ex_toggleterminal(exarg_T *eap)
 #endif
 
 /*
- * ":newsession": ask the session parent for another worktree and process.
+ * ":newsession [name]": ask the session parent for another worktree and
+ * process.  The name is the new git branch, without one it is asked for.
  * ":news" is this command.  ":new" stays ":new".
  */
 #ifdef FEAT_EVAL
     static void
 ex_newsession(exarg_T *eap)
 {
-    typval_T	argv[1];
+    typval_T	argv[2];
     typval_T	rettv;
     char_u	func[] = "avim#session#New";
+    char_u	empty[] = "";
 
     if (eap->skip)
 	return;
-    argv[0].v_type = VAR_UNKNOWN;
-    if (call_vim_function(func, 0, argv, &rettv) == OK)
+    argv[0].v_type = VAR_STRING;
+    argv[0].vval.v_string = eap->arg != NULL ? eap->arg : empty;
+    argv[1].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 1, argv, &rettv) == OK)
 	clear_tv(&rettv);
 }
 #endif

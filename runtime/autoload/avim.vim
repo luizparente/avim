@@ -2621,7 +2621,9 @@ def SetupBorders()
 
   # The ribbon: a tab page line that is always there.
   &showtabline = 2
-  &tabline = '%#AvimRibbon# ' .. avim#session#Ribbon() .. ' %#AvimRibbon#%='
+  # A session name is a branch name, which can have a "%" in it.
+  var ribbon = substitute(avim#session#Ribbon(), '%', '%%', 'g')
+  &tabline = '%#AvimRibbon# ' .. ribbon .. ' %#AvimRibbon#%='
 
   for type in PROP_TYPES
     if empty(prop_type_get(type))

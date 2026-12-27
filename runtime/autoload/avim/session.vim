@@ -3,11 +3,11 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 24
+# Last Change:	2026 Dec 26
 #
 # The process on the screen is one session.  The parent owns the terminal and
-# pushes the list of sessions.  This script draws that list, asks for a new
-# session, and asks to close this one.  It does not look at another session's
+# pushes the list of sessions.  This script draws that list, asks for the name
+# of a new session, which is its git branch, and asks to close this one.  It does not look at another session's
 # files.
 
 var rows: list<dict<any>> = []
@@ -26,6 +26,7 @@ var discard_dialog = 0
 var discard_shadow = 0
 var discard_yes = false
 var discard_cw = 36
+const DISCARD_ROWS = 10
 var discard_cmd = ''
 var discard_go = false
 var discard_go_at: list<number> = []
@@ -111,17 +112,104 @@ def InGit(): bool
   return v:shell_error == 0 && trim(out) ==# 'true'
 enddef
 
-export def New()
-  last_cmd = 'CREATE'
-  if EnsureChannel()
-    Send('CREATE')
+# The longest name the parent takes, in bytes.
+const NAME_MAX = 127
+
+# The directory of this session.  The parent makes the new branch from what is
+# checked out there, also after ":cd" to another repository.
+def MyDir(): string
+  var mine = MyId()
+  for r in rows
+    if r.id == mine && isdirectory(r.worktree)
+      return r.worktree
+    endif
+  endfor
+  return getcwd(-1)
+enddef
+
+def GitOk(dir: string, args: list<string>): bool
+  system('git -C ' .. shellescape(dir) .. ' '
+        .. mapnew(args, (_, a) => shellescape(a))->join(' '))
+  return v:shell_error == 0
+enddef
+
+# Why "name" cannot be the name of a new session in "dir", empty when it can.
+# The parent checks again, this answers while the name can still be changed.
+# The messages fit in the dialog.
+def NameError(name: string, dir: string): string
+  if strlen(name) > NAME_MAX
+    return 'That name is too long.'
+  endif
+  if has('win32') && name =~ '[^\x00-\x7f]'
+    return 'Use ASCII characters only.'
+  endif
+  if name =~? '^avim/session-\d\+$'
+    return 'That name is reserved by aVim.'
+  endif
+  if name[0] == '-' || name ==# 'HEAD' || name =~ '[\x01-\x20\x7f]'
+        || !GitOk(dir, ['check-ref-format', 'refs/heads/' .. name])
+    return 'Not a valid branch name.'
+  endif
+  # A new session makes its own branch, closing it removes that branch.
+  if GitOk(dir, ['show-ref', '--verify', '--quiet', 'refs/heads/' .. name])
+    return 'That branch already exists.'
+  endif
+  return ''
+enddef
+
+def Ask(text: string = '', error: string = '')
+  if !avim#close#OpenSession('avim#session#Create()', text, error)
+    echohl ErrorMsg
+    echomsg 'aVim: the window is too small to ask for a session name, use :newsession {name}'
+    echohl None
+  endif
+enddef
+
+def Request(name: string)
+  last_cmd = 'CREATE ' .. name
+  Send(last_cmd)
+enddef
+
+# The answer of the dialog of Ask().
+export def Create()
+  var name = avim#close#Path()
+  var error = NameError(name, MyDir())
+  if error != ''
+    Ask(name, error)
     return
   endif
-  if !InGit()
+  Request(name)
+enddef
+
+# ":newsession [name]".  The name is the new git branch.  Without one a dialog
+# asks for it.
+export def New(name: string = '')
+  if !EnsureChannel()
+    if !InGit()
+      echomsg 'aVim: not a git repository'
+      return
+    endif
+    echomsg 'aVim: sessions start from a terminal'
+    return
+  endif
+  var dir = MyDir()
+  if !GitOk(dir, ['rev-parse', '--git-dir'])
     echomsg 'aVim: not a git repository'
     return
   endif
-  echomsg 'aVim: sessions start from a terminal'
+  var typed = trim(name)
+  if typed == ''
+    Ask()
+    return
+  endif
+  var error = NameError(typed, dir)
+  if error != ''
+    echohl ErrorMsg
+    echomsg 'aVim: ' .. error
+    echohl None
+    return
+  endif
+  Request(typed)
 enddef
 
 export def Close()
@@ -280,6 +368,18 @@ def Swatch(r: dict<any>): list<any>
   return [cell, type]
 enddef
 
+# A branch name can be longer than the dialog is wide.  Keep "room" cells.
+def Clip(name: string, room: number): string
+  if strdisplaywidth(name) <= room
+    return name
+  endif
+  var text = name
+  while text != '' && strdisplaywidth(text) > room - 3
+    text = strcharpart(text, 0, strchars(text) - 1)
+  endwhile
+  return text .. '...'
+enddef
+
 def Pad(text: string): string
   var dw = strdisplaywidth(text)
   return dw >= cw ? text : text .. repeat(' ', cw - dw)
@@ -301,10 +401,12 @@ def Render()
     var marked = (mine > 0 && r.id == mine) || (mine == 0 && r.on)
     var lead = marked ? '* ' : '  '
     var cell = Swatch(r)
-    var body = lead .. r.name .. ' ' .. cell[0]
+    # The mark, the name, a space and the cell of its color.
+    var name = Clip(r.name, max([cw - 4, 4]))
+    var body = lead .. name .. ' ' .. cell[0]
     var text = Pad(body)
     var props: list<dict<any>> = []
-    add(props, {col: strlen(lead .. r.name .. ' ') + 1, length: strlen(cell[0]), type: cell[1]})
+    add(props, {col: strlen(lead .. name .. ' ') + 1, length: strlen(cell[0]), type: cell[1]})
     if i == sel
       add(props, {col: 1, length: strlen(text), type: 'AvimDlgSel'})
     endif
@@ -469,7 +571,7 @@ def RenderStale()
   add(out, {text: '', props: []})
   var i = 0
   while i < StaleShown()
-    var name = stale[i].name
+    var name = Clip(stale[i].name, max([stale_cw - 2, 4]))
     add(out, {text: '  ' .. name, props: []})
     i += 1
   endwhile
@@ -651,6 +753,16 @@ def AnswerDiscard(yes: bool)
   endif
 enddef
 
+# The branch that closing this session deletes.  A session that was not named
+# is called "Session N", a name cannot have a space in it.
+def MyBranch(): string
+  var name = MyName()
+  if name == '' || name =~# '^Session \d\+$'
+    return 'avim/session-' .. MyId()
+  endif
+  return name
+enddef
+
 def RenderDiscard()
   if !DiscardOpen()
     return
@@ -660,9 +772,12 @@ def RenderDiscard()
   add(out, {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]})
   add(out, {text: '', props: []})
   var lead = 'All diffs in this worktree'
-  var rest = 'will be discarded.'
-  add(out, {text: lead, props: [{col: 1, length: strlen(lead), type: 'AvimDlgDim'}]})
-  add(out, {text: rest, props: [{col: 1, length: strlen(rest), type: 'AvimDlgDim'}]})
+  var rest = 'will be discarded, and this'
+  var gone = 'branch will be deleted:'
+  for text in [lead, rest, gone]
+    add(out, {text: text, props: [{col: 1, length: strlen(text), type: 'AvimDlgDim'}]})
+  endfor
+  add(out, {text: Clip(MyBranch(), discard_cw), props: []})
   add(out, {text: '', props: []})
   var ask = 'Are you sure?'
   add(out, {text: ask, props: []})
@@ -684,7 +799,7 @@ enddef
 
 def PlaceDiscard()
   var outer_w = discard_cw + 4
-  var outer_h = 8 + 2
+  var outer_h = DISCARD_ROWS + 2
   var line = max([1, (&lines - outer_h) / 2 + 1])
   var col = max([1, (&columns - outer_w) / 2 + 1])
   popup_setoptions(discard_dialog, {line: line, col: col, pos: 'topleft'})
@@ -720,7 +835,8 @@ def OpenDiscard()
   SetupHighlight()
   EnsureType('AvimDlgBtn', 0)
   EnsureType('AvimDlgBtnFocus', 0)
-  discard_cw = 36
+  # Wide enough for the branch, as far as the screen goes.
+  discard_cw = max([36, strdisplaywidth(MyBranch())])
   if discard_cw > &columns - 6
     discard_cw = max([&columns - 6, 20])
   endif
@@ -733,8 +849,8 @@ def OpenDiscard()
     pos: 'topleft',
     minwidth: discard_cw,
     maxwidth: discard_cw,
-    minheight: 8,
-    maxheight: 8,
+    minheight: DISCARD_ROWS,
+    maxheight: DISCARD_ROWS,
     wrap: false,
     padding: [0, 1, 0, 1],
     border: [1, 1, 1, 1],

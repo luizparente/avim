@@ -1575,6 +1575,175 @@ func Test_avim_session_dialog()
   call assert_equal('ATTACH 2', avim#session#LastCmd())
 endfunc
 
+" The dialog for a new session asks for its name, which is the new branch.
+func Test_avim_session_name_dialog()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call system('git -C ' .. shellescape(repo) .. ' branch taken')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
+    call WaitForAssert({-> assert_match('New session', s:Screen(buf))}, 10000)
+    call assert_match('Session name (also its git branch)', s:Screen(buf))
+    call assert_match('Create      Cancel', s:Screen(buf))
+
+    " each refused name leaves the dialog there, with the reason
+    for [typed, reason] in [
+          \ ['', 'Type a session name.'],
+          \ ['taken', 'That branch already exists.'],
+          \ ['two words', 'Not a valid branch name.'],
+          \ ['a..b', 'Not a valid branch name.'],
+          \ ['-D', 'Not a valid branch name.'],
+          \ ['HEAD', 'Not a valid branch name.'],
+          \ ['Avim/Session-7', 'That name is reserved by aVim.'],
+          \ [repeat('x', 128), 'That name is too long.'],
+          \ ]
+      call term_sendkeys(buf, "\<C-E>\<C-U>" .. typed .. "\<CR>")
+      call WaitForAssert({-> assert_match(reason, s:Screen(buf), typed)}, 10000)
+    endfor
+    call assert_false(isdirectory(s:Worktree(repo)))
+
+    " Cancel makes nothing
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_notmatch('New session', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, ":newsession\<CR>")
+    call WaitForAssert({-> assert_match('New session', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "left\<Tab>\<Tab>\<CR>")
+    call WaitForAssert({-> assert_notmatch('New session', s:Screen(buf))}, 10000)
+    call assert_true(s:BranchGone(repo, 'left'))
+
+    " a name with a "/" and a "%", shown as it is
+    call term_sendkeys(buf, ":newsession\<CR>")
+    call WaitForAssert({-> assert_match('New session', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "fix/100%-done\<CR>")
+    call WaitForAssert({-> assert_match('aVim  fix/100%-done', term_getline(buf, 1))}, 20000)
+    let wt = s:Worktree(repo)
+    call assert_equal("fix/100%-done\n",
+          \ system('git -C ' .. shellescape(wt) .. ' symbolic-ref --short HEAD'))
+    call assert_equal('fix/100%-done ' .. resolve(fnamemodify(wt, ':h')) .. "/session-2\n",
+          \ system('git -C ' .. shellescape(repo)
+          \ .. ' config branch.fix/100%-done.avimsession'))
+    call assert_true(s:BranchGone(repo))
+    call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+    call WaitForAssert({-> assert_match('\* fix/100%-done', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_notmatch('Sessions', s:Screen(buf))}, 10000)
+
+    " closing it removes the branch and the record with it
+    call term_sendkeys(buf, ":closesession\<CR>")
+    call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
+    call assert_match('branch will be deleted:', s:Screen(buf))
+    call assert_match('│ fix/100%-done ', s:Screen(buf))
+    call term_sendkeys(buf, 'y')
+    call WaitForAssert({-> assert_true(!isdirectory(wt) && s:BranchGone(repo, 'fix/100%-done'))}, 10000)
+    call assert_equal('', system('git -C ' .. shellescape(repo)
+          \ .. ' config --get-regexp avimsession'))
+    call assert_false(s:BranchGone(repo, 'taken'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" Start aVim, make the session "name" and end aVim the hard way.
+func s:LeaveNamed(repo, name)
+  let buf = s:Start(a:repo)
+  call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+  call term_sendkeys(buf, "\<C-\>\<C-N>:newsession " .. a:name .. "\<CR>")
+  call WaitForAssert({-> assert_match(a:name, term_getline(buf, 1))}, 20000)
+  call writefile(['still here'], s:Worktree(a:repo) .. '/keep.txt')
+  call system('kill -TERM ' .. s:Parent(buf))
+  call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
+  exe 'bwipe!' buf
+endfunc
+
+" A named session that was left behind is offered under its name.  Yes brings
+" it back, also when its directory is gone.  No removes its branch.
+func Test_avim_session_stale_named()
+  CheckUnix
+  CheckFeature terminal
+  for [gone, answer] in [[0, 'y'], [1, 'y'], [0, 'n'], [1, 'n']]
+    let msg = 'gone=' .. gone .. ' answer=' .. answer
+    let repo = s:Repo()
+    let buf = 0
+    try
+      call s:LeaveNamed(repo, 'topic/login')
+      let wt = s:Worktree(repo)
+      if gone
+        call delete(wt, 'rf')
+      endif
+      let buf = s:Start(repo)
+      call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
+      call assert_match('topic/login', s:Screen(buf), msg)
+      call term_sendkeys(buf, answer)
+      call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
+      if answer == 'y'
+        call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+        call WaitForAssert({-> assert_match('topic/login', s:Screen(buf))}, 10000)
+        call assert_equal("topic/login\n",
+              \ system('git -C ' .. shellescape(wt) .. ' symbolic-ref --short HEAD'), msg)
+        " the files of a directory that was removed by hand are gone
+        call assert_equal(!gone, filereadable(wt .. '/keep.txt'), msg)
+      else
+        call WaitForAssert({-> assert_true(!isdirectory(wt)
+              \ && s:BranchGone(repo, 'topic/login'), msg)}, 10000)
+      endif
+    finally
+      call s:Stop(buf, repo)
+      call system('git -C ' .. shellescape(repo) .. ' branch -D topic/login')
+    endtry
+  endfor
+endfunc
+
+" Only the branch a session made is removed.  A branch that was renamed, or
+" copied, has taken the record along and is left alone.
+func Test_avim_session_stale_renamed()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    call s:LeaveNamed(repo, 'mine')
+    let wt = s:Worktree(repo)
+    call system('git -C ' .. shellescape(wt) .. ' branch -c mine copy')
+    call system('git -C ' .. shellescape(wt) .. ' branch -m mine kept')
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
+    call assert_match('Session 2', s:Screen(buf))
+    call term_sendkeys(buf, 'n')
+    call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
+    call assert_false(s:BranchGone(repo, 'kept'))
+    call assert_false(s:BranchGone(repo, 'copy'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" A number whose directory is gone still belongs to its session.
+func Test_avim_session_number_recorded()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let wt = s:Worktree(repo)
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    " After the start, which would offer it as stale.
+    let other = resolve(fnamemodify(repo, ':p:h')) .. '.sessions/session-2'
+    call system('git -C ' .. shellescape(repo) .. ' branch older')
+    call system('git -C ' .. shellescape(repo)
+          \ .. ' config branch.older.avimsession ' .. shellescape('older ' .. other))
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession newer\<CR>")
+    call WaitForAssert({-> assert_match('newer', term_getline(buf, 1))}, 20000)
+    call assert_true(isdirectory(fnamemodify(wt, ':h') .. '/session-3'))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 func s:Repo()
   let dir = tempname()
   call mkdir(dir, 'p')
@@ -1689,8 +1858,8 @@ func Test_avim_session_hangup_keeps()
   try
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call writefile(['still here'], wt .. '/keep.txt')
     let parent = s:Parent(buf)
@@ -1701,7 +1870,7 @@ func Test_avim_session_hangup_keeps()
     call system('kill -HUP ' .. parent)
     call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
     call assert_true(filereadable(wt .. '/keep.txt'))
-    call assert_false(s:BranchGone(repo))
+    call assert_false(s:BranchGone(repo, 'feature-2'))
     let again = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
     call term_sendkeys(again, 'n')
@@ -1728,8 +1897,8 @@ func Test_avim_session_term_keeps()
   try
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call writefile(['still here'], wt .. '/keep.txt')
     let parent = s:Parent(buf)
@@ -1741,7 +1910,7 @@ func Test_avim_session_term_keeps()
     call WaitForAssert({-> assert_match('finished', term_getstatus(buf))}, 10000)
     call assert_true(filereadable(wt .. '/keep.txt'))
     call assert_true(isdirectory(repo))
-    call assert_false(s:BranchGone(repo))
+    call assert_false(s:BranchGone(repo, 'feature-2'))
     let again = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
     call term_sendkeys(again, 'n')
@@ -1769,8 +1938,8 @@ func Test_avim_session_worktree()
   try
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call assert_true(isdirectory(wt), 'missing ' .. wt)
     call writefile(['only here'], wt .. '/only-here.txt')
@@ -1779,16 +1948,16 @@ func Test_avim_session_worktree()
     call term_sendkeys(buf, "\<C-\>\<C-N>:qa!\<CR>")
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, 'y')
-    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
+    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'feature')}, 10000)
     call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     call assert_true(isdirectory(wt), 'missing ' .. wt)
     call writefile(['still here'], wt .. '/only-here.txt')
     call term_sendkeys(buf, "\<C-\>\<C-N>:closesession\<CR>")
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, 'y')
-    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
+    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'feature')}, 10000)
     call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
   finally
     call s:Stop(buf, repo)
@@ -1824,8 +1993,10 @@ func Test_avim_session_discard_dialog()
   endif
   let save_id = getenv('AVIM_SESSION_ID')
   let save_pid = getenv('AVIM_SESSION_PID')
+  let save_name = getenv('AVIM_SESSION_NAME')
   call avim#session#Reset()
   try
+    call setenv('AVIM_SESSION_NAME', 'Session 2')
     " The parent marks the editor it started with that editor's pid.
     call setenv('AVIM_SESSION_PID', string(getpid()))
     call setenv('AVIM_SESSION_ID', '1')
@@ -1848,19 +2019,24 @@ func Test_avim_session_discard_dialog()
     call assert_match('Close session', text)
     call assert_match('will be discarded', text)
     call assert_match('Are you sure', text)
+    call assert_match("branch will be deleted:\navim/session-2\n", text)
     call assert_match('Yes', text)
     call assert_match('No', text)
     call feedkeys("\<CR>", 'xt')
     call assert_false(avim#session#DiscardOpen())
     call assert_false(avim#session#ConfirmQuit('wqa'))
     call feedkeys("n", 'xt')
+    call setenv('AVIM_SESSION_NAME', 'feature/search-box')
     call assert_false(avim#session#DiscardOpen())
     call assert_false(avim#session#ConfirmQuit('xa!'))
+    let text = join(getbufline(winbufnr(avim#session#DiscardPopup()), 1, '$'), "\n")
+    call assert_match("branch will be deleted:\nfeature/search-box\n", text)
     call feedkeys("\<Esc>", 'xt')
     call assert_false(avim#session#DiscardOpen())
   finally
     call setenv('AVIM_SESSION_ID', save_id)
     call setenv('AVIM_SESSION_PID', save_pid)
+    call setenv('AVIM_SESSION_NAME', save_name)
     call avim#session#Reset()
   endtry
 endfunc
@@ -1948,8 +2124,8 @@ func Test_avim_session_quit_confirm()
   try
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call writefile(['keep me'], wt .. '/keep.txt')
     call term_sendkeys(buf, "\<C-\>\<C-N>:qall!\<CR>")
@@ -1957,14 +2133,14 @@ func Test_avim_session_quit_confirm()
     call term_sendkeys(buf, 'n')
     call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
     call assert_true(filereadable(wt .. '/keep.txt'))
-    call assert_match('Session 2', term_getline(buf, 1))
+    call assert_match('feature-2', term_getline(buf, 1))
     " The key asks the same, and nothing before that.
     call term_sendkeys(buf, ' q')
     call WaitForAssert({-> assert_match('Are you sure\|Quit aVim', s:Screen(buf))}, 10000)
     call assert_notmatch('Quit aVim', s:Screen(buf))
     call term_sendkeys(buf, 'n')
     call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
-    call assert_match('Session 2', term_getline(buf, 1))
+    call assert_match('feature-2', term_getline(buf, 1))
     call term_sendkeys(buf, "\<C-\>\<C-N>:wqa\<CR>")
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, "\<Esc>")
@@ -1974,7 +2150,7 @@ func Test_avim_session_quit_confirm()
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, 'y')
     call WaitForAssert({-> assert_false(isdirectory(wt), wt)}, 10000)
-    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'Session')}, 10000)
+    call WaitForAssert({-> assert_true(term_getline(buf, 1) =~# 'aVim' && term_getline(buf, 1) !~# 'feature')}, 10000)
   finally
     call s:Stop(buf, repo)
   endtry
@@ -1991,9 +2167,9 @@ func s:LeaveWorktree(repo)
   return wt
 endfunc
 
-func s:BranchGone(repo)
-  call system('git -C ' .. shellescape(a:repo)
-        \ .. ' show-ref --verify --quiet refs/heads/avim/session-2')
+func s:BranchGone(repo, ...)
+  call system('git -C ' .. shellescape(a:repo) .. ' show-ref --verify --quiet '
+        \ .. shellescape('refs/heads/' .. (a:0 > 0 ? a:1 : 'avim/session-2')))
   return v:shell_error != 0
 endfunc
 
@@ -2098,8 +2274,8 @@ func Test_avim_session_subdir()
     call mkdir(repo .. '/sub/deep', 'p')
     let buf = s:Start(repo, repo .. '/sub/deep')
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call assert_true(isdirectory(wt), 'missing ' .. wt)
     call assert_equal([], glob(repo .. '/**/*.sessions', 0, 1))
@@ -2123,8 +2299,8 @@ func Test_avim_session_number_taken()
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
     " After the start, which would offer a leftover directory as stale.
     call mkdir(wt, 'p')
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 3', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-3\<CR>")
+    call WaitForAssert({-> assert_match('feature-3', term_getline(buf, 1))}, 20000)
     call assert_true(isdirectory(fnamemodify(wt, ':h') .. '/session-3'))
     call assert_equal([], readdir(wt))
   finally
@@ -2187,8 +2363,8 @@ func Test_avim_session_crash()
   try
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
-    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('Session 2', term_getline(buf, 1))}, 20000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>:newsession feature-2\<CR>")
+    call WaitForAssert({-> assert_match('feature-2', term_getline(buf, 1))}, 20000)
     let wt = s:Worktree(repo)
     call writefile(['still here'], wt .. '/keep.txt')
     call assert_true(filereadable(wt .. '.owner'))
@@ -2222,19 +2398,19 @@ func Test_avim_session_crash()
     endif
     " The compositor called setsid(), so its pid is the process group.
     call system(['kill', '-KILL', '-' .. victim])
-    call WaitForAssert({-> assert_notmatch('Session 2', term_getline(buf, 1))}, 10000)
+    call WaitForAssert({-> assert_notmatch('feature-2', term_getline(buf, 1))}, 10000)
     call assert_match('aVim', term_getline(buf, 1))
     call assert_true(filereadable(wt .. '/keep.txt'))
     call assert_false(filereadable(wt .. '.owner'))
-    call assert_false(s:BranchGone(repo))
+    call assert_false(s:BranchGone(repo, 'feature-2'))
     call assert_equal(sibling, str2nr(system('ps -p ' .. sibling .. ' -o pid=')))
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
     call WaitForAssert({-> assert_match('Sessions', s:Screen(buf))}, 10000)
     call WaitForAssert({-> assert_match('Session 1', s:Screen(buf))}, 10000)
-    call assert_notmatch('Session 2', s:Screen(buf))
+    call assert_notmatch('feature-2', s:Screen(buf))
     call term_sendkeys(buf, "\<CR>")
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 5000)
-    call assert_notmatch('Session 2', term_getline(buf, 1))
+    call assert_notmatch('feature-2', term_getline(buf, 1))
   finally
     call s:Stop(buf, repo)
   endtry

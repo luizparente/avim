@@ -55,6 +55,8 @@ func TearDown()
   silent! nunmap ]w
   silent! call avim#session#Reset()
   silent! call avim#colors#ResetAccent()
+  silent! nunmap <C-]>
+  execute "silent! nunmap \x1d"
   silent! nunmap <C-G>
   silent! tunmap <C-G>
   silent! tunmap <F9>
@@ -282,6 +284,48 @@ func Test_avim_space_mappings()
   call feedkeys(" t", 'xt')
   call assert_equal(panels.diff, win_getid())
   call assert_equal(3, len(winlayout()[1][1][1]))
+endfunc
+
+" CTRL-] leaves a job.  Pressed again in Standard Mode it is not a tag jump
+" that fails: that ends in a prompt, which takes the next <Space>.
+func Test_avim_leave_key_in_standard_mode()
+  call s:MakeRepo()
+  call writefile(['word'], 'Xavim-word.txt')
+  call avim#Setup()
+  let panels = s:Panels()
+
+  for panel in ['diff', 'main', 'term']
+    call avim#Goto(panel)
+    call feedkeys('', 'xt')
+    let v:errmsg = ''
+    call feedkeys("\<C-]>", 'xt')
+    call assert_equal('', v:errmsg, panel)
+  endfor
+  call avim#GotoView('files')
+  call search('a\.txt')
+  let v:errmsg = ''
+  call feedkeys("\<C-]>", 'xt')
+  call assert_equal('', v:errmsg)
+
+  " with tags there is something to jump to, the key is Vim's
+  call writefile(["zzz\ta.txt\t1"], 'tags')
+  call assert_fails('call feedkeys("\<C-]>", "xt")', 'E426:')
+  call delete('tags')
+
+  " and so it is in a file
+  call avim#OpenFile('Xavim-word.txt')
+  call assert_fails('call feedkeys("\<C-]>", "xt")', 'E433:')
+endfunc
+
+" A CTRL-] mapping of the user stays.
+func Test_avim_leave_key_user_mapping()
+  call s:MakeRepo()
+  nnoremap <C-]> <Cmd>let g:avim_mine = 1<CR>
+  call avim#Setup()
+  call avim#GotoView('files')
+  call feedkeys("\<C-]>", 'xt')
+  call assert_equal(1, get(g:, 'avim_mine', 0))
+  unlet! g:avim_mine
 endfunc
 
 " Showing and hiding the Built-In Terminal leaves the cursor where it is.

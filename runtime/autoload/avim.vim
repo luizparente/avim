@@ -1934,7 +1934,27 @@ def UserKeys(name: string): list<string>
   return filter(copy(value), (_, k) => type(k) == v:t_string && k != '')
 enddef
 
+# CTRL-] in Normal mode.  It is the key that leaves a job, and in a panel that
+# is already in Standard Mode Vim would take it for a tag jump.  Without tags
+# that ends in a "hit-enter" prompt, which takes the <Space> of the next key.
+# So it does nothing there, unless there are tags to jump to.
+def TagKey(): string
+  if get(b:, 'avim_panel', '') != '' && empty(tagfiles()) && &tagfunc == ''
+        && !(exists('+cscopetag') && eval('&cscopetag'))
+    return ''
+  endif
+  return "\<C-]>"
+enddef
+
 def SetupMappings()
+  # A mapping of the user's own stays.
+  if maparg('<C-]>', 'n') == ''
+    nnoremap <silent> <expr> <C-]> TagKey()
+    # A terminal can report that it sends keys in full and still send this one
+    # as the plain character, Vim's own terminal does.  Vim then skips the
+    # mapping above for it, so map the character as well.
+    execute "nnoremap <silent> <expr> \x1d TagKey()"
+  endif
   # The Commit Dialog.  Most terminals send Ctrl+Shift+C as a plain Ctrl+C,
   # the ones that tell the difference send one of these sequences, they are
   # keys that are not used for anything else.  <Space>c works everywhere.

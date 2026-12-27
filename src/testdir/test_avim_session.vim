@@ -1496,6 +1496,47 @@ func Test_avim_session_shell_restart_keeps_keys()
   endtry
 endfunc
 
+" The Agent starts in Standard Mode.  CTRL-] there, and after leaving Input
+" Mode, must not swallow the <Space> of the next key.
+func Test_avim_session_leave_key_twice()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, ['echo HELPER-PROBE', 'exec sleep 9999'],
+          \ 'HELPER-PROBE')
+    call term_sendkeys(buf, "\<C-]>")
+    call TermWait(buf, 300)
+    call term_sendkeys(buf, ' f')
+    call WaitForAssert({-> assert_match('File Explorer', s:Screen(buf))}, 10000)
+    call assert_notmatch('Press ENTER', s:Screen(buf))
+
+    " the ways a terminal that reports keys in full sends it
+    for key in ["\<Esc>[27;5;93~", "\<Esc>[93;5u"]
+      call term_sendkeys(buf, ' d')
+      call WaitForAssert({-> assert_match('Diff Explorer', s:Screen(buf))}, 10000)
+      call term_sendkeys(buf, key)
+      call TermWait(buf, 300)
+      call term_sendkeys(buf, ' f')
+      call WaitForAssert({-> assert_match('File Explorer', s:Screen(buf))}, 10000)
+      call assert_notmatch('Press ENTER', s:Screen(buf))
+    endfor
+
+    call term_sendkeys(buf, ' m')
+    call WaitForAssert({-> assert_match('Diff Explorer\|File Explorer', s:Screen(buf))}, 10000)
+    call s:EnterInput(buf)
+    call s:LeaveInput(buf)
+    call term_sendkeys(buf, "\<C-]>")
+    call TermWait(buf, 300)
+    call term_sendkeys(buf, ' d')
+    call WaitForAssert({-> assert_match('Diff Explorer', s:Screen(buf))}, 10000)
+    call assert_notmatch('Press ENTER', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 func Test_avim_session_names()
   call assert_equal('new', fullcommand('new'))
   call assert_equal('newsession', fullcommand('news'))

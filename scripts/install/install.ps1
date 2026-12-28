@@ -9,8 +9,9 @@
     shows how far it is.
 
     Nothing has to be installed beforehand: when no MinGW-w64 compiler is found,
-    MSYS2 is installed (with winget, or by downloading it) together with the
-    MinGW-w64 gcc and make.  MSYS2 stays installed when aVim is removed.
+    MSYS2 is downloaded and unpacked in C:\msys64, together with the MinGW-w64
+    gcc and make.  Programs running from C:\msys64 are ended while this is done.
+    MSYS2 stays there when aVim is removed.
 
     The environment variables that are set, for your user only:
       AVIM_HOME   the install folder
@@ -66,35 +67,49 @@ function Find-MinGwBin {
     return $null
 }
 
+# End the programs of the MSYS2 in $Root.  gpg-agent and dirmngr, which setting
+# up the package keys starts, stay around and can make the next step wait for
+# ever.  A program that is ended can leave the lock of pacman behind.
+function Stop-Msys2([string]$Root) {
+    Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Remove-Item -Force (Join-Path $Root 'var\lib\pacman\db.lck') -ErrorAction SilentlyContinue
+}
+
+# Run one command in the MSYS2 shell.  It is ended when it prints nothing for
+# ten minutes, and what it leaves running is ended too.
+function Invoke-Msys2([string]$Root, [string]$Label, [int]$From, [int]$To, [string]$Command, [switch]$AllowFail) {
+    $end = { Stop-Msys2 $Root }
+    Invoke-Step -Label $Label -From $From -To $To -Exe (Join-Path $Root 'usr\bin\bash.exe') -AllowFail:$AllowFail `
+        -StallSec 600 -OnStall $end -ArgList @('-lc', "`"$Command`"") | Out-Null
+    Stop-Msys2 $Root
+}
+
 # MSYS2 with the MinGW-w64 compiler and make.  The bar goes from 4 to 22 percent.
+# This follows https://www.msys2.org/docs/ci/ : unpack the archive, do not run
+# the MSYS2 installer, which can hang when nobody is there to use it.
 function Install-Msys2 {
     $msys = 'C:\msys64'
     $bash = Join-Path $msys 'usr\bin\bash.exe'
     if (-not (Test-Path $bash)) {
-        $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-        if ($winget) {
-            Log 'Installing MSYS2 with winget'
-            # A failure here is not final: the check below tells whether it worked.
-            Invoke-Step -Label 'Installing MSYS2' -From 4 -To 10 -Exe $winget.Source -AllowFail -ArgList @(
-                'install', '--id', 'MSYS2.MSYS2', '--exact', '--silent',
-                '--accept-package-agreements', '--accept-source-agreements') | Out-Null
-        }
-        if (-not (Test-Path $bash)) {
-            Log 'Downloading the MSYS2 installer'
-            Set-Stage 5 'Downloading MSYS2'
-            $exe = Join-Path ([IO.Path]::GetTempPath()) 'msys2-x86_64-latest.exe'
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/msys2/msys2-installer/releases/latest/download/msys2-x86_64-latest.exe' -OutFile $exe
-            Invoke-Step -Label 'Installing MSYS2' -From 6 -To 10 -Exe $exe -ArgList @('in', '--confirm-command', '--accept-messages', '--root', 'C:/msys64') | Out-Null
-            Remove-Item -Force $exe -ErrorAction SilentlyContinue
-        }
+        Log 'Downloading MSYS2'
+        Set-Stage 5 'Downloading MSYS2'
+        $exe = Join-Path ([IO.Path]::GetTempPath()) 'msys2-base-x86_64-latest.sfx.exe'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/msys2/msys2-installer/releases/latest/download/msys2-base-x86_64-latest.sfx.exe' -OutFile $exe
+        Invoke-Step -Label 'Unpacking MSYS2' -From 6 -To 8 -Exe $exe -StallSec 600 -ArgList @('-y', '-oC:\') | Out-Null
+        Remove-Item -Force $exe -ErrorAction SilentlyContinue
     }
     if (-not (Test-Path $bash)) { throw 'MSYS2 was not installed.  Install it from https://www.msys2.org, then run this script again.' }
 
     Log 'Installing the MinGW-w64 compiler and make with pacman'
+    Stop-Msys2 $msys     # what an earlier run that was given up left behind
+    # The first start sets MSYS2 up.
+    Invoke-Msys2 $msys 'Setting up MSYS2' 8 10 ' ' -AllowFail
     # The first update may end the shell when it updates the MSYS2 runtime itself.
-    Invoke-Step -Label 'Updating MSYS2' -From 10 -To 14 -Exe $bash -AllowFail -ArgList @('-lc', '"pacman -Syu --noconfirm"') | Out-Null
-    Invoke-Step -Label 'Updating MSYS2' -From 14 -To 18 -Exe $bash -AllowFail -ArgList @('-lc', '"pacman -Syu --noconfirm"') | Out-Null
-    Invoke-Step -Label 'Installing gcc and make' -From 18 -To 22 -Exe $bash -ArgList @('-lc', '"pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-make"') | Out-Null
+    Invoke-Msys2 $msys 'Updating MSYS2' 10 14 'pacman -Syu --noconfirm' -AllowFail
+    Invoke-Msys2 $msys 'Updating MSYS2' 14 18 'pacman -Syu --noconfirm' -AllowFail
+    Invoke-Msys2 $msys 'Installing gcc and make' 18 22 'pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-make'
 }
 
 function Set-UserEnvironment([string]$InstallDir) {

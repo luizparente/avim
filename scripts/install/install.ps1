@@ -139,7 +139,7 @@ try {
     # ------------------------------------------------------------ the prefix
     $Prefix = [IO.Path]::GetFullPath($Prefix).TrimEnd('\')
     if ($Prefix.Length -le 3 -or $Prefix -ieq $env:USERPROFILE.TrimEnd('\')) {
-        throw "refusing to use $Prefix: choose a folder for aVim only"
+        throw "refusing to use ${Prefix}: choose a folder for aVim only"
     }
     # The folder is removed as a whole when aVim is uninstalled, so only use one
     # that is new, empty or made by this installer.

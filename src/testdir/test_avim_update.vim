@@ -1,3 +1,30 @@
+" The Windows scripts must parse: one syntax error and nothing is installed.
+func Test_windows_scripts_parse()
+  let files = glob('../../scripts/*/*.ps1', 0, 1)
+  call assert_true(len(files) >= 4)
+
+  " "$name:" is read as a variable on a drive, like "$env:PATH", and is a parse
+  " error when no name follows.  This is checked without PowerShell too.
+  let pat = '\c\$\%(\%(env\|script\|global\|local\|private\|using\):\)\@!\h\w*:\%([^:A-Za-z0-9_?{]\|$\)'
+  for file in files
+    call assert_equal([], filter(readfile(file), 'v:val =~ pat'), file)
+  endfor
+
+  let shell = executable('pwsh') ? 'pwsh' : executable('powershell') ? 'powershell' : ''
+  if shell == ''
+    return
+  endif
+  call writefile([
+        \ 'foreach ($f in Get-ChildItem ../../scripts/*/*.ps1) {',
+        \ '  $errors = $null',
+        \ '  [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null',
+        \ '  foreach ($e in $errors) { "{0}:{1}: {2}" -f $f.Name, $e.Extent.StartLineNumber, $e.Message }',
+        \ '}'], 'Xparse.ps1', 'D')
+  let out = system(shell .. ' -NoProfile -ExecutionPolicy Bypass -File Xparse.ps1')
+  call assert_equal(0, v:shell_error, out)
+  call assert_equal('', trim(out))
+endfunc
+
 " Tests for ":updatefromsource" and ":ufs": runtime/autoload/avim/update.vim
 
 source util/check.vim

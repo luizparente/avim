@@ -98,45 +98,54 @@ function Get-MatchCount([string]$Path, [string]$Pattern) {
     } catch { return 0 }
 }
 
-# The size of a file that another process is writing to.  The size in the
-# folder can be out of date until the file is closed, thus open it.
-function Get-FileLength([string]$Path) {
+# Download a file and move the bar from $From to $To percent meanwhile.  It fails
+# when nothing arrives for a minute.
+function Save-Download([string]$Url, [string]$Path, [string]$Label, [int]$From, [int]$To) {
+    Set-Stage $From $Label
+    $req = [Net.WebRequest]::Create($Url)
+    $req.Timeout = 60000
+    $req.ReadWriteTimeout = 60000
+    $res = $req.GetResponse()
     try {
-        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
-        try { return $fs.Length } finally { $fs.Dispose() }
-    } catch { return 0L }
+        $total = $res.ContentLength
+        $in = $res.GetResponseStream()
+        $out = [IO.File]::Create($Path)
+        try {
+            $buf = New-Object byte[] 65536
+            $got = 0L
+            $last = [DateTime]::MinValue
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                $got += $n
+                if ($script:Tty -and (([DateTime]::Now - $last).TotalMilliseconds -ge 100)) {
+                    $last = [DateTime]::Now
+                    $pct = if ($total -gt 0) { $From + [int](($To - $From) * $got / $total) } else { $From }
+                    Show-Bar $pct $Label ('{0:N1} MB' -f ($got / 1MB))
+                }
+            }
+        } finally { $out.Dispose(); $in.Dispose() }
+    } finally { $res.Close() }
+    Set-Stage $To $Label
 }
 
 # Run a program with its output in the build log and move the bar from $From to
 # $To percent meanwhile.  With $Total the bar follows the number of output lines
 # that contain $Pattern (one per compiled file); otherwise it creeps forward.
 # Returns the exit code.  A failure stops the script, unless $AllowFail is set.
-# With $StallSec the program gets an empty standard input, so that a question
-# cannot wait for an answer, and is ended when it printed nothing for that many
-# seconds.  That counts as a failure; $OnStall then ends what it left running.
 # (Start-Process keeps stderr from turning into errors in Windows PowerShell.)
 function Invoke-Step {
     param(
         [string]$Label, [int]$From, [int]$To, [string]$Exe, [string[]]$ArgList = @(),
         [string]$WorkDir = (Get-Location).Path, [string]$Note = '',
-        [int]$Total = 0, [string]$Pattern = ' -c ', [switch]$AllowFail,
-        [int]$StallSec = 0, [scriptblock]$OnStall
+        [int]$Total = 0, [string]$Pattern = ' -c ', [switch]$AllowFail
     )
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
     $t0 = Get-Date
     $sp = @{ FilePath = $Exe; WorkingDirectory = $WorkDir; NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $out; RedirectStandardError = $err }
     if ($ArgList.Count -gt 0) { $sp.ArgumentList = $ArgList }
-    $in = $null
-    if ($StallSec -gt 0) {
-        $in = [IO.Path]::GetTempFileName()
-        $sp.RedirectStandardInput = $in
-    }
     $p = Start-Process @sp
     $null = $p.Handle      # without this the exit code can be lost
-    $seen = 0L
-    $lastOutput = Get-Date
-    $stalled = $false
     try {
         while (-not $p.HasExited) {
             $detail = $Note
@@ -150,31 +159,15 @@ function Invoke-Step {
                 $pct = $From + [int](($To - $From) * $e / ($e + 25))
             }
             if ($script:Tty) { Show-Bar $pct $Label $detail }
-            if ($StallSec -gt 0) {
-                $size = (Get-FileLength $out) + (Get-FileLength $err)
-                if ($size -ne $seen) {
-                    $seen = $size
-                    $lastOutput = Get-Date
-                } elseif (((Get-Date) - $lastOutput).TotalSeconds -ge $StallSec) {
-                    $stalled = $true
-                    break
-                }
-            }
             Start-Sleep -Milliseconds 250
-        }
-        if ($stalled) {
-            Warn "$Label printed nothing for $StallSec seconds, ending it"
-            try { $p.Kill() } catch { }
-            if ($OnStall) { & $OnStall }
         }
         $p.WaitForExit()
     } finally {
         if (-not $p.HasExited) { try { $p.Kill() } catch { } }
     }
-    $code = if ($stalled) { -1 } else { $p.ExitCode }
+    $code = $p.ExitCode
     Add-Content -Path $script:BuildLog -Value (Get-Content -Path $out, $err -ErrorAction SilentlyContinue)
     Remove-Item -Force $out, $err -ErrorAction SilentlyContinue
-    if ($in) { Remove-Item -Force $in -ErrorAction SilentlyContinue }
     if (($code -ne 0) -and (-not $AllowFail)) {
         Clear-Bar
         Get-Content -Path $script:BuildLog -Tail 40 | Write-Host

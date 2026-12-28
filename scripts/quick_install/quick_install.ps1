@@ -16,7 +16,7 @@
       AVIM_PREFIX   where to install (default: %LOCALAPPDATA%\avim)
       AVIM_REPO     GitHub repository to download (default: luizparente/avim)
       AVIM_REF      branch, tag or commit to download (default: master)
-      AVIM_NODEPS   set to 1 to not install MSYS2 and the compiler
+      AVIM_NODEPS   set to 1 to not download the compiler
       AVIM_NOPATH   set to 1 to not change the user environment variables
 
     Or save the script and give it parameters:

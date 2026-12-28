@@ -9,9 +9,9 @@
     shows how far it is.
 
     Nothing has to be installed beforehand: when no MinGW-w64 compiler is found,
-    MSYS2 is downloaded and unpacked in C:\msys64, together with the MinGW-w64
-    gcc and make.  Programs running from C:\msys64 are ended while this is done.
-    MSYS2 stays there when aVim is removed.
+    w64devkit (MinGW-w64 gcc and make in one archive) is downloaded and unpacked
+    in %LOCALAPPDATA%\avim-tools.  It is kept there for later updates and removed
+    together with aVim.
 
     The environment variables that are set, for your user only:
       AVIM_HOME   the install folder
@@ -27,7 +27,7 @@
     Default: $env:AVIM_PREFIX, else %LOCALAPPDATA%\avim.
 
 .PARAMETER NoDeps
-    Do not install MSYS2 and the compiler when they are missing.
+    Do not download the compiler when it is missing.
 
 .PARAMETER NoPath
     Do not change the user environment variables.
@@ -47,6 +47,12 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $Stamp = '.avim-install'
+# The compiler that is downloaded when there is none.  The hash is the one that
+# GitHub shows for this file of the release, change the two together.
+$DevKitVersion = '2.12.1'
+$DevKitSha256 = '4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a'
+$ToolsDir = Join-Path $env:LOCALAPPDATA 'avim-tools'
+$DevKit = Join-Path $ToolsDir "w64devkit-$DevKitVersion"
 $script:BuildLog = Join-Path ([IO.Path]::GetTempPath()) ("avim-build-" + [Guid]::NewGuid().ToString('N') + '.log')
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')
 
@@ -60,56 +66,33 @@ function Find-MinGwBin {
     $gcc = Get-Command gcc.exe -ErrorAction SilentlyContinue
     $make = Get-Command mingw32-make.exe -ErrorAction SilentlyContinue
     if ($gcc -and $make -and (Test-MinGwGcc $gcc.Source)) { return (Split-Path $gcc.Source) }
-    foreach ($root in @('C:\msys64', (Join-Path $env:SystemDrive 'msys64'))) {
-        $bin = Join-Path $root 'mingw64\bin'
+    $bins = @('C:\msys64\mingw64\bin', (Join-Path $env:SystemDrive 'msys64\mingw64\bin'), (Join-Path $DevKit 'bin'))
+    foreach ($bin in $bins) {
         if ((Test-Path (Join-Path $bin 'gcc.exe')) -and (Test-Path (Join-Path $bin 'mingw32-make.exe'))) { return $bin }
     }
     return $null
 }
 
-# End the programs of the MSYS2 in $Root.  gpg-agent and dirmngr, which setting
-# up the package keys starts, stay around and can make the next step wait for
-# ever.  A program that is ended can leave the lock of pacman behind.
-function Stop-Msys2([string]$Root) {
-    Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase) } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    Remove-Item -Force (Join-Path $Root 'var\lib\pacman\db.lck') -ErrorAction SilentlyContinue
-}
-
-# Run one command in the MSYS2 shell.  It is ended when it prints nothing for
-# ten minutes, and what it leaves running is ended too.
-function Invoke-Msys2([string]$Root, [string]$Label, [int]$From, [int]$To, [string]$Command, [switch]$AllowFail) {
-    $end = { Stop-Msys2 $Root }
-    Invoke-Step -Label $Label -From $From -To $To -Exe (Join-Path $Root 'usr\bin\bash.exe') -AllowFail:$AllowFail `
-        -StallSec 600 -OnStall $end -ArgList @('-lc', "`"$Command`"") | Out-Null
-    Stop-Msys2 $Root
-}
-
-# MSYS2 with the MinGW-w64 compiler and make.  The bar goes from 4 to 22 percent.
-# This follows https://www.msys2.org/docs/ci/ : unpack the archive, do not run
-# the MSYS2 installer, which can hang when nobody is there to use it.
-function Install-Msys2 {
-    $msys = 'C:\msys64'
-    $bash = Join-Path $msys 'usr\bin\bash.exe'
-    if (-not (Test-Path $bash)) {
-        Log 'Downloading MSYS2'
-        Set-Stage 5 'Downloading MSYS2'
-        $exe = Join-Path ([IO.Path]::GetTempPath()) 'msys2-base-x86_64-latest.sfx.exe'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/msys2/msys2-installer/releases/latest/download/msys2-base-x86_64-latest.sfx.exe' -OutFile $exe
-        Invoke-Step -Label 'Unpacking MSYS2' -From 6 -To 8 -Exe $exe -StallSec 600 -ArgList @('-y', '-oC:\') | Out-Null
-        Remove-Item -Force $exe -ErrorAction SilentlyContinue
+# Download w64devkit and unpack it.  The bar goes from 4 to 22 percent.  It is
+# unpacked beside its folder and then renamed, so that a run that was given up
+# does not leave half a compiler behind.
+function Install-DevKit {
+    Log "Downloading the compiler (w64devkit $DevKitVersion)"
+    $exe = Join-Path ([IO.Path]::GetTempPath()) "w64devkit-x64-$DevKitVersion.7z.exe"
+    $part = Join-Path $ToolsDir 'unpacking'
+    try {
+        Save-Download "https://github.com/skeeto/w64devkit/releases/download/v$DevKitVersion/w64devkit-x64-$DevKitVersion.7z.exe" $exe 'Downloading the compiler' 4 16
+        if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $DevKitSha256) {
+            throw 'the downloaded compiler is not the expected file, run this script again'
+        }
+        if (Test-Path $part) { Remove-Item -Recurse -Force $part }
+        New-Item -ItemType Directory -Force -Path $part | Out-Null
+        Invoke-Step -Label 'Unpacking the compiler' -From 16 -To 22 -Exe $exe -ArgList @('-y', "`"-o$part`"") | Out-Null
+        if (Test-Path $DevKit) { Remove-Item -Recurse -Force $DevKit }
+        Move-Item (Join-Path $part 'w64devkit') $DevKit
+    } finally {
+        Remove-Item -Recurse -Force $exe, $part -ErrorAction SilentlyContinue
     }
-    if (-not (Test-Path $bash)) { throw 'MSYS2 was not installed.  Install it from https://www.msys2.org, then run this script again.' }
-
-    Log 'Installing the MinGW-w64 compiler and make with pacman'
-    Stop-Msys2 $msys     # what an earlier run that was given up left behind
-    # The first start sets MSYS2 up.
-    Invoke-Msys2 $msys 'Setting up MSYS2' 8 10 ' ' -AllowFail
-    # The first update may end the shell when it updates the MSYS2 runtime itself.
-    Invoke-Msys2 $msys 'Updating MSYS2' 10 14 'pacman -Syu --noconfirm' -AllowFail
-    Invoke-Msys2 $msys 'Updating MSYS2' 14 18 'pacman -Syu --noconfirm' -AllowFail
-    Invoke-Msys2 $msys 'Installing gcc and make' 18 22 'pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-make'
 }
 
 function Set-UserEnvironment([string]$InstallDir) {
@@ -171,9 +154,9 @@ try {
     } elseif ($NoDeps) {
         throw 'MinGW-w64 gcc and make were not found (installing them was turned off with -NoDeps)'
     } else {
-        Install-Msys2
+        Install-DevKit
         $MinGwBin = Find-MinGwBin
-        if (-not $MinGwBin) { throw 'the MinGW-w64 compiler is still missing after installing MSYS2' }
+        if (-not $MinGwBin) { throw "the compiler that was downloaded does not work: remove $DevKit and run this script again" }
     }
     $env:Path = "$MinGwBin;$($env:Path)"
 

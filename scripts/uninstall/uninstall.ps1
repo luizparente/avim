@@ -4,11 +4,12 @@
 
 .DESCRIPTION
     Removes what scripts\install\install.ps1 (or quick_install.ps1) set up: the
-    install folder (default: %LOCALAPPDATA%\avim), the AVIM_HOME variable and the
-    install folder in your user Path.
+    install folder (default: %LOCALAPPDATA%\avim), the AVIM_HOME variable, the
+    install folder in your user Path and the compiler that was downloaded to
+    %LOCALAPPDATA%\avim-tools.
 
-    It does not remove MSYS2 and the compiler that were installed for the build,
-    and it leaves your own files alone (_vimrc, vimfiles and the like).
+    It does not remove an MSYS2 or another compiler that you have, and it leaves
+    your own files alone (_vimrc, vimfiles and the like).
 
     Close every aVim window first: a program that is running cannot be deleted.
 
@@ -35,6 +36,8 @@ try {
     if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'avim' }
     $Prefix = [IO.Path]::GetFullPath($Prefix).TrimEnd('\')
     $entry = $Prefix
+    $tools = Join-Path $env:LOCALAPPDATA 'avim-tools'
+    $foundTools = Test-Path $tools
 
     $foundDir = $false
     if (Test-Path (Join-Path $Prefix $Stamp)) {
@@ -53,13 +56,14 @@ try {
         $foundPath = ($kept.Count -ne $parts.Count)
         $foundHome = $null -ne $key.GetValue('AVIM_HOME', $null)
 
-        if (-not ($foundDir -or $foundPath -or $foundHome)) {
+        if (-not ($foundDir -or $foundPath -or $foundHome -or $foundTools)) {
             Log "aVim is not installed (nothing in $Prefix or in the user environment)"
             return
         }
 
         Write-Host 'This will remove:'
         if ($foundDir)  { Write-Host "  $Prefix" }
+        if ($foundTools) { Write-Host "  $tools (the compiler)" }
         if ($foundPath) { Write-Host "  $entry from your user Path" }
         if ($foundHome) { Write-Host '  the AVIM_HOME variable' }
         if (-not $Yes) {
@@ -100,10 +104,15 @@ try {
         Log "Removed $Prefix"
     }
 
+    if ($foundTools) {
+        Set-Stage 96 'Removing the compiler'
+        Remove-Item -Recurse -Force $tools
+        Log "Removed $tools"
+    }
+
     Complete-Bar 'aVim is uninstalled'
     Write-Host ''
     Write-Host 'Terminals that are open keep the old Path until you close them.'
-    Write-Host 'MSYS2 and the compiler that were installed for the build are still there.'
 } catch {
     Write-Failure $_.Exception.Message
     exit 1

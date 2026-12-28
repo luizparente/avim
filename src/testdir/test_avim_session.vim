@@ -2835,3 +2835,39 @@ func Test_avim_session_restore_swap()
     call s:Cleanup(buf, repo)
   endtry
 endfunc
+
+" The row under the cursor of the Sessions dialog has the color of its session.
+func Test_avim_session_dialog_row_color()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
+    " the ribbon of a session has its color
+    let colors = [s:Bg(buf, [1, 2])]
+    call s:NewSession(buf, 'tinted')
+    call add(colors, s:Bg(buf, [1, 2]))
+    call assert_notequal(colors[0], colors[1])
+
+    " from the second session, its own row first, then Session 1
+    call term_sendkeys(buf, "\<C-\>\<C-N> w")
+    call WaitForAssert({-> assert_match('Enter attaches', s:Screen(buf))}, 10000)
+    for [key, row, color] in [['', 'tinted', colors[1]],
+          \ ['k', 'Session 1', colors[0]], ['j', 'tinted', colors[1]]]
+      call term_sendkeys(buf, key)
+      " from the name to the end of the line, without another color in it
+      call WaitForAssert({-> assert_equal(color,
+            \ s:Bg(buf, s:Find(buf, row)), row)}, 10000)
+      let [line, col] = s:Find(buf, row)
+      call assert_equal(repeat([color], 24),
+            \ map(range(col, col + 23), {_, c -> s:Bg(buf, [line, c])}), row)
+      call assert_equal(repeat([s:Fg(buf, [line, col])], 24),
+            \ map(range(col, col + 23), {_, c -> s:Fg(buf, [line, c])}), row)
+      call assert_notmatch("\u2588", s:Screen(buf))
+    endfor
+    call term_sendkeys(buf, "\<Esc>")
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc

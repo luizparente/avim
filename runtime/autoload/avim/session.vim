@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 27
+# Last Change:	2026 Dec 28
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  This script draws that list, asks for the name
@@ -358,15 +358,20 @@ def BorderChars(): list<string>
   return ['-', '|', '-', '|', '+', '+', '+', '+']
 enddef
 
-def Swatch(r: dict<any>): list<any>
-  var type = 'AvimSwatch' .. r.id
-  # The color goes into a command.  Only a plain #rrggbb is used.
+# The row under the cursor has the color of its session, the brand green for
+# Session 1, which has no accent.  In Session 1 its own row is left to
+# "AvimDlgSel", which a color scheme can set.
+def Selected(r: dict<any>): string
+  if r.accent == '' && empty($AVIM_SESSION_ACCENT)
+    return 'AvimDlgSel'
+  endif
+  var type = 'AvimDlgSel' .. r.id
   var hex = r.accent =~# '^#\x\{6\}$' ? r.accent : '#b7c83d'
-  execute 'highlight ' .. type .. ' guifg=' .. hex
-        .. ' ctermfg=' .. avim#colors#AccentCterm(r.accent)
-  EnsureType(type, 0)
-  var cell = &encoding == 'utf-8' ? nr2char(0x2588) : '#'
-  return [cell, type]
+  execute 'highlight ' .. type .. ' guifg=#04200a guibg=' .. hex
+        .. ' ctermfg=16 ctermbg=' .. avim#colors#AccentCterm(r.accent)
+        .. ' cterm=bold gui=bold'
+  EnsureType(type, 100)
+  return type
 enddef
 
 # A branch name can be longer than the dialog is wide.  Keep "room" cells.
@@ -401,15 +406,10 @@ def Render()
     var r = rows[i]
     var marked = (mine > 0 && r.id == mine) || (mine == 0 && r.on)
     var lead = marked ? '* ' : '  '
-    var cell = Swatch(r)
-    # The mark, the name, a space and the cell of its color.
-    var name = Clip(r.name, max([cw - 4, 4]))
-    var body = lead .. name .. ' ' .. cell[0]
-    var text = Pad(body)
+    var text = Pad(lead .. Clip(r.name, max([cw - 4, 4])))
     var props: list<dict<any>> = []
-    add(props, {col: strlen(lead .. name .. ' ') + 1, length: strlen(cell[0]), type: cell[1]})
     if i == sel
-      add(props, {col: 1, length: strlen(text), type: 'AvimDlgSel'})
+      add(props, {col: 1, length: strlen(text), type: Selected(r)})
     endif
     add(out, {text: text, props: props})
   endfor

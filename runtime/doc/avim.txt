@@ -984,9 +984,10 @@ error and does not start a process.
 :ses[sion]		Open the Session dialog.  <Space>w does the same.
 			:se is still |:set|.  :sea is still |:search|.
 
-The dialog lists every running session by name.  The current one is marked, and a
-colored cell shows that session's color.  <Up> and <Down> move.  <CR> shows
-the chosen session and closes the dialog.  <Esc> closes the dialog.
+The dialog lists every running session by name.  The current one is marked.  The
+line under the cursor has the color of its session, Session 1 the green of the
+ribbon.  <Up> and <Down> move.  <CR> shows the chosen session and closes the
+dialog.  <Esc> closes the dialog.
 
 							*avim-session-keys*
 [w			Show the previous session.

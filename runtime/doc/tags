@@ -6393,6 +6393,8 @@ avim-new-file	avim.txt	/*avim-new-file*
 avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
 avim-quit	avim.txt	/*avim-quit*
+avim-quit-all	avim.txt	/*avim-quit-all*
+avim-restore	avim.txt	/*avim-restore*
 avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*
 avim-session-keys	avim.txt	/*avim-session-keys*

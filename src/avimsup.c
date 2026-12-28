@@ -21,13 +21,17 @@
  * that section together with the branch.  A branch "avim/session-N" without
  * such a record is from a session that was not named.
  *
- * A later session loses its worktree only when it is closed on purpose:
- * :closesession, :qa, :qall, :quitall, :wqa or :xa, with or without !,
- * after the user confirms.  Session 1 is the directory aVim was started
- * in, and that directory stays.  A crash, a signal or a closed terminal
- * stops the processes and leaves later worktrees on disk.  The next
- * start asks whether to restore them.  Answering No removes those later
- * worktrees.
+ * A later session loses its worktree only when the user confirms that:
+ * closing that session, or quitting all of aVim without keeping the
+ * sessions.  Session 1 is the directory aVim was started in, and that
+ * directory stays.  A crash, a signal or a closed terminal stops the
+ * processes and leaves later worktrees on disk.  The next start offers
+ * to restore them, keep them for later or delete them.
+ *
+ * Quitting all of aVim is coordinated here.  Every session says what it has
+ * not written, git says what removing each worktree would lose, the session
+ * that was asked shows that, and nothing is removed unless the session
+ * whose worktree it is has exited on its own.
  */
 
 #define _GNU_SOURCE
@@ -124,6 +128,15 @@ extern char **environ;
 #define SUP_NAME	128		/* a session name, it is a branch */
 #define SUP_MARKS	(64 * 1024)	/* the recorded names, from git */
 #define SUP_MARK	"avimsession"	/* "branch.<name>.avimsession" */
+#define SUP_UNSAVED	2048		/* the unsaved names of a session */
+#define SUP_INFO	(SUP_TABLE - 1)	/* what a delete would lose */
+#define SUP_REPORT	4096		/* printed after the screen is back */
+
+/* How long a session has, in milliseconds. */
+#define SUP_WAIT_JOBS	30000	/* to finish being created or removed */
+#define SUP_WAIT_REPORT	3000	/* to say what it has not written */
+#define SUP_WAIT_SAVE	10000	/* to write it */
+#define SUP_WAIT_EXIT	5000	/* to leave */
 
 /* Light colors that stay readable on #16181d.  The same list is in
  * runtime/autoload/avim/colors.vim.  Session 1 is not given one. */
@@ -172,6 +185,12 @@ typedef struct {
     char	accent[16];
     char	worktree[SUP_PATH];
     char	branch[SUP_NAME];
+    int		restored;		/* from a worktree left on disk */
+    int		reported;		/* answered PREPARE or SAVE */
+    int		running;		/* its agent runs */
+    int		left;			/* BYE: it is exiting on its own */
+    int		doomed;			/* remove its worktree once it left */
+    char	unsaved[SUP_UNSAVED];	/* names, tab separated */
     char	*ring;
     size_t	head;
     size_t	len;
@@ -190,6 +209,7 @@ typedef struct {
     size_t	out_len;
     int		need_table;
     int		need_stale;
+    int		need_info;
     char	err[512];
     size_t	err_len;
 } sup_link_T;
@@ -197,7 +217,8 @@ typedef struct {
 enum {
     JOB_ADD = 1,
     JOB_REMOVE = 2,
-    JOB_ADOPT = 3
+    JOB_ADOPT = 3,
+    JOB_INSPECT = 4
 };
 
 /* Worktrees left on disk when a previous parent was killed.  Session 1 asks
@@ -208,6 +229,7 @@ typedef struct {
     int		pending;
     char	path[SUP_PATH];
     char	branch[SUP_NAME];
+    int		partial;	/* a remove was interrupted */
 } stale_T;
 
 static stale_T	stale[SUP_MAX];
@@ -228,6 +250,57 @@ typedef struct {
     char	err[512];
     int		ok;
 } sup_job_T;
+
+/* What removing the worktree of a session would lose.  Filled by the main
+ * thread, the counts by a job.  Not touched while that job waits or runs. */
+typedef struct {
+    int		id;
+    int		running;
+    int		noreply;
+    char	name[SUP_NAME];
+    char	path[SUP_PATH];
+    char	branch[SUP_NAME];
+    char	unsaved[SUP_UNSAVED];
+    int		live;		/* an editor runs in it */
+    long	files;		/* not committed, -1 when it is not known */
+    long	commits;	/* on no branch that stays, -1: not known */
+} risk_T;
+
+static risk_T	risk[SUP_MAX];
+static int	risk_n;
+static int	inspecting;	/* a JOB_INSPECT waits or runs */
+static int	stale_asked;	/* "STALEINFO" waits for that job */
+static char	info_msg[SUP_INFO];
+
+/* Quitting all of aVim. */
+enum {
+    QUIT_NONE = 0,
+    QUIT_WAIT,		/* for sessions that are being made or removed */
+    QUIT_ASK,		/* for what each session has not written */
+    QUIT_INSPECT,	/* for git */
+    QUIT_SHOWN,		/* the dialog is up */
+    QUIT_SAVE,		/* for the other sessions to write */
+    QUIT_CHECK,		/* git again, before anything is deleted */
+    QUIT_EXIT		/* for the sessions to leave */
+};
+
+/* What the dialog showed, by session number. */
+typedef struct {
+    int		id;
+    long	files;
+    long	commits;
+} shown_T;
+
+static int	quit_state;
+static int	quit_from;	/* the session that was asked to quit */
+static int	quit_seq;	/* tells an old answer from a new one */
+static int	quit_delete;
+static long	quit_until;	/* in sup_now() time */
+static shown_T	shown[SUP_MAX];
+static int	shown_n;
+static char	exit_report[SUP_REPORT];
+static char	sess_dir[SUP_PATH];	/* "<repository>.sessions" */
+static char	git_common[SUP_PATH];	/* the git directory */
 
 static sup_sess_T	sess[SUP_MAX];
 static sup_link_T	links[SUP_LINK];
@@ -325,8 +398,24 @@ static void scan_stale(void);
 static void write_owner(const char *path);
 static void drop_owner(const char *path);
 static void stale_drop(int id);
-static int spawn_existing(int id, const char *accent, const char *path,
-	const char *branch);
+static void job_inspect(void);
+static void inspect_done(void);
+static void quit_tick(void);
+static int claim_session(const char *path);
+static int owner_alive(const char *path);
+static int path_inside(const char *inner, const char *outer);
+static void report_add(const char *msg);
+
+/* Where session "s" keeps its tabs, "" outside a repository. */
+    static void
+state_path(const sup_sess_T *s, char *out, size_t outlen)
+{
+    out[0] = '\0';
+    if (s->id > 1)
+	snprintf(out, outlen, "%s.state", s->worktree);
+    else if (sess_dir[0] != '\0')
+	snprintf(out, outlen, "%s/session-1.state", sess_dir);
+}
 
 /* Atomically published so a reader can drop hidden output without a lock. */
     static int
@@ -806,6 +895,7 @@ link_close(sup_link_T *L)
     L->used = 0;
     L->need_table = 0;
     L->need_stale = 0;
+    L->need_info = 0;
     L->err_len = 0;
     L->out_off = L->out_len = 0;
     L->in_len = 0;
@@ -875,6 +965,18 @@ link_try_send(sup_link_T *L)
 	link_try_send(L);
 	return;
     }
+    if (L->need_info && info_msg[0] != '\0')
+    {
+	size_t	n = strlen(info_msg);
+
+	if (n >= SUP_TABLE)
+	    n = SUP_TABLE - 1;
+	memcpy(L->out, info_msg, n);
+	L->out_len = n;
+	L->need_info = 0;
+	link_try_send(L);
+	return;
+    }
     if (L->need_table && table_buf != NULL)
     {
 	size_t	n;
@@ -918,21 +1020,39 @@ link_want_table(sup_link_T *L)
 	L->need_table = 1;
 }
 
+/* Queue one short line for a session. */
     static void
-link_want_err(sup_link_T *L, const char *msg)
+link_put(sup_link_T *L, const char *word, const char *msg)
 {
     char	line[480];
     size_t	n;
 
-    if (L == NULL || !L->used)
+    if (L == NULL || !L->used || L->out == NULL)
 	return;
-    snprintf(line, sizeof line, "ERR %s\n", msg);
+    snprintf(line, sizeof line, "%s %s\n", word, msg);
     n = strlen(line);
     if (L->err_len + n >= sizeof L->err)
 	return;
     memcpy(L->err + L->err_len, line, n);
     L->err_len += n;
     if (L->out_len == 0)
+	link_try_send(L);
+}
+
+    static void
+link_want_err(sup_link_T *L, const char *msg)
+{
+    link_put(L, "ERR", msg);
+}
+
+/* Send what is in "info_msg". */
+    static void
+link_want_info(sup_link_T *L)
+{
+    if (L == NULL || !L->used || L->out == NULL)
+	return;
+    L->need_info = 1;
+    if (L->out_len == 0 && L->err_len == 0)
 	link_try_send(L);
 }
 
@@ -1668,6 +1788,93 @@ mark_drop(const char *cwd, const char *branch)
     (void)run_capture(argv, cwd, NULL, 0, 1);
 }
 
+/* True when "path" is the top of a working worktree. */
+    static int
+worktree_ok(const char *cwd, const char *path)
+{
+    char	*argv[8];
+    char	out[SUP_PATH];
+    char	top[SUP_PATH];
+    char	want[SUP_PATH];
+    char	*nl;
+
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)path;
+    argv[3] = "rev-parse";
+    argv[4] = "--show-toplevel";
+    argv[5] = NULL;
+    if (run_capture(argv, cwd, out, sizeof out, 0) != 0)
+	return 0;
+    nl = strpbrk(out, "\r\n");
+    if (nl != NULL)
+	*nl = '\0';
+    path_canon(out, top, sizeof top);
+    path_canon(path, want, sizeof want);
+    return path_inside(top, want) && path_inside(want, top);
+}
+
+/* "<worktree>.removing" is there while a worktree is being removed, so that
+ * an interrupted remove is told apart from a session that was left. */
+    static void
+marker_set(const char *path, int on)
+{
+    char	name[SUP_PATH + 16];
+    FILE	*fp;
+
+    snprintf(name, sizeof name, "%s.removing", path);
+    if (!on)
+	remove(name);
+    else if ((fp = fopen(name, "w")) != NULL)
+	fclose(fp);
+}
+
+/* Remove the sessions directory once nothing of a session is left in it.
+ * Only the state of Session 1 does not count. */
+    static void
+tidy_sessions_dir(const char *dir)
+{
+    char	name[SUP_PATH + 32];
+    int		others = 0;
+#ifdef _WIN32
+    WIN32_FIND_DATAA	fd;
+    HANDLE		h;
+
+    snprintf(name, sizeof name, "%s\\*", dir);
+    h = FindFirstFileA(name, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+	return;
+    do
+	if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0
+		&& strncmp(fd.cFileName, "session-1.state", 15) != 0)
+	    ++others;
+    while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR			*d = opendir(dir);
+    struct dirent	*de;
+
+    if (d == NULL)
+	return;
+    while ((de = readdir(d)) != NULL)
+	if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0
+		&& strncmp(de->d_name, "session-1.state", 15) != 0)
+	    ++others;
+    closedir(d);
+#endif
+    if (others > 0)
+	return;
+    snprintf(name, sizeof name, "%s/session-1.state", dir);
+    remove(name);
+    snprintf(name, sizeof name, "%s/session-1.state.tmp", dir);
+    remove(name);
+#ifdef _WIN32
+    RemoveDirectoryA(dir);
+#else
+    rmdir(dir);
+#endif
+}
+
     static void
 job_add(sup_job_T *j)
 {
@@ -1794,6 +2001,7 @@ job_remove(sup_job_T *j)
 	return;
     }
     exists = path_exists(j->path);
+    marker_set(j->path, 1);
     argv[0] = git_exe;
     argv[1] = "-C";
     argv[2] = (char *)cwd;
@@ -1809,6 +2017,9 @@ job_remove(sup_job_T *j)
 	trim_end(err);
 	snprintf(j->err, sizeof j->err, "aVim: could not remove %s%s%s",
 		j->path, err[0] != '\0' ? ": " : "", err);
+	/* Still whole, for example locked: not an interrupted remove. */
+	if (worktree_ok(cwd, j->path))
+	    marker_set(j->path, 0);
 	return;
     }
     /* A worktree whose directory is gone still has its record. */
@@ -1822,18 +2033,23 @@ job_remove(sup_job_T *j)
     argv[6] = NULL;
     /* git refuses when the branch is checked out somewhere else.  It is kept,
      * and no longer counts as a session's. */
+    j->err[0] = '\0';
     if (run_capture(argv, cwd, NULL, 0, 1) != 0)
+    {
+	if (branch_exists(cwd, j->branch))
+	    snprintf(j->err, sizeof j->err,
+		    "aVim: kept the branch %s, git could not delete it",
+		    j->branch);
 	mark_drop(cwd, j->branch);
+    }
     snprintf(owner, sizeof owner, "%s.owner", j->path);
     remove(owner);
+    snprintf(owner, sizeof owner, "%s.state", j->path);
+    remove(owner);
+    marker_set(j->path, 0);
     dirname_of(j->path, dir, sizeof dir);
-#ifdef _WIN32
-    RemoveDirectoryA(dir);
-#else
-    rmdir(dir);
-#endif
+    tidy_sessions_dir(dir);
     j->ok = 1;
-    j->err[0] = '\0';
 }
 
 /* Attach a worktree that already has a branch.  The files in that directory
@@ -1855,6 +2071,29 @@ job_adopt(sup_job_T *j)
     }
     if (path_exists(j->path))
     {
+	if (!worktree_ok(cwd, j->path))
+	{
+	    /* The repository or the worktree was moved. */
+	    argv[0] = git_exe;
+	    argv[1] = "-C";
+	    argv[2] = (char *)cwd;
+	    argv[3] = "worktree";
+	    argv[4] = "repair";
+	    argv[5] = j->path;
+	    argv[6] = NULL;
+	    (void)run_capture(argv, cwd, NULL, 0, 1);
+	}
+	if (!worktree_ok(cwd, j->path))
+	{
+	    snprintf(j->err, sizeof j->err,
+		    "aVim: %.400s is not a working worktree, it was left as it is",
+		    j->path);
+	    return;
+	}
+	if (!branch_exists(cwd, j->branch))
+	    snprintf(j->err, sizeof j->err,
+		    "aVim: the branch %s is gone, the files are as they were",
+		    j->branch);
 	j->ok = 1;
 	return;
     }
@@ -1888,7 +2127,149 @@ job_adopt(sup_job_T *j)
 	    snprintf(j->err, sizeof j->err, "aVim: %s", err);
 	return;
     }
+    snprintf(j->err, sizeof j->err,
+	    "aVim: the directory of %s was gone, only commits came back",
+	    j->branch);
     j->ok = 1;
+}
+
+/* True for a line of "git status" that is an untracked swap file of Vim,
+ * ".name.sw?". */
+    static int
+is_swap_line(const char *line, const char *end)
+{
+    const char	*base;
+    const char	*p;
+
+    if (strncmp(line, "?? ", 3) != 0)
+	return 0;
+    if (end > line && end[-1] == '\r')
+	--end;
+    if (end > line && end[-1] == '"')
+	--end;
+    base = line + 3;
+    for (p = base; p < end; ++p)
+	if (*p == '/')
+	    base = p + 1;
+    if (base < end && *base == '"')
+	++base;
+    return end - base > 5 && *base == '.' && strncmp(end - 4, ".sw", 3) == 0
+	    && end[-1] >= 'a' && end[-1] <= 'p';
+}
+
+/* Count the lines of "git status".  -1 when git fails.  With "live" the swap
+ * files of the editor that runs there do not count, they go when it does.
+ * Those left by an editor that was killed can hold work, they do count. */
+    static long
+count_changes(const char *path, int live)
+{
+    char	*argv[8];
+    char	*out;
+    char	*p;
+    long	n = 0;
+    size_t	cap = 256 * 1024;
+
+    out = malloc(cap);
+    if (out == NULL)
+	return -1;
+    argv[0] = git_exe;
+    argv[1] = "-C";
+    argv[2] = (char *)path;
+    argv[3] = "status";
+    argv[4] = "--porcelain";
+    argv[5] = "--untracked-files=all";
+    argv[6] = NULL;
+    if (run_capture(argv, path, out, cap, 0) != 0)
+	n = -1;
+    else
+    {
+	char	*line = out;
+
+	for (p = out; *p != '\0'; ++p)
+	    if (*p == '\n')
+	    {
+		if (!live || !is_swap_line(line, p))
+		    ++n;
+		line = p + 1;
+	    }
+    }
+    free(out);
+    return n;
+}
+
+/* The commits that no branch that stays, tag or remote has: those of the
+ * branch of "r", and those of what is checked out in its worktree. */
+    static long
+count_commits(const char *cwd, const risk_T *r)
+{
+    char	*argv[SUP_MAX + 16];
+    char	excl[SUP_MAX][SUP_NAME + 16];
+    char	head[128];
+    char	out[64];
+    char	*nl;
+    int		n = 0, i, tips;
+
+    head[0] = '\0';
+    if (path_exists(r->path))
+    {
+	argv[0] = git_exe;
+	argv[1] = "-C";
+	argv[2] = (char *)r->path;
+	argv[3] = "rev-parse";
+	argv[4] = "-q";
+	argv[5] = "--verify";
+	argv[6] = "HEAD";
+	argv[7] = NULL;
+	if (run_capture(argv, r->path, head, sizeof head, 0) != 0)
+	    head[0] = '\0';
+	nl = strpbrk(head, "\r\n");
+	if (nl != NULL)
+	    *nl = '\0';
+    }
+    argv[n++] = git_exe;
+    argv[n++] = "-C";
+    argv[n++] = (char *)cwd;
+    argv[n++] = "rev-list";
+    argv[n++] = "--count";
+    tips = n;
+    if (head[0] != '\0')
+	argv[n++] = head;
+    if (branch_exists(cwd, r->branch))
+	argv[n++] = (char *)r->branch;
+    if (n == tips)
+	return 0;
+    argv[n++] = "--not";
+    /* Every branch that could be deleted with this one does not count as a
+     * place where a commit stays. */
+    for (i = 0; i < risk_n; ++i)
+    {
+	snprintf(excl[i], sizeof excl[i], "--exclude=%s", risk[i].branch);
+	argv[n++] = excl[i];
+    }
+    argv[n++] = "--branches";
+    argv[n++] = "--remotes";
+    argv[n++] = "--tags";
+    argv[n] = NULL;
+    if (run_capture(argv, cwd, out, sizeof out, 0) != 0)
+	return -1;
+    return atol(out);
+}
+
+    static void
+job_inspect(void)
+{
+    const char	*cwd = main_root[0] != '\0' ? main_root : start_cwd;
+    int		i;
+
+    if (!find_git())
+	return;
+    for (i = 0; i < risk_n; ++i)
+    {
+	risk_T	*r = &risk[i];
+
+	r->files = path_exists(r->path) ? count_changes(r->path, r->live) : 0;
+	r->commits = count_commits(cwd, r);
+    }
 }
 
 #ifdef _WIN32
@@ -1906,6 +2287,8 @@ job_thread_fn(void *unused)
 	job_adopt(&job);
     else if (job.kind == JOB_REMOVE)
 	job_remove(&job);
+    else if (job.kind == JOB_INSPECT)
+	job_inspect();
 #ifdef _WIN32
     SetEvent(wake_event);
     return 0;
@@ -1940,6 +2323,8 @@ sup_pump_job(void)
 	    job_adopt(&job);
 	else if (job.kind == JOB_REMOVE)
 	    job_remove(&job);
+	else if (job.kind == JOB_INSPECT)
+	    job_inspect();
 	if (wake_event != NULL)
 	    SetEvent(wake_event);
     }
@@ -1956,6 +2341,8 @@ sup_pump_job(void)
 	    job_adopt(&job);
 	else if (job.kind == JOB_REMOVE)
 	    job_remove(&job);
+	else if (job.kind == JOB_INSPECT)
+	    job_inspect();
 	if (job_wr >= 0 && write(job_wr, &b, 1) < 0)
 	    ;
     }
@@ -1999,10 +2386,15 @@ finish_job(void)
     if (done.kind == JOB_ADD || done.kind == JOB_ADOPT)
     {
 	if (!done.ok)
+	{
+	    /* It stays on disk, for this or another aVim to restore. */
+	    if (done.kind == JOB_ADOPT)
+		drop_owner(done.path);
 	    err_to(done.req_id, done.err[0] != '\0' ? done.err
 		    : done.kind == JOB_ADOPT
 		    ? "aVim: could not restore the session"
 		    : "aVim: could not create the session");
+	}
 	else
 	{
 	    sup_sess_T	*s;
@@ -2010,7 +2402,14 @@ finish_job(void)
 	    if (main_root[0] == '\0')
 		snprintf(main_root, sizeof main_root, "%s", done.main_root);
 	    s = sup_slot();
-	    if (s == NULL)
+	    if (s == NULL && done.kind == JOB_ADOPT)
+	    {
+		/* A restored worktree has work in it, it is never removed
+		 * because it cannot be shown. */
+		drop_owner(done.path);
+		err_to(done.req_id, "aVim: too many sessions");
+	    }
+	    else if (s == NULL)
 	    {
 		sup_job_T	rm;
 
@@ -2045,7 +2444,14 @@ finish_job(void)
 		snprintf(s->accent, sizeof s->accent, "%s", done.accent);
 		snprintf(s->worktree, sizeof s->worktree, "%s", done.path);
 		snprintf(s->branch, sizeof s->branch, "%s", done.branch);
-		if (!sup_spawn(s))
+		s->restored = done.kind == JOB_ADOPT;
+		if (!sup_spawn(s) && done.kind == JOB_ADOPT)
+		{
+		    drop_owner(done.path);
+		    err_to(done.req_id, "aVim: could not restore the session");
+		    s->id = 0;
+		}
+		else if (!s->alive)
 		{
 		    sup_job_T	rm;
 
@@ -2063,8 +2469,8 @@ finish_job(void)
 		else
 		{
 		    write_owner(s->worktree);
-		    /* Created, with something to say about it. */
-		    if (done.kind == JOB_ADD && done.err[0] != '\0')
+		    /* Created or restored, with something to say about it. */
+		    if (done.err[0] != '\0')
 			err_to(done.req_id, done.err);
 		    if (done.kind == JOB_ADD)
 			sup_attach(s->id, 1);
@@ -2081,9 +2487,16 @@ finish_job(void)
     {
 	if (done.ok)
 	    stale_drop(done.new_id);
-	else if (done.err[0] != '\0')
+	if (done.err[0] != '\0')
+	{
 	    err_to(attached_id, done.err);
+	    /* Nothing is on the screen to show it once aVim is going. */
+	    if (quit_state == QUIT_EXIT || stop_loop)
+		report_add(done.err);
+	}
     }
+    else if (done.kind == JOB_INSPECT)
+	inspect_done();
     sup_pump_job();
 }
 
@@ -2321,24 +2734,31 @@ build_child_env(sup_sess_T *s)
     extern char	**environ;
     int		n = 0, i, j;
     char	**e;
-    char	*id, *name, *accent, *port, *tok, *leader;
+    char	*id, *name, *accent, *port, *tok, *leader, *state, *restore;
+    char	path[SUP_PATH + 32];
 
     while (environ[n] != NULL)
 	++n;
-    e = malloc((size_t)(n + 7) * sizeof(char *));
+    e = malloc((size_t)(n + 9) * sizeof(char *));
     id = malloc(64);
     name = malloc(SUP_NAME + 32);
     accent = malloc(64);
     port = malloc(64);
     tok = malloc(80);
     leader = malloc(64);
+    state = malloc(SUP_PATH + 64);
+    restore = malloc(64);
     if (e == NULL || id == NULL || name == NULL || accent == NULL
-	    || port == NULL || tok == NULL || leader == NULL)
+	    || port == NULL || tok == NULL || leader == NULL
+	    || state == NULL || restore == NULL)
     {
 	free(e); free(id); free(name); free(accent); free(port); free(tok);
-	free(leader);
+	free(leader); free(state); free(restore);
 	return NULL;
     }
+    state_path(s, path, sizeof path);
+    snprintf(state, SUP_PATH + 64, "AVIM_SESSION_STATE=%s", path);
+    snprintf(restore, 64, "AVIM_SESSION_RESTORE=%d", s->restored);
     snprintf(id, 64, "AVIM_SESSION_ID=%d", s->id);
     snprintf(name, SUP_NAME + 32, "AVIM_SESSION_NAME=%s", s->name);
     snprintf(accent, 64, "AVIM_SESSION_ACCENT=%s", s->accent);
@@ -2358,6 +2778,8 @@ build_child_env(sup_sess_T *s)
     e[j++] = port;
     e[j++] = tok;
     e[j++] = leader;
+    e[j++] = state;
+    e[j++] = restore;
     e[j] = NULL;
     return e;
 }
@@ -2783,6 +3205,12 @@ sup_note_death(sup_sess_T *s)
     if (s == NULL || !s->alive)
 	return;
     id = s->id;
+    /* Quitting all of aVim: a worktree goes only when the user said so and
+     * the session left on its own.  A crash or a kill keeps it. */
+    if (quit_state == QUIT_EXIT)
+	s->closing = s->doomed && s->left;
+    else if (quit_state != QUIT_NONE && id == quit_from)
+	quit_state = QUIT_NONE;
 #ifndef _WIN32
     /* The editor is already reaped.  Signal its group, not the pid: the pid
      * can be recycled, and the agent and shell still share the group. */
@@ -2866,10 +3294,15 @@ sup_note_death(sup_sess_T *s)
 	    drop_owner(s->worktree);
     }
     s->id = 0;
+    s->restored = 0;
+    s->reported = s->left = s->doomed = s->running = 0;
+    s->unsaved[0] = '\0';
     s->worktree[0] = '\0';
     s->accent[0] = '\0';
     s->branch[0] = '\0';
-    if (attached_id == id)
+    if (quit_state == QUIT_EXIT)
+	;	/* every session is leaving, none takes the screen */
+    else if (attached_id == id)
 	attach_other(id);
     else
 	sup_broadcast();
@@ -3043,6 +3476,65 @@ drop_owner(const char *path)
     remove(owner);
 }
 
+/* Make the worktree "path" ours.  Returns 0 when another aVim that runs has
+ * it.  A lock in the git directory keeps two that start together apart. */
+    static int
+claim_session(const char *path)
+{
+    char	name[SUP_PATH + 32];
+    char	dir[SUP_PATH];
+    int		ok = 0;
+#ifdef _WIN32
+    HANDLE	lock = INVALID_HANDLE_VALUE;
+    int		tries;
+#else
+    int		lock;
+    struct flock	fl;
+#endif
+
+    snprintf(name, sizeof name, "%s/avim.lock", git_common);
+#ifdef _WIN32
+    for (tries = 0; tries < 100; ++tries)
+    {
+	lock = CreateFileA(name, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	if (lock != INVALID_HANDLE_VALUE)
+	    break;
+	Sleep(20);
+    }
+#else
+    lock = open(name, O_CREAT | O_RDWR, 0644);
+    if (lock >= 0)
+    {
+	set_cloexec(lock);
+	memset(&fl, 0, sizeof fl);
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	while (fcntl(lock, F_SETLKW, &fl) < 0 && errno == EINTR)
+	    ;
+    }
+#endif
+    if (!owner_alive(path))
+    {
+	dirname_of(path, dir, sizeof dir);
+#ifdef _WIN32
+	CreateDirectoryA(dir, NULL);
+#else
+	mkdir(dir, 0755);
+#endif
+	write_owner(path);
+	ok = 1;
+    }
+#ifdef _WIN32
+    if (lock != INVALID_HANDLE_VALUE)
+	CloseHandle(lock);
+#else
+    if (lock >= 0)
+	close(lock);
+#endif
+    return ok;
+}
+
     static void
 stale_drop(int id)
 {
@@ -3154,6 +3646,45 @@ path_inside(const char *inner, const char *outer)
     return inner[i] == '\0' || inner[i] == '/' || inner[i] == '\\';
 }
 
+/* The last part of "path" when it is "session-<id>" in a "*.sessions"
+ * directory. */
+    static int
+is_session_path(const char *path, int id)
+{
+    char	dir[SUP_PATH];
+    char	base[256];
+    char	want[32];
+    size_t	n;
+
+    snprintf(want, sizeof want, "session-%d", id);
+    basename_of(path, base, sizeof base);
+    if (strcmp(base, want) != 0)
+	return 0;
+    dirname_of(path, dir, sizeof dir);
+    n = strlen(dir);
+    return n > 9 && strcmp(dir + n - 9, ".sessions") == 0;
+}
+
+/* The repository was moved: the record of session "id" still has the old
+ * path, where there is nothing now. */
+    static int
+marks_find_moved(const char *marks, int id, char *branch, size_t blen)
+{
+    char	name[SUP_NAME];
+    char	wt[SUP_PATH];
+    const char	*p = marks;
+
+    if (p == NULL)
+	return 0;
+    while (marks_next(&p, name, sizeof name, wt, sizeof wt))
+	if (is_session_path(wt, id) && !path_exists(wt))
+	{
+	    snprintf(branch, blen, "%s", name);
+	    return 1;
+	}
+    return 0;
+}
+
     static void
 stale_add(const char *dir, int id)
 {
@@ -3176,8 +3707,16 @@ stale_add(const char *dir, int id)
     stale[stale_n].pending = 1;
     snprintf(stale[stale_n].path, sizeof stale[stale_n].path, "%s", path);
     if (!marks_find(stale_marks, path, stale[stale_n].branch,
+					    sizeof stale[stale_n].branch)
+	    && !marks_find_moved(stale_marks, id, stale[stale_n].branch,
 					    sizeof stale[stale_n].branch))
 	default_branch(stale[stale_n].branch, sizeof stale[stale_n].branch, id);
+    {
+	char	marker[SUP_PATH + 16];
+
+	snprintf(marker, sizeof marker, "%s.removing", path);
+	stale[stale_n].partial = path_exists(marker) && path_exists(path);
+    }
     ++stale_n;
 }
 
@@ -3247,6 +3786,7 @@ scan_stale(void)
     stale_n = 0;
     stale_answered = 0;
     stale_msg[0] = '\0';
+    sess_dir[0] = '\0';
     if (resolve_main(start_cwd, root, sizeof root, common, sizeof common,
 						    err, sizeof err) != 0)
 	return;
@@ -3255,6 +3795,8 @@ scan_stale(void)
     dirname_of(root, parent, sizeof parent);
     basename_of(root, base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%s.sessions", parent, base);
+    snprintf(sess_dir, sizeof sess_dir, "%s", dir);
+    snprintf(git_common, sizeof git_common, "%s", common);
     stale_marks = marks_read(start_cwd);
     scan_names(dir, dir);
     /* The branches are in the git directory shared by every worktree.  The
@@ -3272,11 +3814,34 @@ scan_stale(void)
 	while (marks_next(&p, branch, sizeof branch, wt, sizeof wt))
 	    if (strncmp(wt, dir, n) == 0 && wt[n] == '/')
 		stale_consider(dir, wt + n + 1);
+	    else if (path_exists(wt))
+	    {
+		/* The repository was renamed, the worktree stayed. */
+		char	other[SUP_PATH];
+		char	last[256];
+		size_t	len;
+
+		dirname_of(wt, other, sizeof other);
+		basename_of(wt, last, sizeof last);
+		len = strlen(other);
+		if (len > 9 && strcmp(other + len - 9, ".sessions") == 0)
+		    stale_consider(other, last);
+	    }
     }
     free(stale_marks);
     stale_marks = NULL;
     if (stale_n == 0)
 	return;
+    /* In the order of the numbers, not the one of the directory. */
+    for (i = 1; i < stale_n; ++i)
+    {
+	stale_T	v = stale[i];
+	int	b;
+
+	for (b = i; b > 0 && stale[b - 1].id > v.id; --b)
+	    stale[b] = stale[b - 1];
+	stale[b] = v;
+    }
     u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u, "STALE\n");
     for (i = 0; i < stale_n && u + SUP_NAME + 32 < sizeof stale_msg; ++i)
     {
@@ -3284,120 +3849,76 @@ scan_stale(void)
 
 	session_name(name, sizeof name, stale[i].id, stale[i].branch);
 	u += (size_t)snprintf(stale_msg + u, sizeof stale_msg - u,
-		"%d\t%s\n", stale[i].id, name);
+		"%d\t%s%s\n", stale[i].id, name,
+		stale[i].partial ? " (partly removed)" : "");
     }
     if (u + 5 < sizeof stale_msg)
 	snprintf(stale_msg + u, sizeof stale_msg - u, "END\n");
 }
 
+/* The session of "L" when it is Session 1 and may answer for the ones that
+ * were left on disk. */
     static int
-spawn_existing(int id, const char *accent, const char *path, const char *branch)
+stale_asker(sup_link_T *L)
 {
-    sup_sess_T	*s = sup_slot();
+    if (L->idx < 0 || stale_answered)
+	return 0;
+    return sess[L->idx].alive && sess[L->idx].id == 1;
+}
 
-    if (s == NULL || id < 2)
-	return 0;
-    memset(s, 0, sizeof *s);
-    s->id = id;
-    s->link = -1;
-#ifdef _WIN32
-    s->p.in_write = NULL;
-    s->p.out_read = NULL;
-    s->p.proc = NULL;
-    s->p.job = NULL;
-    s->p.conpty = NULL;
-#else
-    s->p.master = -1;
-    s->p.pid = -1;
-#endif
-    session_name(s->name, sizeof s->name, id, branch);
-    snprintf(s->accent, sizeof s->accent, "%s", accent);
-    snprintf(s->worktree, sizeof s->worktree, "%s", path);
-    snprintf(s->branch, sizeof s->branch, "%s", branch);
-    if (!sup_spawn(s))
+/* Claim a session that was left on disk and queue "kind" for it. */
+    static void
+stale_job(int i, int kind)
+{
+    sup_job_T	j;
+
+    if (!claim_session(stale[i].path))
     {
-	s->id = 0;
-	s->alive = 0;
-	return 0;
+	char	msg[SUP_NAME + 64];
+	char	name[SUP_NAME];
+
+	session_name(name, sizeof name, stale[i].id, stale[i].branch);
+	snprintf(msg, sizeof msg, "aVim: %s is open in another aVim", name);
+	stale[i].pending = 0;
+	err_to(1, msg);
+	return;
     }
-    write_owner(path);
-    stale_drop(id);
-    return 1;
+    memset(&j, 0, sizeof j);
+    j.kind = kind;
+    j.req_id = 1;
+    j.new_id = stale[i].id;
+    if (kind == JOB_ADOPT)
+	pick_accent(j.accent, sizeof j.accent);
+    snprintf(j.cwd, sizeof j.cwd, "%s", start_cwd);
+    snprintf(j.path, sizeof j.path, "%s", stale[i].path);
+    snprintf(j.branch, sizeof j.branch, "%s", stale[i].branch);
+    enqueue_job(&j);
 }
 
     static void
 cmd_restore(sup_link_T *L)
 {
-    sup_sess_T	*s;
-    int		i, any = 0;
+    int		i;
 
-    if (L->idx < 0 || stale_answered)
-	return;
-    s = &sess[L->idx];
-    if (!s->alive || s->id != 1)
+    if (!stale_asker(L))
 	return;
     stale_answered = 1;
     for (i = 0; i < stale_n; ++i)
-    {
-	if (!stale[i].pending)
-	    continue;
-	if (path_exists(stale[i].path))
-	{
-	    char	accent[16];
-
-	    pick_accent(accent, sizeof accent);
-	    if (!spawn_existing(stale[i].id, accent, stale[i].path,
-							stale[i].branch))
-		err_to(1, "aVim: could not restore the session");
-	    else
-		any = 1;
-	}
-	else
-	{
-	    sup_job_T	j;
-
-	    memset(&j, 0, sizeof j);
-	    j.kind = JOB_ADOPT;
-	    j.req_id = 1;
-	    j.new_id = stale[i].id;
-	    pick_accent(j.accent, sizeof j.accent);
-	    snprintf(j.cwd, sizeof j.cwd, "%s", start_cwd);
-	    snprintf(j.path, sizeof j.path, "%s", stale[i].path);
-	    snprintf(j.branch, sizeof j.branch, "%s", stale[i].branch);
-	    enqueue_job(&j);
-	}
-    }
-    if (any)
-	sup_broadcast();
+	if (stale[i].pending)
+	    stale_job(i, JOB_ADOPT);
 }
 
     static void
 cmd_discard(sup_link_T *L)
 {
-    sup_sess_T	*s;
     int		i;
 
-    if (L->idx < 0 || stale_answered)
-	return;
-    s = &sess[L->idx];
-    if (!s->alive || s->id != 1)
+    if (!stale_asker(L))
 	return;
     stale_answered = 1;
     for (i = 0; i < stale_n; ++i)
-    {
-	sup_job_T	j;
-
-	if (!stale[i].pending)
-	    continue;
-	memset(&j, 0, sizeof j);
-	j.kind = JOB_REMOVE;
-	j.req_id = 1;
-	j.new_id = stale[i].id;
-	snprintf(j.cwd, sizeof j.cwd, "%s", start_cwd);
-	snprintf(j.path, sizeof j.path, "%s", stale[i].path);
-	snprintf(j.branch, sizeof j.branch, "%s", stale[i].branch);
-	enqueue_job(&j);
-    }
+	if (stale[i].pending)
+	    stale_job(i, JOB_REMOVE);
 }
 
     static void
@@ -3518,6 +4039,504 @@ cmd_exec(sup_link_T *L, const char *arg)
     exec_session = s->id;
 }
 
+/* --- quitting all of aVim ------------------------------------------------ */
+
+/* Milliseconds since this process first asked. */
+    static long
+sup_now(void)
+{
+#ifdef _WIN32
+    static DWORD	start;
+    static int		set;
+
+    if (!set)
+    {
+	start = GetTickCount();
+	set = 1;
+    }
+    return (long)(GetTickCount() - start);
+#else
+    static time_t	start;
+    struct timeval	tv;
+
+    gettimeofday(&tv, NULL);
+    if (start == 0)
+	start = tv.tv_sec;
+    return (long)(tv.tv_sec - start) * 1000 + tv.tv_usec / 1000;
+#endif
+}
+
+    static void
+report_add(const char *msg)
+{
+    size_t	u = strlen(exit_report);
+
+    if (u + strlen(msg) + 3 < sizeof exit_report)
+	snprintf(exit_report + u, sizeof exit_report - u, "%s\r\n", msg);
+}
+
+/* Print what has to be known once the terminal is the user's again. */
+    static void
+report_print(void)
+{
+    if (exit_report[0] != '\0')
+	host_write_all(exit_report, strlen(exit_report));
+}
+
+    static void
+quit_put(int id, const char *word)
+{
+    char	seq[32];
+
+    snprintf(seq, sizeof seq, "%d", quit_seq);
+    link_put(link_of(sup_find(id)), word, seq);
+}
+
+/* Every session with a link has answered. */
+    static int
+all_reported(void)
+{
+    int		i;
+
+    for (i = 0; i < SUP_MAX; ++i)
+	if (sess[i].alive && !sess[i].reported)
+	    return 0;
+    return 1;
+}
+
+    static void
+quit_ask(void)
+{
+    int		i;
+
+    quit_state = QUIT_ASK;
+    quit_until = sup_now() + SUP_WAIT_REPORT;
+    for (i = 0; i < SUP_MAX; ++i)
+    {
+	if (!sess[i].alive)
+	    continue;
+	sess[i].reported = 0;
+	sess[i].unsaved[0] = '\0';
+	quit_put(sess[i].id, "PREPARE");
+    }
+}
+
+    static void
+risk_add(int id, const char *path, const char *branch)
+{
+    risk_T	*r;
+
+    if (risk_n >= SUP_MAX)
+	return;
+    r = &risk[risk_n++];
+    memset(r, 0, sizeof *r);
+    r->id = id;
+    r->files = r->commits = -1;
+    snprintf(r->path, sizeof r->path, "%s", path);
+    snprintf(r->branch, sizeof r->branch, "%s", branch);
+    session_name(r->name, sizeof r->name, id, branch);
+}
+
+    static void
+inspect_start(void)
+{
+    sup_job_T	j;
+
+    memset(&j, 0, sizeof j);
+    j.kind = JOB_INSPECT;
+    inspecting = 1;
+    enqueue_job(&j);
+}
+
+/* Fill "risk" with the running sessions, in the order of their numbers, and
+ * have git look at them.  Session 1 is never deleted, it is listed for what
+ * it has not written. */
+    static void
+quit_inspect(int state)
+{
+    int		i, a;
+
+    if (inspecting)
+	return;		/* quit_tick() tries again */
+    quit_state = state;
+    risk_n = 0;
+    for (i = 0; i < SUP_MAX; ++i)
+    {
+	sup_sess_T	*s = &sess[i];
+
+	if (!s->alive)
+	    continue;
+	risk_add(s->id, s->worktree, s->branch);
+	risk[risk_n - 1].live = 1;
+	risk[risk_n - 1].running = s->running;
+	risk[risk_n - 1].noreply = !s->reported;
+	snprintf(risk[risk_n - 1].unsaved, SUP_UNSAVED, "%s", s->unsaved);
+    }
+    for (a = 1; a < risk_n; ++a)
+    {
+	risk_T	v = risk[a];
+
+	for (i = a; i > 0 && risk[i - 1].id > v.id; --i)
+	    risk[i] = risk[i - 1];
+	risk[i] = v;
+    }
+    inspect_start();
+}
+
+/* One row for each entry of "risk": id, name, files, commits, whether the
+ * agent runs, whether it did not answer, then the unsaved names. */
+    static void
+info_build(const char *head)
+{
+    size_t	u;
+    int		i;
+
+    u = (size_t)snprintf(info_msg, sizeof info_msg, "%s\n", head);
+    for (i = 0; i < risk_n; ++i)
+    {
+	risk_T	*r = &risk[i];
+	int	w;
+
+	/* Room for "END" stays. */
+	w = snprintf(info_msg + u, sizeof info_msg - 8 - u,
+		"%d\t%s\t%ld\t%ld\t%d\t%d%s%s\n", r->id, r->name,
+		r->id > 1 ? r->files : 0, r->id > 1 ? r->commits : 0,
+		r->running, r->noreply,
+		r->unsaved[0] != '\0' ? "\t" : "", r->unsaved);
+	if (w < 0 || (size_t)w >= sizeof info_msg - 8 - u)
+	{
+	    info_msg[u] = '\0';
+	    break;
+	}
+	u += (size_t)w;
+    }
+    snprintf(info_msg + u, sizeof info_msg - u, "END\n");
+}
+
+/* Whether a delete would now lose something the dialog did not show. */
+    static int
+risk_grew(void)
+{
+    int		i, k;
+
+    for (i = 0; i < risk_n; ++i)
+    {
+	if (risk[i].id <= 1)
+	    continue;
+	for (k = 0; k < shown_n; ++k)
+	    if (shown[k].id == risk[i].id)
+		break;
+	if (k == shown_n || risk[i].files > shown[k].files
+		|| risk[i].commits > shown[k].commits
+		|| (risk[i].files < 0 && shown[k].files >= 0)
+		|| (risk[i].commits < 0 && shown[k].commits >= 0))
+	    return 1;
+    }
+    return 0;
+}
+
+    static void
+quit_show(int changed)
+{
+    char	head[64];
+    int		i;
+
+    for (i = 0; i < risk_n; ++i)
+    {
+	shown[i].id = risk[i].id;
+	shown[i].files = risk[i].files;
+	shown[i].commits = risk[i].commits;
+    }
+    shown_n = risk_n;
+    snprintf(head, sizeof head, "QUITINFO %d %d", quit_seq, changed);
+    info_build(head);
+    quit_state = QUIT_SHOWN;
+    /* A session made in the meantime may have taken the screen. */
+    if (attached_id != quit_from)
+	sup_attach(quit_from, 1);
+    link_want_info(link_of(sup_find(quit_from)));
+}
+
+/* Tell every session to leave.  "doomed" is set for those whose worktree the
+ * user agreed to delete. */
+    static void
+quit_exit(void)
+{
+    int		i, k;
+    char	names[SUP_REPORT / 2];
+    size_t	u = 0;
+    int		kept = 0;
+
+    quit_state = QUIT_EXIT;
+    quit_until = sup_now() + SUP_WAIT_EXIT;
+    names[0] = '\0';
+    for (i = 0; i < SUP_MAX; ++i)
+    {
+	sup_sess_T	*s = &sess[i];
+
+	if (!s->alive)
+	    continue;
+	s->left = 0;
+	s->doomed = 0;
+	if (quit_delete && s->id > 1)
+	    for (k = 0; k < risk_n; ++k)
+		if (risk[k].id == s->id && !risk[k].noreply)
+		    s->doomed = 1;
+	if (s->id > 1 && !s->doomed)
+	{
+	    ++kept;
+	    if (u + strlen(s->name) + 3 < sizeof names)
+		u += (size_t)snprintf(names + u, sizeof names - u, "%s%s",
+					u > 0 ? ", " : "", s->name);
+	}
+    }
+    if (kept > 0)
+    {
+	char	msg[SUP_REPORT];
+
+	snprintf(msg, sizeof msg, "aVim: kept the worktree of %s.  "
+		    "Start aVim in this repository to restore.", names);
+	report_add(msg);
+    }
+    /* Session 1 has nothing to restore next to. */
+    if (quit_delete && kept == 0 && sess_dir[0] != '\0')
+    {
+	char	name[SUP_PATH + 32];
+
+	snprintf(name, sizeof name, "%s/session-1.state", sess_dir);
+	remove(name);
+    }
+    for (i = 0; i < SUP_MAX; ++i)
+	if (sess[i].alive)
+	    quit_put(sess[i].id, "EXIT");
+}
+
+/* A session that does not leave is stopped.  It keeps its worktree. */
+    static void
+quit_kill(void)
+{
+    int		i;
+
+    for (i = 0; i < SUP_MAX; ++i)
+    {
+	if (!sess[i].alive)
+	    continue;
+	if (sess[i].id > 1 && sess[i].doomed)
+	{
+	    char	msg[SUP_NAME + 96];
+
+	    snprintf(msg, sizeof msg,
+		    "aVim: %s did not quit, its worktree was kept",
+		    sess[i].name);
+	    report_add(msg);
+	}
+	sess[i].doomed = 0;
+	sess[i].left = 0;
+#ifdef _WIN32
+	if (sess[i].p.proc != NULL)
+	    TerminateProcess(sess[i].p.proc, 1);
+#else
+	if (sess[i].p.pid > 0)
+	    kill_pid(sess[i].p.pid, SIGKILL);
+#endif
+    }
+}
+
+/* Move the quit on.  Called on every turn of the main loop. */
+    static void
+quit_tick(void)
+{
+    int		busy = job_live || q_count > 0;
+    int		late = sup_now() >= quit_until;
+    int		i, linked = 1;
+
+    switch (quit_state)
+    {
+	case QUIT_WAIT:
+	    for (i = 0; i < SUP_MAX; ++i)
+		if (sess[i].alive && sess[i].link < 0)
+		    linked = 0;
+	    if ((!busy && linked) || late)
+		quit_ask();
+	    break;
+	case QUIT_ASK:
+	    if (all_reported() || late)
+		quit_inspect(QUIT_INSPECT);
+	    break;
+	case QUIT_SAVE:
+	    if (all_reported())
+	    {
+		quit_put(quit_from, "QUITSAVED");
+		quit_state = QUIT_SHOWN;
+	    }
+	    else if (late)
+	    {
+		link_put(link_of(sup_find(quit_from)), "QUITFAIL",
+			"a session did not answer");
+		quit_state = QUIT_NONE;
+	    }
+	    break;
+	case QUIT_EXIT:
+	    if (late)
+	    {
+		quit_kill();
+		quit_until = sup_now() + SUP_WAIT_EXIT;
+	    }
+	    break;
+    }
+}
+
+/* How long the main loop may sleep, in milliseconds, -1 for no limit. */
+    static int
+quit_timeout(void)
+{
+    return quit_state == QUIT_NONE || quit_state == QUIT_SHOWN
+	    || quit_state == QUIT_INSPECT || quit_state == QUIT_CHECK ? -1 : 50;
+}
+
+    static void
+inspect_done(void)
+{
+    inspecting = 0;
+    if (quit_state == QUIT_INSPECT)
+	quit_show(0);
+    else if (quit_state == QUIT_CHECK)
+    {
+	/* A session that started while the dialog was up has not answered. */
+	if (risk_grew())
+	    quit_show(1);
+	else
+	    quit_exit();
+    }
+    else if (stale_asked)
+    {
+	sup_sess_T	*s = sup_find(1);
+
+	info_build("STALEINFO");
+	link_want_info(link_of(s));
+    }
+    stale_asked = 0;
+}
+
+/* "STALEINFO": what deleting the sessions on disk would lose. */
+    static void
+cmd_staleinfo(sup_link_T *L)
+{
+    int		i;
+
+    if (!stale_asker(L) || inspecting || quit_state != QUIT_NONE)
+	return;
+    risk_n = 0;
+    for (i = 0; i < stale_n; ++i)
+	if (stale[i].pending)
+	    risk_add(stale[i].id, stale[i].path, stale[i].branch);
+    stale_asked = 1;
+    inspect_start();
+}
+
+/* The lines of a quit: "QUIT", then, with the number of this quit,
+ * "REPORT", "QUITSAVE", "SAVED", "QUITGO", "QUITCANCEL".  "BYE" is the last
+ * a session says. */
+    static int
+cmd_quit(sup_link_T *L, char *line)
+{
+    sup_sess_T	*s;
+    char	*arg = strchr(line, ' ');
+    int		seq, i;
+
+    if (L->idx < 0 || !sess[L->idx].alive)
+	return 0;
+    s = &sess[L->idx];
+    seq = arg == NULL ? 0 : atoi(arg + 1);
+    if (arg != NULL)
+	arg = strchr(arg + 1, ' ');
+
+    if (strcmp(line, "BYE") == 0)
+	s->left = 1;
+    else if (strcmp(line, "QUIT") == 0)
+    {
+	if (quit_state == QUIT_EXIT)
+	    return 1;
+	quit_from = s->id;
+	++quit_seq;
+	quit_state = QUIT_WAIT;
+	quit_until = sup_now() + SUP_WAIT_JOBS;
+    }
+    else if (strncmp(line, "REPORT ", 7) == 0)
+    {
+	if (seq == quit_seq && arg != NULL)
+	{
+	    char	*names = strchr(arg + 1, '\t');
+
+	    s->running = atoi(arg + 1);
+	    snprintf(s->unsaved, sizeof s->unsaved, "%s",
+					names != NULL ? names + 1 : "");
+	    s->reported = 1;
+	}
+    }
+    else if (strncmp(line, "SAVED ", 6) == 0)
+    {
+	if (seq == quit_seq && quit_state == QUIT_SAVE && arg != NULL)
+	{
+	    if (atoi(arg + 1) != 0)
+	    {
+		s->unsaved[0] = '\0';
+		s->reported = 1;
+	    }
+	    else
+	    {
+		char	msg[400];
+		char	*why = strchr(arg + 1, ' ');
+
+		snprintf(msg, sizeof msg, "%s: %.200s", s->name,
+				why != NULL ? why + 1 : "could not be saved");
+		link_put(link_of(sup_find(quit_from)), "QUITFAIL", msg);
+		quit_state = QUIT_NONE;
+	    }
+	}
+    }
+    else if (strncmp(line, "QUITSAVE ", 9) == 0)
+    {
+	if (seq == quit_seq && s->id == quit_from && quit_state == QUIT_SHOWN)
+	{
+	    quit_state = QUIT_SAVE;
+	    quit_until = sup_now() + SUP_WAIT_SAVE;
+	    for (i = 0; i < SUP_MAX; ++i)
+	    {
+		if (!sess[i].alive)
+		    continue;
+		if (sess[i].id != quit_from && sess[i].unsaved[0] != '\0')
+		{
+		    sess[i].reported = 0;
+		    quit_put(sess[i].id, "SAVE");
+		}
+		else
+		    sess[i].reported = 1;
+	    }
+	}
+    }
+    else if (strncmp(line, "QUITGO ", 7) == 0)
+    {
+	if (seq == quit_seq && s->id == quit_from && quit_state == QUIT_SHOWN
+							&& arg != NULL)
+	{
+	    quit_delete = strcmp(arg + 1, "delete") == 0;
+	    if (quit_delete)
+		quit_inspect(QUIT_CHECK);
+	    else
+		quit_exit();
+	}
+    }
+    else if (strncmp(line, "QUITCANCEL ", 11) == 0)
+    {
+	if (seq == quit_seq && s->id == quit_from && quit_state != QUIT_EXIT)
+	    quit_state = QUIT_NONE;
+    }
+    else
+	return 0;
+    return 1;
+}
+
     static void
 sup_on_line(sup_link_T *L, char *line)
 {
@@ -3548,8 +4567,15 @@ sup_on_line(sup_link_T *L, char *line)
 	link_want_table(L);
 	return;
     }
+    if (cmd_quit(L, line))
+	return;
     if (strncmp(line, "CREATE ", 7) == 0)
-	cmd_create(L, line + 7);
+    {
+	if (quit_state == QUIT_NONE)
+	    cmd_create(L, line + 7);
+	else
+	    link_want_err(L, "aVim: quitting, no new session now");
+    }
     else if (strncmp(line, "ATTACH ", 7) == 0)
 	cmd_attach(L, line + 7);
     else if (strcmp(line, "CLOSE") == 0)
@@ -3558,6 +4584,8 @@ sup_on_line(sup_link_T *L, char *line)
 	cmd_restore(L);
     else if (strcmp(line, "DISCARD") == 0)
 	cmd_discard(L);
+    else if (strcmp(line, "STALEINFO") == 0)
+	cmd_staleinfo(L);
     else if (strcmp(line, "SYNC") == 0)
 	link_want_table(L);
     else if (strncmp(line, "EXEC ", 5) == 0)
@@ -4361,6 +5389,7 @@ parent_unix(int argc, char **argv)
 	int		pr;
 	sup_sess_T	*as;
 
+	quit_tick();
 	pull_attached();
 	sync_timeout();
 	flush_output();
@@ -4397,7 +5426,7 @@ parent_unix(int argc, char **argv)
 	    struct timeval	*tvp = NULL;
 
 	    /* A held frame wakes the wait so a missing end marker can time out. */
-	    if (sync_on)
+	    if (sync_on || quit_timeout() >= 0)
 	    {
 		tv.tv_sec = 0;
 		tv.tv_usec = 50000;
@@ -4502,6 +5531,7 @@ parent_unix(int argc, char **argv)
 	    sup_note_death(&sess[i]);
     drain_jobs();
     raw_leave();
+    report_print();
     if (listen_fd >= 0)
 	close(listen_fd);
     if (exec_cmd[0] != '\0')
@@ -4733,6 +5763,14 @@ sup_spawn(sup_sess_T *s)
 	snprintf(port, sizeof port, "%lu", (unsigned long)GetCurrentProcessId());
 	SetEnvironmentVariableA("AVIM_SESSION_LEADER", port);
     }
+    {
+	char	path[SUP_PATH + 32];
+
+	state_path(s, path, sizeof path);
+	SetEnvironmentVariableA("AVIM_SESSION_STATE", path);
+	SetEnvironmentVariableA("AVIM_SESSION_RESTORE",
+						s->restored ? "1" : "0");
+    }
     (void)env;
     memset(&pi, 0, sizeof pi);
     ok = CreateProcessA(exe_path, cmd, NULL, NULL, FALSE,
@@ -4744,6 +5782,8 @@ sup_spawn(sup_sess_T *s)
     SetEnvironmentVariableA("AVIM_SESSION_PORT", NULL);
     SetEnvironmentVariableA("AVIM_SESSION_TOKEN", NULL);
     SetEnvironmentVariableA("AVIM_SESSION_LEADER", NULL);
+    SetEnvironmentVariableA("AVIM_SESSION_STATE", NULL);
+    SetEnvironmentVariableA("AVIM_SESSION_RESTORE", NULL);
     DeleteProcThreadAttributeList(si.lpAttributeList);
     free(si.lpAttributeList);
     free(cmd);
@@ -5109,6 +6149,7 @@ parent_win(int argc, char **argv)
 	int	nw = 0;
 	DWORD	wr;
 
+	quit_tick();
 	pull_attached();
 	sync_timeout();
 	flush_output();
@@ -5140,7 +6181,8 @@ parent_win(int argc, char **argv)
 	/* Output, keys, a socket and an exit each have a handle, so the wait
 	 * does not run on a timer.  The timeout only covers a socket event
 	 * that was consumed with no data left to take. */
-	wr = WaitForMultipleObjects(nw, wait, FALSE, sync_on ? 50 : 500);
+	wr = WaitForMultipleObjects(nw, wait, FALSE,
+				sync_on || quit_timeout() >= 0 ? 50 : 500);
 	if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED)
 	    continue;
 	if (wr >= WAIT_OBJECT_0 && wr < WAIT_OBJECT_0 + (DWORD)nw)
@@ -5194,6 +6236,7 @@ parent_win(int argc, char **argv)
 	if (con_out_cp != 0)
 	    SetConsoleOutputCP(con_out_cp);
     }
+    report_print();
     if (win_listen != INVALID_SOCKET)
 	closesocket(win_listen);
     SetEvent(exit_event);

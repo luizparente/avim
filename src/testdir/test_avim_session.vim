@@ -506,10 +506,16 @@ func Test_avim_session_file_cursor()
     call term_sendkeys(buf, "\<Esc>")
     call s:AssertCursor(buf, 1)
 
-    " Showing the terminal goes there, hiding it goes back to the file.
+    " Hiding and showing the terminal leaves the cursor on the file.  In the
+    " terminal there is none, and hiding it from there goes back to the file.
+    let file = s:Find(buf, 'CHANGED')
     call term_sendkeys(buf, ' t')
     call s:AssertCursor(buf, 1)
     call term_sendkeys(buf, ' t')
+    call WaitForAssert({-> assert_match('\$', s:Screen(buf))}, 10000)
+    call s:AssertCursor(buf, 1)
+    call WaitForAssert({-> assert_equal(file[0], term_getcursor(buf)[0])}, 10000)
+    call term_sendkeys(buf, "\<Tab>")
     call s:AssertCursor(buf, 0)
     call term_sendkeys(buf, ' t')
     call s:AssertCursor(buf, 1)
@@ -740,7 +746,9 @@ func Test_avim_session_dialog_border_not_grey()
     call term_sendkeys(buf, "jj \<Del>")
     call WaitForAssert({-> assert_match('about to be deleted', s:Screen(buf))}, 10000)
 
-    " The dialog is over the Main Panel, which does not have the cursor.
+    " The dialog is over the Main Panel, which does not have the cursor.  Its
+    " last corner is drawn last.
+    call WaitForAssert({-> assert_match("\u256f", s:Screen(buf))}, 10000)
     let [top, left] = s:Find(buf, "\u256d")
     let right = s:Find(buf, "\u256e")[1]
     let bottom = s:Find(buf, "\u2570")[0]
@@ -1627,9 +1635,10 @@ func Test_avim_session_name_dialog()
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
     call term_sendkeys(buf, "\<C-\>\<C-N>:newsession\<CR>")
-    call WaitForAssert({-> assert_match('New session', s:Screen(buf))}, 10000)
+    " the buttons are drawn last, the dialog is all there with them
+    call WaitForAssert({-> assert_match('Create      Cancel', s:Screen(buf))}, 10000)
+    call assert_match('New session', s:Screen(buf))
     call assert_match('Session name (also its git branch)', s:Screen(buf))
-    call assert_match('Create      Cancel', s:Screen(buf))
 
     " each refused name leaves the dialog there, with the reason
     for [typed, reason] in [
@@ -1675,9 +1684,10 @@ func Test_avim_session_name_dialog()
 
     " closing it removes the branch and the record with it
     call term_sendkeys(buf, ":closesession\<CR>")
+    " a frame can be read while it is drawn, wait for each part
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
-    call assert_match('branch will be deleted:', s:Screen(buf))
-    call assert_match('│ fix/100%-done ', s:Screen(buf))
+    call WaitForAssert({-> assert_match('branch will be deleted:', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('│ fix/100%-done ', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, 'y')
     call WaitForAssert({-> assert_true(!isdirectory(wt) && s:BranchGone(repo, 'fix/100%-done'))}, 10000)
     call assert_equal('', system('git -C ' .. shellescape(repo)
@@ -1718,7 +1728,11 @@ func Test_avim_session_stale_named()
       let buf = s:Start(repo)
       call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
       call assert_match('topic/login', s:Screen(buf), msg)
-      call term_sendkeys(buf, answer)
+      if answer == 'y'
+        call term_sendkeys(buf, answer)
+      else
+        call s:DeleteStale(buf)
+      endif
       call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
       if answer == 'y'
         call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
@@ -1753,7 +1767,7 @@ func Test_avim_session_stale_renamed()
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
     call assert_match('Session 2', s:Screen(buf))
-    call term_sendkeys(buf, 'n')
+    call s:DeleteStale(buf)
     call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
     call assert_false(s:BranchGone(repo, 'kept'))
     call assert_false(s:BranchGone(repo, 'copy'))
@@ -1813,6 +1827,14 @@ func s:Start(repo, ...)
         \ term_rows: 24,
         \ term_cols: 100,
         \ })
+endfunc
+
+" Answer the dialog at startup with "Delete...", and confirm it.
+func s:DeleteStale(buf)
+  call term_sendkeys(a:buf, 'd')
+  call WaitForAssert({-> assert_match('Delete these sessions?', s:Screen(a:buf))}, 10000)
+  " The focus starts on Cancel.
+  call term_sendkeys(a:buf, "\<S-Tab>\<CR>")
 endfunc
 
 func s:Screen(buf)
@@ -1914,7 +1936,7 @@ func Test_avim_session_hangup_keeps()
     call assert_false(s:BranchGone(repo, 'feature-2'))
     let again = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
-    call term_sendkeys(again, 'n')
+    call s:DeleteStale(again)
     call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
   finally
     if again > 0
@@ -1954,7 +1976,7 @@ func Test_avim_session_term_keeps()
     call assert_false(s:BranchGone(repo, 'feature-2'))
     let again = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(again))}, 20000)
-    call term_sendkeys(again, 'n')
+    call s:DeleteStale(again)
     call WaitForAssert({-> assert_false(isdirectory(wt))}, 10000)
     call assert_true(isdirectory(repo))
   finally
@@ -2005,7 +2027,7 @@ func Test_avim_session_worktree()
   endtry
 endfunc
 
-" A leftover worktree is offered at startup.  No removes it.
+" A leftover worktree is offered at startup.  Nothing is deleted by one key.
 func Test_avim_session_stale_dialog()
   if &columns < 40 || &lines < 16
     throw 'Skipped: screen too small'
@@ -2019,11 +2041,39 @@ func Test_avim_session_stale_dialog()
   let text = join(getbufline(winbufnr(avim#session#StalePopup()), 1, '$'), "\n")
   call assert_match('Stale sessions', text)
   call assert_match('Session 2', text)
-  call assert_match('Yes', text)
-  call assert_match('No', text)
-  call feedkeys("\<Right>\<CR>", 'xt')
-  call assert_false(avim#session#StaleOpen())
+  call assert_match('Restore    Keep for later    Delete\.\.\.', text)
+  " <Esc>, "n" and "l" keep the sessions, nothing is sent
+  for key in ["\<Esc>", 'n', 'l']
+    call avim#session#Reset()
+    call avim#session#Feed('STALE')
+    call avim#session#Feed("2\tSession 2")
+    call avim#session#Feed('END')
+    call feedkeys(key, 'xt')
+    call assert_false(avim#session#StaleOpen())
+    call assert_equal('', avim#session#LastCmd())
+  endfor
+  " "Delete..." only asks what would be lost
+  call avim#session#Feed('STALE')
+  call avim#session#Feed("2\tSession 2")
+  call avim#session#Feed('END')
+  call feedkeys("\<Right>\<Right>\<CR>", 'xt')
+  call assert_equal('STALEINFO', avim#session#LastCmd())
+  " <CR> on the last question does not delete
+  call avim#session#Feed('STALEINFO')
+  call avim#session#Feed("2\tSession 2\t3\t1\t0\t0")
+  call avim#session#Feed('END')
+  call assert_equal('delete', avim#quit#Kind())
+  let text = join(getbufline(winbufnr(avim#quit#Popup()), 1, '$'), "\n")
+  call assert_match('3 uncommitted files\n *1 commit on no other branch', text)
+  call feedkeys("\<CR>", 'xt')
+  call assert_true(avim#session#StaleOpen())
+  call assert_equal('STALEINFO', avim#session#LastCmd())
+  call avim#session#Feed('STALEINFO')
+  call avim#session#Feed("2\tSession 2\t0\t0\t0\t0")
+  call avim#session#Feed('END')
+  call feedkeys("\<S-Tab>\<CR>", 'xt')
   call assert_equal('DISCARD', avim#session#LastCmd())
+  call avim#session#Reset()
 endfunc
 
 " Closing a later session asks before it discards the worktree.
@@ -2175,12 +2225,12 @@ func Test_avim_session_quit_confirm()
     call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
     call assert_true(filereadable(wt .. '/keep.txt'))
     call assert_match('feature-2', term_getline(buf, 1))
-    " The key asks the same, and nothing before that.
+    " The key quits all of aVim, <Esc> cancels that.
     call term_sendkeys(buf, ' q')
-    call WaitForAssert({-> assert_match('Are you sure\|Quit aVim', s:Screen(buf))}, 10000)
-    call assert_notmatch('Quit aVim', s:Screen(buf))
-    call term_sendkeys(buf, 'n')
-    call WaitForAssert({-> assert_notmatch('Are you sure', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('Quit aVim?', s:Screen(buf))}, 10000)
+    call assert_match('All agent sessions will be closed', s:Screen(buf))
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_notmatch('Quit aVim', s:Screen(buf))}, 10000)
     call assert_match('feature-2', term_getline(buf, 1))
     call term_sendkeys(buf, "\<C-\>\<C-N>:wqa\<CR>")
     call WaitForAssert({-> assert_match('Are you sure', s:Screen(buf))}, 10000)
@@ -2224,7 +2274,7 @@ func Test_avim_session_stale_no()
     call assert_true(isdirectory(wt), 'missing ' .. wt)
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('Restore them', s:Screen(buf))}, 20000)
-    call term_sendkeys(buf, 'n')
+    call s:DeleteStale(buf)
     call WaitForAssert({-> assert_true(!isdirectory(wt) && s:BranchGone(repo))}, 10000)
     call assert_match('aVim', term_getline(buf, 1))
     call assert_notmatch('Session 2', term_getline(buf, 1))
@@ -2458,3 +2508,330 @@ func Test_avim_session_crash()
 endfunc
 
 " vim: shiftwidth=2 sts=2 expandtab
+
+" --- quitting all sessions and restoring them ------------------------------
+
+"" A fake "claude" that records how it was started.
+func s:FakeClaude()
+  let bin = tempname()
+  call mkdir(bin, 'p')
+  call writefile(['#!/bin/sh',
+        \ 'echo "${PWD##*/} $*" >> ' .. shellescape(bin .. '/log'),
+        \ 'exec sleep 9999'], bin .. '/claude')
+  call setfperm(bin .. '/claude', 'rwxr-xr-x')
+  return bin
+endfunc
+
+func s:StartClaude(repo, bin)
+  let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
+  return term_start([fnamemodify(GetVimProg(), ':p'), '-u', 'NORC', '-N', '-U', 'NONE', '-i', 'NONE',
+        \ '--cmd', 'set t_u7=',
+        \ '--cmd', 'let g:avim_harness = "claude"'], #{
+        \ cwd: a:repo,
+        \ env: #{PATH: a:bin .. ':' .. $PATH},
+        \ term_rows: 24,
+        \ term_cols: 100,
+        \ })
+endfunc
+
+func s:Ex(buf, cmd)
+  call term_sendkeys(a:buf, "\<C-\>\<C-N>:" .. a:cmd .. "\<CR>")
+endfunc
+
+" Wait for "pat" to be on the screen.
+func s:See(buf, pat)
+  call WaitForAssert({-> assert_match(a:pat, s:Screen(a:buf))}, 20000)
+endfunc
+
+func s:NewSession(buf, name)
+  call s:Ex(a:buf, 'newsession ' .. a:name)
+  call WaitForAssert({-> assert_match('aVim  ' .. a:name, term_getline(a:buf, 1))}, 20000)
+  call s:See(a:buf, 'Input Mode\|Standard Mode')
+endfunc
+
+" Back to Session 1 from the session after it.
+func s:ToFirst(buf)
+  call term_sendkeys(a:buf, "\<C-\>\<C-N>[w")
+  call WaitForAssert({-> assert_match('^ aVim\s*$', term_getline(a:buf, 1))}, 10000)
+endfunc
+
+func s:Finished(buf)
+  call WaitForAssert({-> assert_match('finished', term_getstatus(a:buf))}, 20000)
+endfunc
+
+func s:Cleanup(buf, repo)
+  if a:buf > 0 && bufexists(a:buf)
+    let parent = s:Parent(a:buf)
+    if parent > 1 && term_getstatus(a:buf) !~# 'finished'
+      call system('kill -KILL ' .. parent)
+      call WaitFor({-> term_getstatus(a:buf) =~# 'finished'}, 5000)
+    endif
+    exe a:buf .. 'bwipe!'
+  endif
+  call delete(fnamemodify(s:Worktree(a:repo), ':h'), 'rf')
+  call delete(a:repo, 'rf')
+endfunc
+
+" Keeping the sessions saves what each had open, and restoring brings back the
+"" files and the cursor, with the choice of a harness shown.
+func Test_avim_session_quit_keep_restore()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let bin = s:FakeClaude()
+  let wt = s:Worktree(repo)
+  let buf = 0
+  try
+    let buf = s:StartClaude(repo, bin)
+    call s:See(buf, 'aVim')
+    call WaitForAssert({-> assert_true(filereadable(bin .. '/log'))}, 20000)
+    call s:NewSession(buf, 'keepme')
+    call s:Ex(buf, 'edit a.txt')
+    call s:See(buf, '1 one')
+    call term_sendkeys(buf, "Atwo\<CR>three\<Esc>")
+    call s:Ex(buf, 'write')
+    call WaitForAssert({-> assert_equal(['onetwo', 'three'], readfile(wt .. '/a.txt'))}, 10000)
+    call s:ToFirst(buf)
+
+    " <Space>q asks, the first key is not taken as a mapping
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, '\[x\] Keep sessions and worktrees')
+    call term_sendkeys(buf, "\<Tab>\<CR>")
+    call WaitForAssert({-> assert_notmatch('Quit aVim', s:Screen(buf))}, 10000)
+    call assert_match('running', term_getstatus(buf))
+
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Quit aVim?')
+    call term_sendkeys(buf, "\<CR>")
+    call s:Finished(buf)
+    call s:See(buf, 'kept the worktree of keepme')
+    call assert_true(isdirectory(wt))
+    call assert_false(filereadable(wt .. '.owner'))
+    let state = json_decode(join(readfile(wt .. '.state')))
+    call assert_equal([#{path: 'a.txt', line: 2, col: 5}], state.tabs)
+    exe buf .. 'bwipe!'
+
+    call writefile([], bin .. '/log')
+    let buf = s:StartClaude(repo, bin)
+    call s:See(buf, 'Restore them')
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+    call s:See(buf, 'Sessions\_.*  keepme ')
+    call term_sendkeys(buf, "j\<CR>")
+    call WaitForAssert({-> assert_match('aVim  keepme', term_getline(buf, 1))}, 10000)
+
+    " the choice of a harness is shown, although one is set, and none is started
+    call s:See(buf, 'Choose the agent harness')
+    call s:See(buf, 'Agent  a.txt')
+    call assert_equal([], filter(readfile(bin .. '/log'), 'v:val =~# "^session-2"'))
+    call assert_equal([], filter(readfile(bin .. '/log'), 'v:val =~# "continue"'))
+
+    " the file is a tab, with the cursor where it was
+    call term_sendkeys(buf, "\<S-Tab>")
+    call s:See(buf, '1 onetwo')
+    call term_sendkeys(buf, "rX")
+    call s:See(buf, '2 threX')
+  finally
+    call s:Cleanup(buf, repo)
+    call delete(bin, 'rf')
+  endtry
+endfunc
+
+" Deleting shows what is lost, also after writing the files of another
+" session, and a bare <CR> on the last question deletes nothing.
+func Test_avim_session_quit_delete()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let wt = s:Worktree(repo)
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call s:See(buf, 'aVim')
+    call s:NewSession(buf, 'doomed')
+    call system('git -C ' .. shellescape(wt)
+          \ .. ' -c user.name=t -c user.email=t@t commit -q --allow-empty -m mine')
+    call s:Ex(buf, 'edit a.txt')
+    call s:See(buf, '1 one')
+    call term_sendkeys(buf, "Aunsaved\<Esc>")
+    call s:ToFirst(buf)
+
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Unsaved changes')
+    call s:See(buf, 'a.txt')
+    call term_sendkeys(buf, "\<CR>")
+    call s:See(buf, 'Quit aVim?')
+    call assert_equal(['oneunsaved'], readfile(wt .. '/a.txt'))
+
+    " uncheck, then Quit
+    call term_sendkeys(buf, "\<S-Tab> ")
+    call s:See(buf, '1 uncommitted file')
+    call s:See(buf, '1 commit on no other branch')
+    call term_sendkeys(buf, "\<Tab>\<CR>")
+    call s:See(buf, 'Delete this work?')
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_notmatch('Delete this work', s:Screen(buf))}, 10000)
+    call assert_true(isdirectory(wt))
+    call assert_false(s:BranchGone(repo, 'doomed'))
+
+    " the same again, and this time Delete
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Quit aVim?')
+    call term_sendkeys(buf, "\<S-Tab> ")
+    call term_sendkeys(buf, "\<Tab>\<CR>")
+    call s:See(buf, 'Delete this work?')
+    call term_sendkeys(buf, "\<S-Tab>\<CR>")
+    call s:Finished(buf)
+    call assert_false(isdirectory(wt))
+    call assert_true(s:BranchGone(repo, 'doomed'))
+    call assert_false(isdirectory(fnamemodify(wt, ':h')))
+  finally
+    call s:Cleanup(buf, repo)
+  endtry
+endfunc
+
+" Work that appears while the dialog is up is shown before anything is
+" deleted.  A worktree that cannot be removed is kept and reported.
+func Test_avim_session_quit_delete_changed_and_locked()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let wt = s:Worktree(repo)
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call s:See(buf, 'aVim')
+    call s:NewSession(buf, 'late')
+    call s:ToFirst(buf)
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Quit aVim?')
+    call term_sendkeys(buf, "\<S-Tab> ")
+    call s:See(buf, 'nothing to lose')
+    call writefile(['new'], wt .. '/new.txt')
+    call system('git -C ' .. shellescape(repo) .. ' worktree lock ' .. shellescape(wt))
+    call term_sendkeys(buf, "\<Tab>\<CR>")
+    call s:See(buf, 'Something changed since you were asked')
+    call s:See(buf, '1 uncommitted file')
+    call assert_true(isdirectory(wt))
+    " it starts on Cancel now, "Quit" is one to the left
+    call term_sendkeys(buf, "\<S-Tab>\<CR>")
+    call s:See(buf, 'Delete this work?')
+    call term_sendkeys(buf, "\<S-Tab>\<CR>")
+    call s:Finished(buf)
+    call s:See(buf, 'could not remove')
+    call assert_true(filereadable(wt .. '/new.txt'))
+    call assert_false(s:BranchGone(repo, 'late'))
+    call assert_false(filereadable(wt .. '.removing'))
+  finally
+    call system('git -C ' .. shellescape(repo) .. ' worktree unlock ' .. shellescape(wt))
+    call s:Cleanup(buf, repo)
+  endtry
+endfunc
+
+" A session that does not answer keeps its worktree.
+func Test_avim_session_quit_frozen()
+  CheckLinux
+  CheckFeature terminal
+  let repo = s:Repo()
+  let wt = s:Worktree(repo)
+  let buf = 0
+  let editor = 0
+  try
+    let buf = s:Start(repo)
+    call s:See(buf, 'aVim')
+    call s:NewSession(buf, 'frozen')
+    call s:ToFirst(buf)
+    for stpath in glob('/proc/[0-9]*/cmdline', 0, 1)
+      let pid = str2nr(matchstr(stpath, '/proc/\zs\d\+'))
+      if resolve('/proc/' .. pid .. '/cwd') ==# resolve(wt)
+            \ && s:Cmdline(pid) =~# '--avim-session'
+        let editor = pid
+      endif
+    endfor
+    call assert_true(editor > 1)
+    call system('kill -STOP ' .. editor)
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Not responding: frozen')
+    call term_sendkeys(buf, "\<S-Tab> ")
+    call s:See(buf, 'not responding, it is kept')
+    call term_sendkeys(buf, "\<Tab>\<CR>")
+    call s:Finished(buf)
+    call assert_true(isdirectory(wt))
+    call assert_false(s:BranchGone(repo, 'frozen'))
+  finally
+    if editor > 1
+      call system('kill -KILL ' .. editor)
+    endif
+    call s:Cleanup(buf, repo)
+  endtry
+endfunc
+
+" Two aVims that start together restore a session once.
+func Test_avim_session_restore_once()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  let other = 0
+  try
+    call s:LeaveWorktree(repo)
+    let buf = s:Start(repo)
+    let other = s:Start(repo)
+    call s:See(buf, 'Restore them')
+    call s:See(other, 'Restore them')
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_true(readfile(s:Worktree(repo) .. '.owner')[0] != '1')}, 10000)
+    call term_sendkeys(other, "\<CR>")
+    call s:See(other, 'is open in another aVim')
+  finally
+    if other > 0
+      call job_stop(term_getjob(other), 'kill')
+      call WaitFor({-> term_getstatus(other) =~# 'finished'}, 5000)
+      exe other .. 'bwipe!'
+    endif
+    call s:Cleanup(buf, repo)
+  endtry
+endfunc
+
+" Text that was not written when aVim was killed comes back.
+func Test_avim_session_restore_swap()
+  CheckUnix
+  CheckFeature terminal
+  let repo = s:Repo()
+  let wt = s:Worktree(repo)
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call s:See(buf, 'aVim')
+    call s:NewSession(buf, 'killed')
+    call s:Ex(buf, 'edit a.txt')
+    call s:See(buf, '1 one')
+    call term_sendkeys(buf, "Alost\<Esc>")
+    call s:See(buf, 'onelost')
+    call s:Ex(buf, 'preserve')
+    call WaitForAssert({-> assert_true(filereadable(wt .. '.state')
+          \ && join(readfile(wt .. '.state')) =~# 'a.txt')}, 10000)
+    call system('kill -KILL ' .. s:Parent(buf))
+    call s:Finished(buf)
+    exe buf .. 'bwipe!'
+    call assert_equal(['one'], readfile(wt .. '/a.txt'))
+
+    let buf = s:Start(repo)
+    call s:See(buf, 'Restore them')
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
+    " the row of the dialog, once the session is there
+    call s:See(buf, 'Sessions\_.*  killed ')
+    call term_sendkeys(buf, "j\<CR>")
+    call WaitForAssert({-> assert_match('aVim  killed', term_getline(buf, 1))}, 10000)
+    call s:See(buf, 'Choose the agent harness')
+    call term_sendkeys(buf, "\<S-Tab>")
+    call s:See(buf, '1 onelost')
+    call s:Ex(buf, 'write')
+    call WaitForAssert({-> assert_equal(['onelost'], readfile(wt .. '/a.txt'))}, 10000)
+  finally
+    call s:Cleanup(buf, repo)
+  endtry
+endfunc

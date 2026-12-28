@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 27
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 28
 
 
 		  aVim REFERENCE MANUAL
@@ -239,8 +239,8 @@ of this, see |avim-new-file|:
 	Cancel		Close the dialog and do not quit.
 
 `:qall`, `:wqall` and `:xall` work as in Vim.  A session that has a worktree
-asks before it is removed, see |:closesession|.  That is then the question for
-<Space>q, "Quit aVim?" is not asked as well.
+asks before it is removed, see |:closesession|.  When there is more than one
+session, <Space>q quits all of them, see |avim-quit-all|.
 
 ==============================================================================
 3. Main Panel tabs					*avim-tabs*
@@ -997,14 +997,44 @@ the chosen session and closes the dialog.  <Esc> closes the dialog.
 			Session 1 cannot be closed.  :clo is still
 			|:close|.
 
-Quitting with :qa, :qall, :quitall, :wqa or :xa does the same, with or
-without !.  aVim asks first.  The dialog says that all diffs in this
-worktree will be discarded, and names the branch that will be deleted,
-with the commits that are only on it.  No leaves the session open.  Yes removes
-the worktree, its branch and the processes that belonged to the
-session.  Session 1 is the directory aVim was started in.  That
-directory is never removed.  When the last session ends, the terminal
-is restored.
+In a session after Session 1, quitting with :qa, :qall, :quitall, :wqa or :xa
+does the same, with or without !.  aVim asks first.  The dialog says that all
+diffs in this worktree will be discarded, and names the branch that will be
+deleted, with the commits that are only on it.  No leaves the session open.
+Yes removes the worktree, its branch and the processes that belonged to the
+session.  Session 1 is the directory aVim was started in.  That directory is
+never removed.  When the last session ends, the terminal is restored.
+
+							*avim-quit-all*
+<Space>q in any session, and :qa, :qall, :quitall, :wqa or :xa in Session 1,
+quit all of aVim when there is more than one session.
+
+When a session has files that are not written, they are listed first, with
+"Save all", "Discard" and "Cancel".  A file that cannot be written cancels the
+quit.  `:wqa` in Session 1 writes its own files without asking and `:qa!`
+throws them away, the other sessions are still asked about.
+
+Then aVim asks "Quit aVim?" with a check box, which is checked:
+
+	[x] Keep sessions and worktrees alive for later
+
+Checked, the agents stop, and every worktree and branch stays.  The next time
+aVim starts there, it offers to restore them.
+
+Unchecked, the worktrees of the later sessions are removed and their branches
+are deleted, with the files that git ignores.  The dialog lists for each one
+how many files are not committed and how many commits are on no other branch,
+tag or remote.  When there is such work, one more question is asked, and there
+<CR> means Cancel.  Remote branches are never touched.
+
+<Tab> and <S-Tab> move, <Space> checks or unchecks, <CR> presses the button,
+<Esc> cancels and `j` and `k` scroll a long list.  The dialog needs a window of
+about 36 by 15.  In a smaller one aVim says so and does not quit.
+
+A worktree is only removed once its session has quit by itself.  A session
+that does not answer is stopped and keeps its worktree.  A worktree that git
+cannot remove, for example a locked one, stays too.  Both are told on the
+terminal after aVim is gone.
 
 A program that is started from the shell of a session, such as the editor
 that "git commit" runs, is an ordinary aVim.  It is not a session, it does not
@@ -1023,13 +1053,31 @@ does not remove the renamed or copied branch.
 aVim exits with the status of Session 1.  So ":cq" still stops a program that
 started aVim as its editor.
 
-Anything other than that Yes leaves a later session on disk.  A crash,
-a closed terminal, or the process being killed stops the processes and
-keeps the files already written in each worktree.  The next time aVim
-starts in that repository it lists them and asks whether to restore
-them.  Yes opens each session again, with the files it had.  No removes
-those worktrees and their branches.  Session 1 is not in that list.
+							*avim-restore*
+Anything other than such a confirmation leaves a later session on disk.  A
+crash, a closed terminal, or the process being killed stops the processes and
+keeps the files already written in each worktree.  The next time aVim starts
+in that repository it lists them:
+
+	Restore		Open each session again.
+	Keep for later	Do nothing, they are listed again next time.  <Esc>
+			is the same.
+	Delete...	Show what each would lose, then remove the worktrees
+			and branches after one more confirmation.
+
+A restored session opens the files it had, with the cursor where it was, and
+shows the choice of harness, see |avim-harness|, also when |g:avim_harness| is
+set.  No agent is started and no conversation is resumed; start the harness and
+resume in it.  Session 1 gets its files back too.  Text that was not written when
+aVim was killed is recovered from the swap files; `:write` keeps it.
+
+A session whose directory is gone is made again from its branch, only the
+commits come back.  A worktree that git does not recognize is repaired when
+that is possible and otherwise left alone.  A session that another aVim has
+restored is not started a second time.  Session 1 is not in that list.
 A session that is left from an aVim that did not ask for names is listed as
 "Session N", its branch is "avim/session-N".
+
+What restoring needs is kept in "session-N.state", next to the worktree.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

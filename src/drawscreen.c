@@ -92,7 +92,10 @@ avim_comp_note_popups(void)
     int save_KeyTyped = KeyTyped;
     long save_p_verbose = p_verbose;
 
-    if (busy || getenv("AVIM_COMP_PORT") == NULL)
+    // Not while exiting on a deadly signal: the screen can be updated while
+    // the swap files are written, and a script does not belong there.  A
+    // fault at that point loses the swap files.
+    if (busy || really_exiting || getenv("AVIM_COMP_PORT") == NULL)
 	return;
     busy = TRUE;
     // A message here would be on the screen that is being drawn.

@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 26
+# Last Change:	2026 Dec 27
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -87,8 +87,15 @@ export def Start()
   var pos = getcurpos()
   SetupColors()
   CompConnect()
+  start_dir = getcwd(-1)
+  restoring = avim#session#Restored()
+  var saved = avim#session#RestoredState()
   Setup()
   OpenArgs(args, first, pos)
+  if restoring
+    RestoreTabs(saved)
+    restoring = false
+  endif
   avim#session#Connect()
 enddef
 
@@ -165,6 +172,10 @@ def Tick()
     RedrawTabs()
   catch
   endtry
+  try
+    avim#state#Save()
+  catch
+  endtry
 enddef
 
 # Stop updating the Diff Explorer.
@@ -224,7 +235,9 @@ def Layout()
   # g:avim_harness, or the choice of one.
   win_ids.main = win_getid()
   var preset = get(g:, 'avim_harness', '')
-  if preset != ''
+  # A restored session does not start one: the choice is made again, and a
+  # conversation is resumed in the harness that had it.
+  if preset != '' && !restoring
     StartAgent(preset)
   else
     ShowPicker()
@@ -349,6 +362,10 @@ const HARNESSES = [
   {label: 'Copilot', cmd: 'copilot', note: 'starts `copilot`'},
   {label: 'Other', cmd: '', note: 'type the command to start'},
 ]
+# What restoring a session needs.
+var start_dir = ''
+var restoring = false
+var recovered: list<dict<any>> = []
 # The buffer with the choice, and the line that is selected.
 var picker_buf = 0
 var picker_sel = 0
@@ -2015,6 +2032,128 @@ def SetupAutocmds()
   augroup END
 enddef
 
+# Restoring a session {{{1
+
+# What this session needs to come back: the files that are open.  Paths below the directory of the session are
+# relative, so that they survive a move.  {} without panels.
+export def Snapshot(): dict<any>
+  if empty(tabs) || !has_key(win_ids, 'main') || win_id2win(win_ids.main) == 0
+    return {}
+  endif
+  var shown = winbufnr(win_ids.main)
+  var files: list<dict<any>> = []
+  for nr in LiveTabs()[1 :]
+    if getbufvar(nr, '&buftype') != '' || bufname(nr) == ''
+      continue
+    endif
+    var path = fnamemodify(bufname(nr), ':p')
+    if stridx(path, start_dir .. '/') == 0 || stridx(path, start_dir .. '\') == 0
+      path = strpart(path, strlen(start_dir) + 1)
+    endif
+    # A restored file that was not shown yet is still where it was saved.
+    # Of another hidden one the column is in the mark that was set on leaving
+    # it.
+    var lnum = getbufinfo(nr)[0].lnum
+    var left = getmarklist(nr)->filter((_, m) => m.mark == "'\"" && m.pos[1] == lnum)
+    var at = getbufvar(nr, 'avim_at', [lnum, empty(left) ? 1 : left[0].pos[2]])
+    if nr == shown
+      var pos = getcurpos(win_ids.main)
+      at = [pos[1], pos[2]]
+    endif
+    add(files, {path: path, line: at[0], col: at[1]})
+  endfor
+  return {tabs: files, dir: start_dir}
+enddef
+
+# Entering a buffer moves to the start of the line with 'startofline', so the
+# cursor of a restored file is put back when the file is first shown.
+def OnRestoredShown()
+  if exists('b:avim_at')
+    cursor(b:avim_at[0], b:avim_at[1])
+    unlet b:avim_at
+  endif
+enddef
+
+# A swap file with changes is from an editor that was killed: take them back.
+# Nothing is written, and the swap file stays until the buffer is.
+def OnSwapExists()
+  var info = swapinfo(v:swapname)
+  if !get(info, 'dirty', 0)
+    v:swapchoice = 'e'
+    return
+  endif
+  v:swapchoice = 'r'
+  recovered->add({file: expand('<afile>:p'), swap: v:swapname, pid: get(info, 'pid', 0)})
+enddef
+
+# The recovered text was written: the old swap file is not needed, unless the
+# editor that made it still runs.
+def OnRecoveredWritten(swap: string, pid: number)
+  if has('unix') && pid > 0
+    system('kill -0 ' .. pid)
+    if v:shell_error == 0
+      return
+    endif
+  endif
+  delete(swap)
+enddef
+
+def RestoreTabs(saved: dict<any>)
+  recovered = []
+  augroup avim_restore
+    autocmd!
+    autocmd SwapExists * OnSwapExists()
+  augroup END
+  for t in get(saved, 'tabs', [])
+    try
+      var path = isabsolutepath(t.path) ? t.path : start_dir .. '/' .. t.path
+      # A file that is gone is skipped.
+      if filereadable(path)
+        win_execute(win_ids.main, 'silent! hide edit ' .. fnameescape(path))
+        var nr = bufnr(fnameescape(path))
+        if nr > 0
+          var at: list<number> = [t.line, t.col]
+          setbufvar(nr, 'avim_at', at)
+          execute $'autocmd! BufWinEnter <buffer={nr}> ++once OnRestoredShown()'
+        endif
+      endif
+    catch
+      # A damaged entry, the others are still opened.
+    endtry
+  endfor
+  autocmd! avim_restore
+  # The files are tabs again, the Agent is what is shown.
+  if !empty(tabs)
+    ShowBuffer(tabs[0])
+  endif
+  for r in recovered
+    var nr = bufnr(fnameescape(r.file))
+    if nr > 0
+      execute $'autocmd BufWritePost <buffer={nr}> ++once OnRecoveredWritten('
+            .. $'{string(r.swap)}, {r.pid})'
+    endif
+  endfor
+  if !empty(recovered)
+    echomsg 'aVim: recovered unsaved changes in '
+          .. join(mapnew(recovered, (_, r) => fnamemodify(r.file, ':t')), ', ')
+          .. ', :write keeps them'
+  endif
+  RedrawTabs()
+enddef
+
+# Session 1, when the sessions that were left on disk are restored: open its
+# files.
+export def RestoreSession(saved: dict<any>)
+  if empty(saved) || get(saved, 'dir', '') !=# start_dir || empty(tabs)
+    return
+  endif
+  RestoreTabs(saved)
+enddef
+
+export def AgentRunning(): bool
+  return !empty(tabs) && tabs[0] != picker_buf && bufexists(tabs[0])
+enddef
+
 # Main Panel tabs {{{1
 
 # The names of the tabs of the Main Panel.
@@ -2272,6 +2411,12 @@ enddef
 # "yes" when there are none.
 export def Quit(how: string = '')
   var error = ''
+  var many = avim#session#Many()
+  if many && how != 'save'
+    # The other sessions are asked about their files too.
+    avim#quit#Request()
+    return
+  endif
   if how == 'save'
     # The new files need a name first, one at a time.  The others are written
     # after that, so that <Esc> in the question for a name leaves them as they
@@ -2287,6 +2432,10 @@ export def Quit(how: string = '')
         setbufvar(info.bufnr, '&modified', false)
       endif
     endfor
+    if many
+      avim#quit#Request('save')
+      return
+    endif
     try
       wall
     catch
@@ -2310,6 +2459,43 @@ export def Quit(how: string = '')
   endif
   # As if it was typed: a session asks before its worktree is removed.
   feedkeys(":qall!\<CR>", 'in')
+enddef
+
+# The names of the files that are not written, for the question of a quit of
+# all sessions.
+export def UnsavedNames(): list<string>
+  return mapnew(UnsavedBuffers(), (_, nr) =>
+        substitute(ShortName(nr), '[\x01-\x1f]', '?', 'g'))
+enddef
+
+# TRUE when there is text in a file that has no name yet.
+export def HasUntitled(): bool
+  return !empty(filter(UnsavedBuffers(), (_, nr) => IsUntitled(nr)))
+enddef
+
+# Write every file, without a question.  Why that failed, '' when all is
+# written.
+export def SaveAll(): string
+  if HasUntitled()
+    return 'Untitled needs a file name'
+  endif
+  for info in getbufinfo({bufmodified: 1})
+    if IsEmptyUntitled(info.bufnr)
+      setbufvar(info.bufnr, '&modified', false)
+    endif
+  endfor
+  var error = ''
+  try
+    silent wall
+  catch
+    error = substitute(v:exception, '^Vim(\a\+):', '', '')
+  endtry
+  var left = UnsavedBuffers()
+  if empty(left)
+    return ''
+  endif
+  return 'not saved: ' .. join(mapnew(left, (_, nr) => ShortName(nr)), ', ')
+        .. (error == '' ? '' : ' (' .. error .. ')')
 enddef
 
 # <Space>x: close the file with the cursor.  In another panel this does nothing.

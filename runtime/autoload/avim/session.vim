@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 26
+# Last Change:	2026 Dec 27
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  This script draws that list, asks for the name
@@ -18,10 +18,11 @@ var dialog = 0
 var shadow = 0
 var stale: list<dict<any>> = []
 var in_stale = false
-var stale_dialog = 0
-var stale_shadow = 0
-var stale_yes = true
-var stale_cw = 36
+# The parent told this editor to leave, nothing is asked any more.
+var leaving = false
+# It also said that nothing is restored, the state is not written.
+# A session was asked for and is not there yet.
+var creating = false
 var discard_dialog = 0
 var discard_shadow = 0
 var discard_yes = false
@@ -167,7 +168,7 @@ enddef
 
 def Request(name: string)
   last_cmd = 'CREATE ' .. name
-  Send(last_cmd)
+  creating = Send(last_cmd)
 enddef
 
 # The answer of the dialog of Ask().
@@ -523,169 +524,65 @@ def TakeRow(line: string)
   })
 enddef
 
-def StaleShown(): number
-  return min([len(stale), 6])
-enddef
-
-def StaleRows(): number
-  var extra = len(stale) > 6 ? 1 : 0
-  return 6 + StaleShown() + extra
-enddef
-
-def CloseStale()
-  if stale_shadow != 0
-    popup_close(stale_shadow)
-    stale_shadow = 0
-  endif
-  if stale_dialog != 0
-    popup_close(stale_dialog)
-    stale_dialog = 0
-  endif
-  ShowCursor()
-enddef
-
 export def StaleOpen(): bool
-  return stale_dialog != 0 && popup_getpos(stale_dialog) != {}
+  return avim#quit#Kind() == 'stale'
 enddef
 
 export def StalePopup(): number
-  return stale_dialog
-enddef
-
-def AnswerStale(yes: bool)
-  last_cmd = yes ? 'RESTORE' : 'DISCARD'
-  CloseStale()
-  Send(last_cmd)
-enddef
-
-def RenderStale()
-  if !StaleOpen()
-    return
-  endif
-  var out: list<dict<any>> = []
-  var title = 'Stale sessions'
-  add(out, {text: title, props: [{col: 1, length: strlen(title), type: 'AvimDlgTitle'}]})
-  add(out, {text: '', props: []})
-  var lead = 'These sessions are still on disk.'
-  add(out, {text: lead, props: [{col: 1, length: strlen(lead), type: 'AvimDlgDim'}]})
-  add(out, {text: '', props: []})
-  var i = 0
-  while i < StaleShown()
-    var name = Clip(stale[i].name, max([stale_cw - 2, 4]))
-    add(out, {text: '  ' .. name, props: []})
-    i += 1
-  endwhile
-  if len(stale) > 6
-    var more = '  and ' .. (len(stale) - 6) .. ' more'
-    add(out, {text: more, props: [{col: 1, length: strlen(more), type: 'AvimDlgDim'}]})
-  endif
-  add(out, {text: '', props: []})
-  var ask = 'Restore them?'
-  add(out, {text: ask, props: []})
-  add(out, {text: '', props: []})
-  var yes = ' Yes '
-  var no = ' No '
-  var gap = '    '
-  var buttons = yes .. gap .. no
-  var lead_n = max([0, (stale_cw - strdisplaywidth(buttons)) / 2])
-  var prefix = repeat(' ', lead_n)
-  var ytype = stale_yes ? 'AvimDlgBtnFocus' : 'AvimDlgBtn'
-  var ntype = stale_yes ? 'AvimDlgBtn' : 'AvimDlgBtnFocus'
-  add(out, {text: prefix .. buttons, props: [
-        \ {col: lead_n + 1, length: strlen(yes), type: ytype},
-        \ {col: lead_n + strlen(yes) + strlen(gap) + 1, length: strlen(no), type: ntype},
-        \ ]})
-  popup_settext(stale_dialog, out)
-enddef
-
-def PlaceStale()
-  var outer_w = stale_cw + 4
-  var outer_h = StaleRows() + 2
-  var line = max([1, (&lines - outer_h) / 2 + 1])
-  var col = max([1, (&columns - outer_w) / 2 + 1])
-  popup_setoptions(stale_dialog, {line: line, col: col, pos: 'topleft'})
-  popup_setoptions(stale_shadow, {
-    line: line + 1,
-    col: col + 2,
-    minwidth: outer_w,
-    maxwidth: outer_w,
-    minheight: outer_h,
-    maxheight: outer_h,
-  })
-enddef
-
-def StaleFilter(id: number, key: string): bool
-  if key == "\<Left>" || key == "\<Right>" || key == "\<Tab>" || key == "\<S-Tab>"
-    stale_yes = !stale_yes
-    RenderStale()
-  elseif key == 'y' || key == 'Y'
-    AnswerStale(true)
-  elseif key == 'n' || key == 'N'
-    AnswerStale(false)
-  elseif key == "\<CR>" || key == ' '
-    AnswerStale(stale_yes)
-  endif
-  return true
+  return StaleOpen() ? avim#quit#Popup() : 0
 enddef
 
 def OpenStale()
-  if StaleOpen()
-    RenderStale()
-    return
-  endif
   if MyId() > 1
     return
   endif
-  SetupHighlight()
-  EnsureType('AvimDlgBtn', 0)
-  EnsureType('AvimDlgBtnFocus', 0)
-  stale_cw = 36
-  for s in stale
-    var w = strdisplaywidth(s.name) + 4
-    if w > stale_cw
-      stale_cw = w
+  var names = mapnew(stale, (_, s) => '  ' .. s.name)
+  if !avim#quit#Show({
+        kind: 'stale',
+        title: 'Stale sessions',
+        lead: ['These sessions are still on disk.', 'Restore them?'],
+        check: '',
+        Body: (_) => ({head: [], items: names}),
+        buttons: [[' Restore ', 'restore'], [' Keep for later ', ''],
+          [' Delete... ', 'delete']],
+        keys: {r: 'restore', y: 'restore', l: '', n: '', d: 'delete'},
+        focus: 0,
+        Done: OnStale,
+      })
+    echomsg 'aVim: sessions kept, window too small'
+  endif
+enddef
+
+def OnStale(what: string, _checked: bool)
+  if what == 'restore'
+    # Read before the sessions are there: from then on it is written again.
+    var saved = StateFile() == '' ? {} : avim#state#Read(StateFile())
+    last_cmd = 'RESTORE'
+    Send(last_cmd)
+    if MyId() == 1
+      avim#RestoreSession(saved)
     endif
-  endfor
-  if stale_cw > &columns - 6
-    stale_cw = max([&columns - 6, 20])
+  elseif what == 'delete'
+    last_cmd = 'STALEINFO'
+    Send(last_cmd)
   endif
-  stale_yes = true
-  HideCursor()
-  stale_dialog = popup_create([''], {
-    zindex: 320,
-    line: 1,
-    col: 1,
-    pos: 'topleft',
-    minwidth: stale_cw,
-    maxwidth: stale_cw,
-    minheight: StaleRows(),
-    maxheight: StaleRows(),
-    wrap: false,
-    padding: [0, 1, 0, 1],
-    border: [1, 1, 1, 1],
-    borderchars: BorderChars(),
-    borderhighlight: ['AvimDlgBorder'],
-    highlight: 'AvimDlgNormal',
-    modal: true,
-    mapping: false,
-    drag: false,
-    filter: StaleFilter,
-  })
-  if stale_dialog == 0
-    ShowCursor()
-    return
+  # Anything else keeps them for later, there is nothing to do.
+enddef
+
+# The answer of the parent to "STALEINFO": what deleting would lose.
+export def ConfirmStaleDelete(list: list<dict<any>>)
+  if !avim#quit#ConfirmDelete('Delete these sessions?',
+        'Their worktrees and branches will be deleted:', list,
+        (yes: bool) => {
+          if yes
+            last_cmd = 'DISCARD'
+            Send(last_cmd)
+          else
+            OpenStale()
+          endif
+        })
+    echomsg 'aVim: the window is too small to ask, nothing was deleted'
   endif
-  stale_shadow = popup_create([''], {
-    zindex: 319,
-    pos: 'topleft',
-    line: 1,
-    col: 1,
-    highlight: 'AvimDlgShadow',
-    wrap: false,
-    focusable: false,
-  })
-  PlaceStale()
-  RenderStale()
 enddef
 
 def DiscardCmd(cmd: string): bool
@@ -913,7 +810,7 @@ enddef
 
 # The quit is about to happen.  Session 1 keeps its directory.
 export def MarkClosing()
-  if MyId() <= 1
+  if MyId() <= 1 || leaving
     return
   endif
   Send('CLOSE')
@@ -924,11 +821,87 @@ export def AsksToQuit(): bool
   return MyId() > 1
 enddef
 
+export def Id(): number
+  return MyId()
+enddef
+
+export def SendLine(line: string): bool
+  last_cmd = line
+  return Send(line)
+enddef
+
+# TRUE when quitting all of aVim is more than quitting this editor: there are
+# other sessions, or this one has a worktree.
+export def Many(): bool
+  var id = MyId()
+  return id > 0 && (id > 1 || len(rows) > 1 || creating) && EnsureChannel()
+enddef
+
+# The file of this session's state, also when it is not to be written now.
+def StateFile(): string
+  var v = getenv('AVIM_SESSION_STATE')
+  if MyId() == 0 || type(v) != v:t_string
+    return ''
+  endif
+  return v
+enddef
+
+# Where to write the state of this session, '' when not now.  Session 1 has
+# one only while there are others: alone, it keeps what was written then.
+export def StatePath(): string
+  if StaleOpen() || (MyId() == 1 && len(rows) <= 1)
+    return ''
+  endif
+  return StateFile()
+enddef
+
+# Whether this editor is a session that is restored, and its saved state.
+export def Restored(): bool
+  return MyId() > 1 && getenv('AVIM_SESSION_RESTORE') ==# '1'
+enddef
+
+export def RestoredState(): dict<any>
+  return Restored() ? avim#state#Read(StateFile()) : {}
+enddef
+
+# The parent quits all of aVim.
+export def Leave()
+  leaving = true
+  avim#quit#Close()
+  CloseDiscard()
+  timer_start(0, (_) => {
+    execute 'qall!'
+  })
+enddef
+
+def OnLeave()
+  # A deadly signal: Vim has closed the buffers already, and this runs in the
+  # signal handler.  Keep the state that was saved while Vim ran.
+  if v:dying > 0
+    return
+  endif
+  avim#state#Save()
+  if leaving
+    # The parent removes a worktree only after this.
+    Send('BYE')
+  endif
+enddef
+
 # 1 when this quit may proceed.  0 when the dialog is asking.
-# Session 1 keeps its directory, so it is never asked.
+# For Session 1 this quits the other sessions too.
 export def ConfirmQuit(cmd: string): bool
-  if MyId() <= 1 || !DiscardCmd(cmd)
+  if MyId() == 0 || !DiscardCmd(cmd) || leaving
     return true
+  endif
+  if MyId() == 1
+    # Session 1 quits all of aVim, when there is more than itself.
+    if !Many()
+      return true
+    endif
+    var how = cmd =~# '^\(wqa\|xa\)' ? 'save' : cmd =~# '!$' ? 'discard' : ''
+    # Not from here, this is called in the middle of the quit command.
+    timer_start(0, (_) => avim#quit#Request(how))
+    return false
   endif
   if discard_go
     discard_go = false
@@ -943,6 +916,9 @@ export def ConfirmQuit(cmd: string): bool
 enddef
 
 export def Feed(line: string)
+  if !in_stale && !in_table && avim#quit#Feed(line)
+    return
+  endif
   if line ==# 'STALE'
     in_stale = true
     stale = []
@@ -969,12 +945,16 @@ export def Feed(line: string)
   endif
   if line ==# 'END'
     in_table = false
+    if len(pending) > len(rows)
+      creating = false
+    endif
     rows = pending
     pending = []
     Apply()
     return
   endif
   if stridx(line, 'ERR ') == 0
+    creating = false
     echomsg line[4 : ]
     return
   endif
@@ -1028,6 +1008,10 @@ export def Connect()
   if port == null || port == '' || MyId() == 0
     return
   endif
+  augroup avim_session_state
+    autocmd!
+    autocmd VimLeavePre * OnLeave()
+  augroup END
   if ChannelOpen()
     return
   endif
@@ -1037,8 +1021,10 @@ enddef
 
 export def Reset()
   CloseDialog()
-  CloseStale()
+  avim#quit#Reset()
   CloseDiscard()
+  leaving = false
+  creating = false
   discard_cmd = ''
   discard_go = false
   discard_yes = false

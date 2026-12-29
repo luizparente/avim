@@ -45,6 +45,7 @@ func TearDown()
   silent! nunmap <Space>e
   silent! nunmap <Space>m
   silent! nunmap <Space>n
+  silent! nunmap <Space>l
   silent! nunmap <Space>t
   silent! nunmap <Space>c
   silent! nunmap <Space>s
@@ -1731,6 +1732,95 @@ func Test_avim_new_file_save()
   call assert_equal(['again'], readfile(other))
   call assert_equal(['Agent'], avim#TabLabels())
   call delete(other)
+endfunc
+
+" <Space>s writes the file and keeps it open.
+func Test_avim_save()
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call avim#OpenFile('a.txt')
+  let nr = bufnr()
+  call setline(1, 'changed')
+  call feedkeys(' s', 'xt')
+  call assert_equal([nr, 0, panels.main], [bufnr(), &modified, win_getid()])
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  call assert_equal(['Agent', 'a.txt'], avim#TabLabels())
+
+  " What cannot be written keeps its changes, with the message of ":write".
+  setlocal readonly
+  call setline(1, 'again')
+  call feedkeys(' s', 'xt')
+  call assert_match('^E45:', execute('1messages')->trim())
+  call assert_equal([1, 'again'], [&modified, getline(1)])
+  call assert_equal(['changed', 'two'], readfile('a.txt'))
+  setlocal noreadonly
+
+  " In another panel nothing is written, opened or changed.
+  for name in ['diff', 'term']
+    call win_gotoid(panels[name])
+    if name == 'term'
+      call feedkeys("\<C-\>\<C-N>", 'xt')
+    endif
+    messages clear
+    call feedkeys(' s', 'xt')
+    call assert_match('no file here to save', execute('messages'), name)
+    call assert_equal(panels[name], win_getid())
+    call assert_equal(['Agent', 'a.txt +'], avim#TabLabels())
+    call assert_equal(['changed', 'two'], readfile('a.txt'))
+  endfor
+  call setbufvar(nr, '&modified', 0)
+endfunc
+
+" <Space>s for a new file asks for its name, the file stays open under it.
+func Test_avim_save_new_file()
+  call s:SkipSmallScreen()
+  " Load what detects the file type now, 'runtimepath' is relative.
+  filetype on
+  new Xload.c
+  call assert_equal('c', &filetype)
+  bwipe!
+  call s:MakeRepo()
+  call avim#Setup()
+  call feedkeys("\<C-\>\<C-N>", 'xt')
+  call feedkeys(' n', 'xt')
+  let nr = bufnr()
+  call setline(1, 'int x;')
+
+  " <Esc> and Cancel close the dialog, there is no question to go back to.
+  for key in ["\<Esc>", "\<S-Tab>\<CR>"]
+    call feedkeys(' s', 'xt')
+    call assert_equal(['Save Untitled', '', 'File name', ''], s:NameDlg()[0:3])
+    call feedkeys(key, 'xt')
+    call assert_false(avim#close#IsOpen())
+    call assert_equal([], popup_list())
+    call assert_equal([nr, '', 1], [bufnr(), bufname(), &modified])
+  endfor
+
+  " A file that is there is only replaced when asked twice.
+  call feedkeys(" sa.txt\<CR>", 'xt')
+  call assert_match('File exists', s:NameDlg()[4])
+  call assert_equal(['one', 'two'], readfile('a.txt'))
+
+  call feedkeys("\<C-U>sub/c.c\<CR>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['int x;'], readfile('sub/c.c'))
+  call assert_equal([nr, 'c.c', 0], [bufnr(), expand('%:t'), &modified])
+  call assert_equal(['Agent', 'c.c'], avim#TabLabels())
+  call assert_equal('c', &filetype)
+
+  " It has a name now, there is no question the next time.
+  call setline(1, 'int y;')
+  call feedkeys(' s', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(['int y;'], readfile('sub/c.c'))
+
+  " Also without text.
+  call feedkeys(' n', 'xt')
+  call feedkeys(" sempty.txt\<CR>", 'xt')
+  call assert_equal([], readfile('empty.txt'))
+  call assert_equal(['Agent', 'c.c', 'empty.txt'], avim#TabLabels())
+  filetype off
 endfunc
 
 " <Space>q asks for the name of every new file with text, when saving.
@@ -4001,6 +4091,17 @@ func Test_avim_colors_at_startup()
         \ '--cmd "colorscheme desert"'))
 endfunc
 
+" ":lo" stays ":loadview" because that is listed before "lookup".
+func Test_avim_lookup_name()
+  call assert_equal('loadview', fullcommand('lo'))
+  call assert_equal('lockmarks', fullcommand('loc'))
+  call assert_equal('lolder', fullcommand('lol'))
+  call assert_equal('lopen', fullcommand('lop'))
+  call assert_equal('lookup', fullcommand('loo'))
+  call assert_equal('lookup', fullcommand('look'))
+  call assert_equal('lookup', fullcommand('lookup'))
+endfunc
+
 " ":se" stays ":set" because "set" is listed before "search".
 func Test_avim_search_name()
   call assert_equal('set', fullcommand('se'))
@@ -4029,7 +4130,7 @@ func s:WaitSearch(pat)
         \ && join(s:SLines(), "\n") !~# 'searching'})
 endfunc
 
-" A directory of files for the Search dialog.  ".git" and a symlink directory
+" A directory of files for the Look Up dialog.  ".git" and a symlink directory
 " hold text that must not be found.  "skip.bin" holds a NUL.
 func s:SearchTree()
   let dir = tempname()
@@ -4048,7 +4149,7 @@ func s:SearchTree()
   return dir
 endfunc
 
-" The Search dialog: what a finding looks like, Tab and the arrows, and Enter
+" The Look Up dialog: what a finding looks like, Tab and the arrows, and Enter
 " and Space opening the file at the matched line.
 func Test_avim_search_dialog()
   call s:SkipSmallScreen()
@@ -4057,15 +4158,15 @@ func Test_avim_search_dialog()
   call win_gotoid(s:Panels().diff)
   let main = s:Panels().main
   let mainbuf = winbufnr(main)
-  call assert_match('search#Open', maparg('<Space>s', 'n'))
+  call assert_match('search#Open', maparg('<Space>l', 'n'))
 
   call avim#search#Open()
   call assert_true(avim#search#IsOpen())
-  call assert_match('^Search in ', s:SLines()[0])
+  call assert_equal('Look up string', s:SLines()[0])
   call assert_equal('Query', s:SLines()[2])
   call assert_equal('', s:SLines()[3])
   call assert_equal('Findings', s:SLines()[5])
-  call assert_equal('Type to search in file contents', s:SLines()[6])
+  call assert_equal('Type to look up text in files', s:SLines()[6])
   call assert_match('AvimDlgLabelFocus', join(s:STypes(3), ' '))
   let pos = popup_getpos(avim#search#Popup())
   call assert_equal((&columns - pos.width) / 2 + 1, pos.col)
@@ -4155,13 +4256,16 @@ func Test_avim_search_dialog()
     call feedkeys("\<Esc>", 'xt')
   endfor
 
-  " :search takes the rest of the line, including a space.
-  execute 'search some text'
-  call assert_true(avim#search#IsOpen())
-  call assert_equal('some text', s:SLines()[3])
-  call feedkeys("\<Esc>", 'xt')
+  " :lookup takes the rest of the line, including a space.  :search is its old
+  " name.
+  for cmd in ['lookup', 'search']
+    execute cmd 'some text | ' .. cmd
+    call assert_true(avim#search#IsOpen())
+    call assert_equal('some text | ' .. cmd, s:SLines()[3])
+    call feedkeys("\<Esc>", 'xt')
+  endfor
 
-  call feedkeys("\<Space>s", 'xt')
+  call feedkeys("\<Space>l", 'xt')
   call assert_true(avim#search#IsOpen())
   call feedkeys("\<Esc>", 'xt')
   call assert_false(avim#search#IsOpen())
@@ -4235,7 +4339,7 @@ func Test_avim_fsearch_dialog()
 
   call avim#fsearch#Open()
   call assert_true(avim#fsearch#IsOpen())
-  call assert_match('^Files in ', s:FLines()[0])
+  call assert_equal('Open file', s:FLines()[0])
   call assert_equal('Query', s:FLines()[2])
   call assert_equal('', s:FLines()[3])
   call assert_equal('Files', s:FLines()[5])

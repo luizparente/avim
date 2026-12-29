@@ -1,4 +1,4 @@
-*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 18
+*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 29
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -1473,6 +1473,7 @@ tag		command		action ~
 |:lockvar|	:lockv[ar]	lock variables
 |:lolder|	:lol[der]	go to older location list
 |:lopen|	:lop[en]	open location window
+|:lookup|	:loo[kup]	look up text in the files of the current directory
 |:lprevious|	:lp[revious]	go to previous location
 |:lpfile|	:lpf[ile]	go to last location in previous file
 |:lrewind|	:lr[ewind]	go to the specified location, default first one
@@ -1633,7 +1634,7 @@ tag		command		action ~
 |:scriptencoding| :scripte[ncoding]  encoding used in sourced Vim script
 |:scriptversion|  :scriptv[ersion]   version of Vim script used
 |:scscope|	:scs[cope]	split window and execute cscope command
-|:search|	:sea[rch]	search for text in the files of the current directory
+|:search|	:sea[rch]	same as ":lookup"
 |:session|	:ses[sion]	list sessions and attach one
 |:set|		:se[t]		show or set options
 |:setfiletype|	:setf[iletype]	set 'filetype', unless it was set already

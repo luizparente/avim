@@ -2964,6 +2964,7 @@ $quote	eval.txt	/*$quote*
 :lockvar	eval.txt	/*:lockvar*
 :lol	quickfix.txt	/*:lol*
 :lolder	quickfix.txt	/*:lolder*
+:lookup	avim.txt	/*:lookup*
 :lop	quickfix.txt	/*:lop*
 :lopen	quickfix.txt	/*:lopen*
 :lp	quickfix.txt	/*:lp*
@@ -6387,6 +6388,7 @@ avim-harness	avim.txt	/*avim-harness*
 avim-icons	avim.txt	/*avim-icons*
 avim-job-ends	avim.txt	/*avim-job-ends*
 avim-keys	avim.txt	/*avim-keys*
+avim-lookup	avim.txt	/*avim-lookup*
 avim-mode-label	avim.txt	/*avim-mode-label*
 avim-names	avim.txt	/*avim-names*
 avim-new-file	avim.txt	/*avim-new-file*
@@ -6396,6 +6398,7 @@ avim-quit	avim.txt	/*avim-quit*
 avim-quit-all	avim.txt	/*avim-quit-all*
 avim-rename	avim.txt	/*avim-rename*
 avim-restore	avim.txt	/*avim-restore*
+avim-save	avim.txt	/*avim-save*
 avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*
 avim-session-explorer	avim.txt	/*avim-session-explorer*

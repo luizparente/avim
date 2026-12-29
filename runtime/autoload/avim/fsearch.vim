@@ -3,12 +3,12 @@ vim9script
 # aVim: the File Search dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 21
+# Last Change:	2026 Dec 29
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
-# shape as the Search dialog:
+# shape as the Look Up dialog:
 #
-#   Files in project.
+#   Open file
 #
 #   Query
 #   bar|
@@ -481,12 +481,7 @@ def Render()
     return
   endif
   var rows: list<dict<any>> = []
-  var name = fnamemodify(root, ':t')
-  if name == ''
-    name = root
-  endif
-  var title = 'Files in ' .. Clip(name, max([cw - 10, 4])) .. '.'
-  add(rows, Build([[title, 'AvimDlgTitle']]))
+  add(rows, Build([['Open file', 'AvimDlgTitle']]))
   add(rows, Build([['', '']]))
   add(rows, Label('Query', focus == 0))
   add(rows, QueryRow())

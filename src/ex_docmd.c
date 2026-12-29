@@ -6731,7 +6731,8 @@ ex_updatefromsource(exarg_T *eap UNUSED)
 #endif
 
 /*
- * ":search": open the Search dialog.  The rest of the line is the query.
+ * ":lookup" and ":search", its old name: open the Look Up dialog.  The rest of
+ * the line is the query.
  * ":se" is still ":set", because "set" comes first in the command table.
  */
 #ifdef FEAT_EVAL

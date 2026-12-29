@@ -1,14 +1,14 @@
 vim9script
 
-# aVim: the Search dialog
+# aVim: the Look Up dialog
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 21
+# Last Change:	2026 Dec 29
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the Commit Dialog:
 #
-#   Search in project.
+#   Look up string
 #
 #   Query
 #   foo|
@@ -20,7 +20,7 @@ vim9script
 # match.  The files are the ones of the File Explorer: the current directory,
 # hidden files included, the ".git" directory not, outside a repository too.
 # What is open is searched as it is in the buffer.  The rest is read from
-# disk.  See ":help avim-search".
+# disk.  See ":help avim-lookup".
 
 const PROP_TYPES = [
   'AvimDlgTitle', 'AvimDlgLabel', 'AvimDlgLabelFocus', 'AvimDlgBox',
@@ -111,7 +111,7 @@ def Busy(): bool
   return walking || scanning || query_timer != 0
 enddef
 
-# Open the dialog.  "arg" is the query from ":search".  Empty uses the text
+# Open the dialog.  "arg" is the query from ":lookup".  Empty uses the text
 # from the last time the dialog was open.
 export def Open(arg: string = '')
   if dialog != 0 && !empty(popup_getpos(dialog))
@@ -132,7 +132,7 @@ export def Open(arg: string = '')
   endif
   if &columns < 40 || &lines < 18
     echohl ErrorMsg
-    echomsg 'aVim: the window is too small for the search dialog'
+    echomsg 'aVim: the window is too small for the look up dialog'
     echohl None
     return
   endif
@@ -473,7 +473,7 @@ enddef
 def HintRow(): dict<any>
   var text = ''
   if query == ''
-    text = 'Type to search in file contents'
+    text = 'Type to look up text in files'
   elseif !Busy()
     text = 'No matches'
   endif
@@ -498,12 +498,7 @@ def Render()
     return
   endif
   var rows: list<dict<any>> = []
-  var name = fnamemodify(root, ':t')
-  if name == ''
-    name = root
-  endif
-  var title = 'Search in ' .. Clip(name, max([cw - 11, 4])) .. '.'
-  add(rows, Build([[title, 'AvimDlgTitle']]))
+  add(rows, Build([['Look up string', 'AvimDlgTitle']]))
   add(rows, Build([['', '']]))
   add(rows, Label('Query', focus == 0))
   add(rows, QueryRow())

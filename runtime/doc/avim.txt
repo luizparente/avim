@@ -30,7 +30,7 @@ the aVim version.
 8. Names and environment	|avim-names|
 9. Commit Dialog		|avim-commit|
 10. Updating			|avim-update|
-11. Search			|avim-search|
+11. Look Up			|avim-lookup|
 12. File Search			|avim-file-search|
 13. Sessions			|avim-sessions|
 
@@ -130,6 +130,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
 	<Space>n	Open a new empty file, see |avim-new-file|.
+	<Space>s	Save the file with the cursor, see |avim-save|.
 	<Space>r	Rename a file, in the File Explorer, see |avim-rename|.
 	<Space><Del>	Delete a file, in the File Explorer, see
 			|avim-delete-file|.  On macOS <Space><BS> too.
@@ -137,7 +138,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>q	Quit aVim, see |avim-quit|.
 	<S-Tab>		Show the next tab in the Main Panel, see |avim-tabs|.
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
-	<Space>s	Open the Search dialog, see |avim-search|.
+	<Space>l	Open the Look Up dialog, see |avim-lookup|.
 	<Space>o	Open the File Search dialog, see |avim-file-search|.
 	<Space>w	Go to the Session Explorer, see |avim-sessions|.
 	[w		Show the previous session.
@@ -312,7 +313,7 @@ not touched is shown puts the file in its place.
 
 While it has no text, <Space>x closes it and <Space>q quits without asking
 about it.  With text they ask what to do, as for any file.  "Save" then asks
-for the name: >
+for the name, and so does <Space>s, see |avim-save|: >
 
 	 Save Untitled
 
@@ -323,6 +324,7 @@ for the name: >
 <
 	Save		Write the file, as `:write` does, and go on.
 	Cancel		Go back to the question before, nothing is written.
+			After <Space>s there is none, the dialog closes.
 
 The cursor starts in the name, where <CR> is Save.  <Tab>, <S-Tab>, <Up> and
 <Down> move between the name and the buttons, <CR> or <Space> press the button
@@ -340,6 +342,13 @@ stays written when you go back.
 
 This is only for files made with <Space>n.  `:write {name}` works for them as
 for any other buffer.
+
+							*avim-save*
+<Space>s writes the file with the cursor, as `:write` does, and keeps it open.
+A new file made with <Space>n is asked for its name first, in the dialog above,
+and then stays open under that name.  When the file cannot be written the
+reason is shown.  In an explorer or a terminal there is nothing to save, a
+message says so.
 
 							*avim-close-tab*
 <Space>x closes the file that is shown: its tab goes and the tab on the left
@@ -832,22 +841,24 @@ The URL of the quick installer that is downloaded and run, used for testing: >
 	AVIM_ARCHIVE_URL, see scripts/quick_install/quick_install.sh.
 
 ==============================================================================
-11. Search						*avim-search*
+11. Look Up					*avim-lookup* *avim-search*
 
-<Space>s in Standard Mode opens a dialog in the middle of the screen, over
-everything else, with a shadow behind it.  |:search| does the same.  The keys
+<Space>l in Standard Mode opens a dialog in the middle of the screen, over
+everything else, with a shadow behind it.  |:lookup| does the same.  The keys
 go to the dialog until it is closed.  It does not open when the window is
 smaller than 40 columns or 18 lines.
 
-							*:search*
-:sea[rch] {text}	Open the dialog and search for {text}.
-:sea[rch]		Open the dialog.  The text from last time is there
+							*:lookup*
+:loo[kup] {text}	Open the dialog and look up {text}.
+:loo[kup]		Open the dialog.  The text from last time is there
 			again.
+							*:search*
+:sea[rch] [{text}]	Same as :lookup, this is its old name.
 
-:se is still |:set|.  :sea is this command.  A '|' in {text} is part of the
-text, so another command cannot follow :search on the same line.
+:lo is still |:loadview| and :se is still |:set|.  A '|' in {text} is part of
+the text, so another command cannot follow :lookup on the same line.
 
-The search looks for a literal string in the files of the current directory,
+It looks for a literal string in the files of the current directory,
 the same files as the |avim-file-explorer|: hidden files are included, a
 ".git" directory is not, and a directory that is a symbolic link is not
 entered.  It works outside a git repository.  A string in lower case ignores
@@ -859,7 +870,7 @@ list is the line that will be shown.  A file that is not open is read from
 disk.  A binary file (a NUL in its first 8 Kbyte) is skipped, and so is a
 file larger than one megabyte. >
 
-	 Search in project.
+	 Look up string
 
 	 Query
 	 foo|
@@ -918,7 +929,7 @@ is not entered.  It works outside a git repository.  The text inside a file
 is not a match.  A string in lower case ignores case.  A string with an upper
 case character matches that case.  An empty string does not search. >
 
-	 Files in project.
+	 Open file
 
 	 Query
 	 bar|

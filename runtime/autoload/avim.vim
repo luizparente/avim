@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 28
+# Last Change:	2026 Dec 29
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -2050,7 +2050,7 @@ def SetupMappings()
     execute 'tnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
   endfor
   nnoremap <silent> <Space>c <ScriptCmd>avim#commit#Open()<CR>
-  nnoremap <silent> <Space>s <ScriptCmd>avim#search#Open()<CR>
+  nnoremap <silent> <Space>l <ScriptCmd>avim#search#Open()<CR>
   nnoremap <silent> <Space>o <ScriptCmd>avim#fsearch#Open()<CR>
   nnoremap <silent> <Space>w <ScriptCmd>avim#session#Open()<CR>
   nnoremap <silent> [w <ScriptCmd>avim#session#Cycle(-1)<CR>
@@ -2061,6 +2061,7 @@ def SetupMappings()
   nnoremap <silent> <Space>f <ScriptCmd>GotoView('files')<CR>
   nnoremap <silent> <Space>m <ScriptCmd>Goto('main')<CR>
   nnoremap <silent> <Space>n <ScriptCmd>NewFile()<CR>
+  nnoremap <silent> <Space>s <ScriptCmd>SaveCurrent()<CR>
   nnoremap <silent> <Space>t <ScriptCmd>ToggleTerminal()<CR>
   # Also mapped where it does nothing: <Space> opens a file in an explorer, and
   # then the "x" would delete a character in it.
@@ -2323,12 +2324,13 @@ def NewFile()
 enddef
 
 # Ask for the name to write the new file "nr" under.  "then" is what to do once
-# it is written, "close" or "quit".  "path", "error" and "replace" are what was
+# it is written, "close", "quit" or "stay".  "path", "error" and "replace" are what was
 # typed before, why that was not written and the file that <CR> may replace.
 def AskName(nr: number, then: string, path: string = '', error: string = '',
     replace: string = ''): bool
   ShowBuffer(nr)
-  var back = then == 'close' ? $"avim#CloseTab('', {nr})" : 'avim#Quit()'
+  var back = then == 'close' ? $"avim#CloseTab('', {nr})"
+        : then == 'quit' ? 'avim#Quit()' : ''
   if avim#close#OpenName('Save ' .. ShortName(nr), $"avim#SaveNew({nr}, '{then}')",
         back, path, error, replace)
     return true
@@ -2392,8 +2394,32 @@ export def SaveNew(nr: number, then: string)
   RedrawView('files')
   if then == 'close'
     CloseTab()
-  else
+  elseif then == 'quit'
     Quit('save')
+  endif
+enddef
+
+# <Space>s: write the file with the cursor and keep it open.  A new file is asked
+# for its name first.
+def SaveCurrent()
+  var error = ''
+  if &buftype =~ '^[ntp]'
+    # An explorer or a terminal.  Say so, or it looks like a file was written.
+    error = 'aVim: there is no file here to save'
+  elseif IsUntitled(bufnr())
+    AskName(bufnr(), 'stay')
+    return
+  else
+    try
+      write
+    catch
+      error = substitute(v:exception, '^Vim(\a\+):', '', '')
+    endtry
+  endif
+  if error != ''
+    echohl ErrorMsg
+    echomsg error
+    echohl None
   endif
 enddef
 

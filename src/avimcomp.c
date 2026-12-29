@@ -823,6 +823,8 @@ static int ed_col = 1;		/* the cursor is between these */
 static int ed_col_max = 1;
 static int ed_bottom = 0;	/* of the scroll region, zero: the screen */
 static int ed_vis = 1;		/* the editor shows the cursor */
+static int ed_show = 0;		/* the last sequence was to show it */
+static int ed_blink_due = 0;	/* blinking was switched off with it */
 static int ed_sync = 0;		/* in a synchronized update */
 static int ed_left = 0;		/* it left the alternate screen */
 
@@ -859,16 +861,20 @@ ed_csi_done(int final)
     int one;
 
     ed_csi[ed_csi_len] = '\0';
+    ed_show = 0;
     if (*s == '?' && (final == 'h' || final == 'l'))
     {
         int on = final == 'h';
+        int blink = 0;
 
         for (++s; *s != '\0'; ++s)
         {
             int mode = (int)strtol(s, &s, 10);
 
             if (mode == 25)
-                ed_vis = on;
+                ed_vis = ed_show = on;
+            else if (mode == 12)
+                blink = on;
             else if (mode == 2026)
                 ed_sync = on;
             else if (mode == 47 || mode == 1047 || mode == 1049)
@@ -881,6 +887,8 @@ ed_csi_done(int final)
             if (*s != ';')
                 break;
         }
+        if (ed_show && blink)
+            ed_show = 2;
         return;
     }
     if (*s != '\0' && (*s < '0' || *s > ';'))
@@ -965,8 +973,16 @@ ed_csi_done(int final)
         ed_row = 0;
 }
 
+/* Who the cursor is for. */
+#define CURSOR_EDITOR 0
+#define CURSOR_PANEL  1
+#define CURSOR_NOBODY 2
+
+static int cursor_owner(int *row, int *col);
+
+/* May change "s": the editor does not show a cursor that is not its own. */
     static void
-ed_track(const char *s, int n)
+ed_track(char *s, int n)
 {
     int i;
 
@@ -1030,6 +1046,16 @@ ed_track(const char *s, int n)
             {
                 ed_state = ED_GROUND;
                 ed_csi_done(c);
+                /* The terminal would show it where the editor has it, in the
+                 * middle of a panel, until overlay_paint() is next.  That
+                 * one shows the cursor when it has to be. */
+                if (ed_show && !ed_left
+                        && cursor_owner(NULL, NULL) != CURSOR_EDITOR)
+                {
+                    s[i] = 'l';
+                    if (ed_show == 2)
+                        ed_blink_due = 1;
+                }
             }
             else if (ed_csi_len + 1 < (int)sizeof ed_csi)
                 ed_csi[ed_csi_len++] = (char)c;
@@ -1283,6 +1309,8 @@ width_is_certain(const avim_cell_T *cell)
 
 static int paint_begun = 0;
 
+static void read_editor(void);
+
     static void
 paint_begin(void)
 {
@@ -1363,12 +1391,37 @@ panel_painted(const comp_panel_T *p)
         && !messages_shown && !ed_left;
 }
 
+/*
+ * Get who the cursor is for now.  For CURSOR_PANEL its place on the screen is
+ * put in "row" and "col", unless they are NULL.
+ */
+    static int
+cursor_owner(int *row, int *col)
+{
+    const comp_panel_T *p = focus_panel;
+    int r, c;
+
+    if (cursor_hidden)
+        return CURSOR_NOBODY;
+    if (p == NULL || p->mode != PANEL_INPUT || !panel_painted(p))
+        return CURSOR_EDITOR;
+    r = p->row + (p->cur_row < p->h ? p->cur_row : p->h - 1);
+    c = p->col + (p->cur_col < p->w ? p->cur_col : p->w - 1);
+    if (cell_covered(r, c))
+        return CURSOR_NOBODY;
+    if (row != NULL)
+        *row = r;
+    if (col != NULL)
+        *col = c;
+    return CURSOR_PANEL;
+}
+
     static void
 overlay_paint(void)
 {
     comp_panel_T *p;
     int row = 0, col = 0, vis;
-    int in_panel = 0;
+    int owner, in_panel;
 
     overlay_dirty = 0;
     paint_begun = 0;
@@ -1402,24 +1455,20 @@ overlay_paint(void)
         paint_panel(p);
     }
 
-    vis = ed_vis && !cursor_hidden;
-    p = focus_panel;
-    if (p != NULL && p->mode == PANEL_INPUT && panel_painted(p)
-            && !cursor_hidden)
+    owner = cursor_owner(&row, &col);
+    in_panel = owner == CURSOR_PANEL;
+    vis = in_panel ? focus_panel->cur_vis : owner == CURSOR_EDITOR && ed_vis;
+    if (ed_blink_due)
     {
-        row = p->row + (p->cur_row < p->h ? p->cur_row : p->h - 1);
-        col = p->col + (p->cur_col < p->w ? p->cur_col : p->w - 1);
-        if (cell_covered(row, col))
-            vis = 0;
-        else
-        {
-            in_panel = 1;
-            vis = p->cur_vis;
-        }
+        ed_blink_due = 0;
+        paint_str("\033[?12h");
     }
     if (!paint_begun && in_panel == cursor_moved && vis == cursor_vis
             && (!in_panel || (row == cursor_row && col == cursor_col)))
         return;
+    /* Before it is moved, or it shows in the new place. */
+    if (!vis && !paint_begun)
+        paint_str("\033[?25l");
     if (in_panel)
     {
         if (!paint_begun && !cursor_moved)
@@ -1432,8 +1481,6 @@ overlay_paint(void)
         paint_str("\033[0m\0338");
     if (vis)
         paint_str("\033[?25h");
-    else if (!paint_begun)
-        paint_str("\033[?25l");
     if (paint_begun && !ed_sync)
         paint_str("\033[?2026l");
     cursor_moved = in_panel;
@@ -1442,10 +1489,13 @@ overlay_paint(void)
     cursor_vis = vis;
 }
 
-/* Call this with every piece of editor output, before it is written. */
+/* Call this with every piece of editor output, before it is written.  "s" may
+ * be changed, see ed_track(). */
     static void
-editor_output(const char *s, int n)
+editor_output(char *s, int n)
 {
+    /* Who the cursor is for depends on what the editor said before it. */
+    read_editor();
     if (cursor_moved)
     {
         paint_str("\033[?25l\0338");

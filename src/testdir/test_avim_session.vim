@@ -411,6 +411,90 @@ func Test_avim_session_helper_cursor()
   endtry
 endfunc
 
+" Everything that aVim wrote to the terminal, see s:StartHarness().
+let s:output = ''
+
+func s:Output(channel, msg)
+  let s:output ..= a:msg
+endfunc
+
+" When the editor drew something while the user was typing in the Agent, its own
+" cursor showed up in the panel, until the compositor was next.  This does not
+" show in term_getcursor(), look at what is written.
+func Test_avim_session_no_editor_cursor()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'printf "one\r\ntwo\r\nREADY\033[?25l"',
+          \ 'exec sleep 9999',
+          \ ], 'READY', [], #{callback: function('s:Output')})
+    call s:EnterInput(buf)
+    call s:AssertCursor(buf, 0)
+    " Let the editor finish what belongs to the change of the mode.
+    call term_wait(buf, 500)
+    let s:output = ''
+    for name in ['first', 'second', 'third']
+      call writefile(['x'], repo .. '/' .. name)
+      call WaitForAssert({-> assert_match(name, s:Screen(buf))}, 20000)
+    endfor
+    call term_wait(buf, 100)
+    call assert_notmatch("\<Esc>\\[?[0-9;]*25h", s:output)
+
+    " The editor shows it again when it is for a file or the command line.
+    call s:LeaveInput(buf)
+    call term_sendkeys(buf, ':')
+    call s:AssertCursor(buf, 1)
+    call term_sendkeys(buf, "\<Esc>")
+  finally
+    call s:Stop(buf, repo)
+    let s:output = ''
+  endtry
+endfunc
+
+" A harness that pauses in the middle of a redraw, without a synchronized
+" update.  Its cursor was shown where it was drawing.
+func Test_avim_session_no_drawing_cursor()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'printf "one\r\ntwo\r\nREADY"',
+          \ 'read line',
+          \ 'i=0',
+          \ 'while [ $i -lt 100 ]; do',
+          \ '  i=$((i + 1))',
+          \ '  printf "\0337\033[2;5Hdraw $i"',
+          \ '  sleep 0.004',
+          \ '  printf "\0338"',
+          \ '  sleep 0.03',
+          \ 'done',
+          \ 'printf "\033[5;1HDONE"',
+          \ 'exec sleep 9999',
+          \ ], 'READY', [], #{callback: function('s:Output')})
+    call s:EnterInput(buf)
+    call s:AssertCursor(buf, 1)
+    let row = s:Find(buf, 'one')[0] + 1
+    let s:output = ''
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_match('DONE', s:Screen(buf))}, 20000)
+    " Nearly all of them were wrong.  On a busy system "sleep" can take so long
+    " that a few still are.
+    let shown = split(s:output, "\<Esc>\\[?25h", 1)[:-2]
+    call assert_true(len(shown) > 20, 'shown: ' .. len(shown))
+    call filter(shown, {_, v -> v =~ "\<Esc>\\[" .. row .. ';\d\+H$'})
+    call assert_true(len(shown) < 20, 'shown while drawing: ' .. len(shown))
+    " It does go where the harness leaves it.
+    let pos = s:Find(buf, 'DONE')
+    call WaitForAssert({-> assert_equal([pos[0], pos[1] + 4], term_getcursor(buf)[0:1])}, 10000)
+  finally
+    call s:Stop(buf, repo)
+    let s:output = ''
+  endtry
+endfunc
+
 " Standard Mode hides the host cursor.  Input Mode, Select Mode, and the
 " command line show it again.
 func Test_avim_session_standard_cursor()
@@ -1120,19 +1204,20 @@ func Test_avim_session_shell_frame()
 endfunc
 
 " Start aVim with a harness that runs the lines of "script" with "sh", and wait
-" for "ready" to show up.  "extra" is more arguments.
-func s:StartHarness(repo, script, ready, extra = [])
+" for "ready" to show up.  "extra" is more arguments, "options" is more for
+" term_start().
+func s:StartHarness(repo, script, ready, extra = [], options = {})
   let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
   let dir = a:repo .. '/.git/harness'
   call mkdir(dir, 'p')
   call writefile(a:script, dir .. '/agent.sh')
   let buf = term_start([fnamemodify(GetVimProg(), ':p'), '-u', 'NORC', '-N', '-U', 'NONE', '-i', 'NONE',
         \ '--cmd', 'set t_u7= termguicolors mouse=a',
-        \ '--cmd', 'let g:avim_harness = "sh .git/harness/agent.sh"'] + a:extra, #{
+        \ '--cmd', 'let g:avim_harness = "sh .git/harness/agent.sh"'] + a:extra, extend(#{
         \ cwd: a:repo,
         \ term_rows: 24,
         \ term_cols: 100,
-        \ })
+        \ }, a:options))
   call WaitForAssert({-> assert_match(a:ready, s:Screen(buf))}, 20000)
   return buf
 endfunc

@@ -1020,11 +1020,46 @@ rows_encode(void)
     free(from);
 }
 
+/* A harness that redraws without a synchronized update takes the cursor all
+ * over the screen.  When it goes to another row it may only be there to draw,
+ * it is shown there when the harness is quiet for this long, */
+#define CURSOR_QUIET 10
+/* and at the latest after this time. */
+#define CURSOR_MAX  200
+
+static int ag_cursor_held = 0;	    /* the compositor has an older one */
+static long ag_cursor_since = 0;    /* since when */
+
 /*
- * Send what changed since the last frame.
+ * Whether the compositor has to keep the cursor it has instead of "cursor".
+ */
+    static int
+ag_hold_cursor(const int *cursor)
+{
+    const int *sent = ag_sent_cursor;
+    long quiet = ag_since(ag_dirty_last);
+
+    if (sent[2] < 0 || (!sent[2] && !cursor[2])
+            || memcmp(cursor, sent, sizeof ag_sent_cursor) == 0
+            || ag_sent_size[0] != ag_rows || ag_sent_size[1] != ag_cols
+            || vterm_screen_sync_active(ag_screen)
+            || quiet >= CURSOR_QUIET)
+        return 0;
+    /* What was typed moves it in the row, do not wait for that. */
+    if (quiet >= FRAME_QUIET
+            && (!sent[2] || (cursor[2] && cursor[0] == sent[0])))
+        return 0;
+    if (!ag_cursor_held)
+        ag_cursor_since = ag_now();
+    return ag_since(ag_cursor_since) < CURSOR_MAX;
+}
+
+/*
+ * Send what changed since the last frame.  With "hold" the cursor may stay
+ * where it was, see ag_hold_cursor().
  */
     static void
-ag_send_frame(void)
+ag_send_frame(int hold)
 {
     char msg[64];
     int cursor[3];
@@ -1044,6 +1079,9 @@ ag_send_frame(void)
     cursor[0] = pos.row + ag_view;
     cursor[1] = pos.col;
     cursor[2] = visible && cursor[0] < ag_rows;
+    ag_cursor_held = hold && ag_hold_cursor(cursor);
+    if (ag_cursor_held)
+        memcpy(cursor, ag_sent_cursor, sizeof cursor);
 
     for (row = 0; row < ag_rows && row < row_alloc; ++row)
     {
@@ -1110,15 +1148,29 @@ ag_publish(void)
             wait = SYNC_MAX - ag_since(ag_sync_since);
     }
     /* The compositor is behind.  Send the newest screen when it is not. */
-    if (!ag_dirty || !queue_empty(&ag_to_comp))
+    if (!queue_empty(&ag_to_comp))
         return wait;
+    if (!ag_dirty)
+    {
+        long left;
+
+        if (!ag_cursor_held)
+            return wait;
+        left = CURSOR_QUIET - ag_since(ag_dirty_last);
+        if (left > 0)
+            return wait >= 0 && wait < left ? wait : left;
+        ag_send_frame(1);
+        return wait;
+    }
     /* An open update means that the screen before it is complete.  Otherwise
      * wait for a pause, so that half a redraw is not shown. */
     if (vterm_screen_sync_active(ag_screen)
             || ag_since(ag_dirty_last) >= FRAME_QUIET
             || ag_since(ag_dirty_since) >= FRAME_MAX)
     {
-        ag_send_frame();
+        ag_send_frame(1);
+        if (ag_cursor_held && (wait < 0 || wait > CURSOR_QUIET))
+            wait = CURSOR_QUIET;
         return wait;
     }
     return FRAME_QUIET - ag_since(ag_dirty_last);
@@ -1499,7 +1551,7 @@ ag_send_exit(int status)
     {
         vterm_screen_sync_end(ag_screen);
         ag_view = 0;
-        ag_send_frame();
+        ag_send_frame(0);
     }
     n = sprintf(msg, "EXIT %d\n", status);
     (void)queue_add(&ag_to_comp, msg, (size_t)n);

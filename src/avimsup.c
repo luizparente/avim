@@ -186,6 +186,7 @@ typedef struct {
     char	worktree[SUP_PATH];
     char	branch[SUP_NAME];
     int		restored;		/* from a worktree left on disk */
+    int		show_list;		/* show the sessions once it says HELLO */
     int		reported;		/* answered PREPARE or SAVE */
     int		running;		/* its agent runs */
     int		left;			/* BYE: it is exiting on its own */
@@ -3976,18 +3977,34 @@ cmd_create(sup_link_T *L, const char *name)
     enqueue_job(&j);
 }
 
+/* Tell the editor of "s" to show the Session Explorer, or remember to when it
+ * has not connected yet. */
+    static void
+show_sessions(sup_sess_T *s)
+{
+    s->show_list = s->link < 0;
+    if (s->link >= 0)
+	link_put(&links[s->link], "SHOW", "sessions");
+}
+
+/* "ATTACH <id>", or "ATTACH <id> list" when it was chosen in the Session
+ * Explorer, the session then shows its own. */
     static void
 cmd_attach(sup_link_T *L, const char *arg)
 {
     int		id = atoi(arg);
+    sup_sess_T	*s = sup_find(id);
 
-    if (sup_find(id) == NULL)
+    if (s == NULL)
     {
 	link_want_err(L, "aVim: that session is not running");
 	return;
     }
     if (id != attached_id)
 	sup_attach(id, 1);
+    s->show_list = 0;
+    if (strstr(arg, " list") != NULL)
+	show_sessions(s);
 }
 
     static void
@@ -4565,6 +4582,8 @@ sup_on_line(sup_link_T *L, char *line)
 	if (s->id == 1 && stale_n > 0 && !stale_answered)
 	    link_want_stale(L);
 	link_want_table(L);
+	if (s->show_list)
+	    show_sessions(s);
 	return;
     }
     if (cmd_quit(L, line))

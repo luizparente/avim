@@ -6,16 +6,14 @@ vim9script
 # Last Change:	2026 Dec 28
 #
 # The process on the screen is one session.  The parent owns the terminal and
-# pushes the list of sessions.  This script draws that list, asks for the name
-# of a new session, which is its git branch, and asks to close this one.  It does not look at another session's
-# files.
+# pushes the list of sessions.  The Session Explorer, a view of the left panel
+# (see avim.vim), shows that list.  This script keeps it, asks for the name of a
+# new session, which is its git branch, and asks to close this one.  It does not
+# look at another session's files.
 
 var rows: list<dict<any>> = []
 var pending: list<dict<any>> = []
 var in_table = false
-var sel = 0
-var dialog = 0
-var shadow = 0
 var stale: list<dict<any>> = []
 var in_stale = false
 # The parent told this editor to leave, nothing is asked any more.
@@ -75,14 +73,6 @@ enddef
 
 export def LastCmd(): string
   return last_cmd
-enddef
-
-export def IsOpen(): bool
-  return dialog != 0 && popup_getpos(dialog) != {}
-enddef
-
-export def Popup(): number
-  return dialog
 enddef
 
 def ChannelOpen(): bool
@@ -213,6 +203,13 @@ export def New(name: string = '')
   Request(typed)
 enddef
 
+# ":session" and <Space>w.
+export def Open()
+  if !avim#OpenSessions()
+    echomsg 'aVim: the Session Explorer needs the panels'
+  endif
+enddef
+
 export def Close()
   var id = MyId()
   if id == 0
@@ -230,12 +227,25 @@ export def Close()
   AskDiscard('close')
 enddef
 
-def Attach(id: number)
-  last_cmd = 'ATTACH ' .. id
-  CloseDialog()
-  Send('ATTACH ' .. id)
+# The sessions, "on" marks the one that this editor is.
+export def Rows(): list<dict<any>>
+  var mine = MyId()
+  return mapnew(rows, (_, r) =>
+      extend(copy(r), {on: mine > 0 ? r.id == mine : r.on}))
 enddef
 
+# Show session "id".  With "list" it was chosen in the Session Explorer: that
+# session then shows its Agent, with the cursor in its own Session Explorer.
+export def Attach(id: number, list: bool = false)
+  last_cmd = 'ATTACH ' .. id .. (list ? ' list' : '')
+  # The one on the screen already, the parent has nothing to switch.
+  if list && id == MyId()
+    avim#ShowSessions()
+  endif
+  Send(last_cmd)
+enddef
+
+# "[w" and "]w".  From the Session Explorer it is as choosing there.
 export def Cycle(dir: number)
   if len(rows) == 0
     return
@@ -253,7 +263,7 @@ export def Cycle(dir: number)
     nxt += n
   endif
   if rows[nxt].id != rows[cur].id
-    Attach(rows[nxt].id)
+    Attach(rows[nxt].id, get(b:, 'avim_view', '') == 'sessions')
   endif
 enddef
 
@@ -275,18 +285,6 @@ def ShowCursor()
   if exists('*avim#SyncCursor')
     avim#SyncCursor()
   endif
-enddef
-
-def CloseDialog()
-  if shadow != 0
-    popup_close(shadow)
-    shadow = 0
-  endif
-  if dialog != 0
-    popup_close(dialog)
-    dialog = 0
-  endif
-  ShowCursor()
 enddef
 
 def EnsureType(type: string, pri: number)
@@ -311,43 +309,6 @@ def SetupHighlight()
   EnsureType('AvimDlgSelNC', 100)
 enddef
 
-def RowCount(): number
-  return len(rows) == 0 ? 1 : len(rows)
-enddef
-
-def DialogRows(): number
-  return 4 + RowCount()
-enddef
-
-def Measure()
-  cw = 28
-  for r in rows
-    var w = strdisplaywidth(r.name) + 6
-    if w > cw
-      cw = w
-    endif
-  endfor
-  if cw > &columns - 6
-    cw = max([&columns - 6, 10])
-  endif
-enddef
-
-def Place()
-  var outer_w = cw + 4
-  var outer_h = DialogRows() + 2
-  var line = max([1, (&lines - outer_h) / 2 + 1])
-  var col = max([1, (&columns - outer_w) / 2 + 1])
-  popup_setoptions(dialog, {line: line, col: col, pos: 'topleft'})
-  popup_setoptions(shadow, {
-    line: line + 1,
-    col: col + 2,
-    minwidth: outer_w,
-    maxwidth: outer_w,
-    minheight: outer_h,
-    maxheight: outer_h,
-  })
-enddef
-
 # Border characters.  The source stays ASCII so this file still compiles
 # when 'encoding' is not utf-8.
 def BorderChars(): list<string>
@@ -356,22 +317,6 @@ def BorderChars(): list<string>
           nr2char(0x256d), nr2char(0x256e), nr2char(0x256f), nr2char(0x2570)]
   endif
   return ['-', '|', '-', '|', '+', '+', '+', '+']
-enddef
-
-# The row under the cursor has the color of its session, the brand green for
-# Session 1, which has no accent.  In Session 1 its own row is left to
-# "AvimDlgSel", which a color scheme can set.
-def Selected(r: dict<any>): string
-  if r.accent == '' && empty($AVIM_SESSION_ACCENT)
-    return 'AvimDlgSel'
-  endif
-  var type = 'AvimDlgSel' .. r.id
-  var hex = r.accent =~# '^#\x\{6\}$' ? r.accent : '#b7c83d'
-  execute 'highlight ' .. type .. ' guifg=#04200a guibg=' .. hex
-        .. ' ctermfg=16 ctermbg=' .. avim#colors#AccentCterm(r.accent)
-        .. ' cterm=bold gui=bold'
-  EnsureType(type, 100)
-  return type
 enddef
 
 # A branch name can be longer than the dialog is wide.  Keep "room" cells.
@@ -384,130 +329,6 @@ def Clip(name: string, room: number): string
     text = strcharpart(text, 0, strchars(text) - 1)
   endwhile
   return text .. '...'
-enddef
-
-def Pad(text: string): string
-  var dw = strdisplaywidth(text)
-  return dw >= cw ? text : text .. repeat(' ', cw - dw)
-enddef
-
-def Render()
-  if !IsOpen()
-    return
-  endif
-  var mine = MyId()
-  var out: list<dict<any>> = []
-  add(out, {text: 'Sessions', props: [{col: 1, length: 8, type: 'AvimDlgTitle'}]})
-  add(out, {text: '', props: []})
-  if len(rows) == 0
-    add(out, {text: 'No sessions', props: [{col: 1, length: 11, type: 'AvimDlgDim'}]})
-  endif
-  for i in range(len(rows))
-    var r = rows[i]
-    var marked = (mine > 0 && r.id == mine) || (mine == 0 && r.on)
-    var lead = marked ? '* ' : '  '
-    var text = Pad(lead .. Clip(r.name, max([cw - 4, 4])))
-    var props: list<dict<any>> = []
-    if i == sel
-      add(props, {col: 1, length: strlen(text), type: Selected(r)})
-    endif
-    add(out, {text: text, props: props})
-  endfor
-  add(out, {text: '', props: []})
-  var hint = 'Enter attaches   Esc closes'
-  add(out, {text: hint, props: [{col: 1, length: strlen(hint), type: 'AvimDlgDim'}]})
-  popup_settext(dialog, out)
-enddef
-
-def Filter(id: number, key: string): bool
-  if key == "\<Down>" || key == 'j'
-    if sel < len(rows) - 1
-      sel += 1
-      Render()
-    endif
-  elseif key == "\<Up>" || key == 'k'
-    if sel > 0
-      sel -= 1
-      Render()
-    endif
-  elseif key == "\<CR>" || key == ' '
-    if sel >= 0 && sel < len(rows)
-      Attach(rows[sel].id)
-    endif
-  elseif key == "\<Esc>" || key == "\<C-C>"
-    CloseDialog()
-  endif
-  return true
-enddef
-
-export def Open()
-  if IsOpen()
-    Render()
-    return
-  endif
-  SetupHighlight()
-  Measure()
-  sel = 0
-  var mine = MyId()
-  for i in range(len(rows))
-    if (mine > 0 && rows[i].id == mine) || rows[i].on
-      sel = i
-    endif
-  endfor
-  HideCursor()
-  dialog = popup_create([''], {
-    zindex: 300,
-    line: 1,
-    col: 1,
-    pos: 'topleft',
-    minwidth: cw,
-    maxwidth: cw,
-    minheight: DialogRows(),
-    maxheight: DialogRows(),
-    wrap: false,
-    padding: [0, 1, 0, 1],
-    border: [1, 1, 1, 1],
-    borderchars: BorderChars(),
-    borderhighlight: ['AvimDlgBorder'],
-    highlight: 'AvimDlgNormal',
-    modal: true,
-    mapping: false,
-    drag: false,
-    filter: Filter,
-  })
-  if dialog == 0
-    ShowCursor()
-    return
-  endif
-  shadow = popup_create([''], {
-    zindex: 299,
-    pos: 'topleft',
-    line: 1,
-    col: 1,
-    highlight: 'AvimDlgShadow',
-    wrap: false,
-    focusable: false,
-  })
-  Place()
-  Render()
-enddef
-
-export def Apply()
-  if !IsOpen()
-    return
-  endif
-  if sel >= len(rows)
-    sel = max([len(rows) - 1, 0])
-  endif
-  Measure()
-  popup_setoptions(dialog, {
-    minwidth: cw,
-    maxwidth: cw,
-    minheight: DialogRows(),
-    maxheight: DialogRows(),
-  })
-  Place()
-  Render()
 enddef
 
 def TakeRow(line: string)
@@ -950,7 +771,12 @@ export def Feed(line: string)
     endif
     rows = pending
     pending = []
-    Apply()
+    avim#RedrawSessions()
+    return
+  endif
+  if line ==# 'SHOW sessions'
+    # Not from the channel callback: the cursor may be in a terminal.
+    timer_start(0, (_) => avim#ShowSessions())
     return
   endif
   if stridx(line, 'ERR ') == 0
@@ -1020,7 +846,6 @@ export def Connect()
 enddef
 
 export def Reset()
-  CloseDialog()
   avim#quit#Reset()
   CloseDiscard()
   leaving = false
@@ -1033,7 +858,6 @@ export def Reset()
   stale = []
   in_table = false
   in_stale = false
-  sel = 0
   last_cmd = ''
   if connect_timer != 0
     timer_stop(connect_timer)

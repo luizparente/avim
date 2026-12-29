@@ -138,7 +138,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>c	Open the Commit Dialog, see |avim-commit|.
 	<Space>s	Open the Search dialog, see |avim-search|.
 	<Space>o	Open the File Search dialog, see |avim-file-search|.
-	<Space>w	Open the Session dialog, see |avim-sessions|.
+	<Space>w	Go to the Session Explorer, see |avim-sessions|.
 	[w		Show the previous session.
 	]w		Show the next session.
 
@@ -981,17 +981,28 @@ When the current directory is not a git repository, :newsession prints an
 error and does not start a process.
 
 							*:session*
-:ses[sion]		Open the Session dialog.  <Space>w does the same.
+:ses[sion]		Go to the Session Explorer.  <Space>w does the same.
 			:se is still |:set|.  :sea is still |:search|.
 
-The dialog lists every running session by name.  The current one is marked.  The
-line under the cursor has the color of its session, Session 1 the green of the
-ribbon.  <Up> and <Down> move.  <CR> shows the chosen session and closes the
-dialog.  <Esc> closes the dialog.
+							*avim-session-explorer*
+The Session Explorer is a view of the left panel, like the Diff Explorer and
+the File Explorer.  It lists every running session by name, "*" marks the
+current one, and it scrolls when they do not fit.  A name that is cut off is
+shown in the command line when the cursor is on it.  <Up> and <Down> (or k and
+j) move.  <CR> or <Space> switches to the session on the cursor line.  <Space>d
+and <Space>f bring back the other two views.
+
+The session that you switch to shows its Agent in the Main Panel, its other
+tabs stay open.  The cursor is in its Session Explorer, so that you can look at
+one Agent after the other.  A dialog that waits there for an answer is left as
+it is.
 
 							*avim-session-keys*
 [w			Show the previous session.
 ]w			Show the next session.
+			From the Session Explorer these work like choosing
+			the session there, elsewhere the session is shown as
+			you left it.
 
 							*:closesession*
 :closes[ession]		Close this session and remove its worktree.

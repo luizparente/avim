@@ -1604,24 +1604,80 @@ func Test_avim_session_accent()
   call assert_equal('#16181d', hlget('Normal')[0].guibg)
 endfunc
 
-func Test_avim_session_dialog()
-  if &columns < 40 || &lines < 16
+func Test_avim_session_explorer()
+  CheckFeature terminal
+  if &columns < 80 || &lines < 16
     throw 'Skipped: screen too small'
   endif
+  " The panels, with a shell in place of the agent.
+  let g:avim_harness = &shell
   call avim#session#Reset()
-  call avim#session#SetRows([
-        \ "1\tSession 1\t-\t1\t/tmp/one",
-        \ "2\tSession 2\t#61afef\t0\t/tmp/two",
-        \ ])
-  call avim#session#Open()
-  call assert_true(avim#session#IsOpen())
-  let text = join(getbufline(winbufnr(avim#session#Popup()), 1, '$'), "\n")
-  call assert_match('Sessions', text)
-  call assert_match('Session 1', text)
-  call assert_match('Session 2', text)
-  call feedkeys("\<Down>\<CR>", 'xt')
-  call assert_false(avim#session#IsOpen())
-  call assert_equal('ATTACH 2', avim#session#LastCmd())
+  call avim#Setup()
+  try
+    " More sessions than the screen has lines, and a name too long to fit.
+    let long = 'feature/' .. repeat('x', 60)
+    let rows = ["1\tSession 1\t-\t1\t/tmp/one", "2\t" .. long .. "\t-\t0\t/tmp/two"]
+    for i in range(3, 80)
+      call add(rows, i .. "\tSession " .. i .. "\t-\t0\t/tmp/" .. i)
+    endfor
+    call avim#session#SetRows(rows)
+    call avim#session#Open()
+    call assert_equal('sessions', b:avim_view)
+    call assert_equal(3, line('.'))
+    call assert_match('Session Explorer (80)', getline(1))
+    call assert_match('^ \* Session 1 ', getline(3))
+    call assert_match('feature/x*[…>] *$', getline(4))
+    call assert_true(strdisplaywidth(getline(4)) <= winwidth(0))
+
+    " the list scrolls with the cursor
+    normal! G
+    redraw
+    call assert_match('Session 80', getline('.'))
+    call assert_true(line('w0') > 1)
+
+    " a new list keeps the cursor on the same session
+    call avim#session#SetRows(rows[: 40])
+    call avim#session#SetRows(rows)
+    call assert_match('Session 4', getline('.'))
+
+    " choosing asks the parent for the session, with its list
+    call cursor(5, 1)
+    call feedkeys("\<CR>", 'xt')
+    call assert_equal('ATTACH 3 list', avim#session#LastCmd())
+    call feedkeys("]w", 'xt')
+    call assert_equal('ATTACH 2 list', avim#session#LastCmd())
+
+    " elsewhere "]w" leaves the other session as it is
+    call avim#Goto('main')
+    call feedkeys("]w", 'xt')
+    call assert_equal('ATTACH 2', avim#session#LastCmd())
+
+    " chosen elsewhere: the Agent is shown, the file stays open, the cursor
+    " is in the list on this session
+    call avim#GotoView('diff')
+    let agent = winbufnr(win_getid(winnr('$')))
+    call feedkeys(" n", 'xt')
+    let file = bufnr()
+    call avim#GotoView('files')
+    call avim#session#Feed('SHOW sessions')
+    call WaitForAssert({-> assert_equal('sessions', get(b:, 'avim_view', ''))})
+    call assert_equal(3, line('.'))
+    call assert_equal(0, len(win_findbuf(file)))
+    call assert_true(bufexists(file))
+
+    " a dialog that waits for an answer is left alone
+    call avim#GotoView('files')
+    let popup = popup_create('wait', #{filter: {id, key -> 1}})
+    call avim#ShowSessions()
+    call assert_equal('files', b:avim_view)
+    call popup_close(popup)
+  finally
+    call avim#session#Reset()
+    call avim#Release()
+    unlet g:avim_harness
+    silent! only!
+    silent! %bwipe!
+  endtry
 endfunc
 
 " The dialog for a new session asks for its name, which is the new branch.
@@ -1679,8 +1735,15 @@ func Test_avim_session_name_dialog()
     call assert_true(s:BranchGone(repo))
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
     call WaitForAssert({-> assert_match('\* fix/100%-done', s:Screen(buf))}, 10000)
-    call term_sendkeys(buf, "\<Esc>")
-    call WaitForAssert({-> assert_notmatch('Sessions', s:Screen(buf))}, 10000)
+    " choosing Session 1 and back keeps the cursor in the list
+    call term_sendkeys(buf, "k\<CR>")
+    call WaitForAssert({-> assert_notmatch('aVim  fix', term_getline(buf, 1))}, 20000)
+    call WaitForAssert({-> assert_match('\* Session 1', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "j\<CR>")
+    call WaitForAssert({-> assert_match('aVim  fix/100%-done', term_getline(buf, 1))}, 20000)
+    call WaitForAssert({-> assert_match('\* fix/100%-done', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<Space>d")
+    call WaitForAssert({-> assert_match('Diff Explorer', s:Screen(buf))}, 10000)
 
     " closing it removes the branch and the record with it
     call term_sendkeys(buf, ":closesession\<CR>")
@@ -2346,7 +2409,7 @@ func Test_avim_session_first_table()
     let buf = s:Start(repo)
     call WaitForAssert({-> assert_match('aVim', term_getline(buf, 1))}, 20000)
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
-    call WaitForAssert({-> assert_match('Sessions', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('Session Explorer', s:Screen(buf))}, 10000)
     call WaitForAssert({-> assert_match('\* Session 1', s:Screen(buf))}, 10000)
     call assert_notmatch('No sessions', s:Screen(buf))
   finally
@@ -2496,7 +2559,7 @@ func Test_avim_session_crash()
     call assert_false(s:BranchGone(repo, 'feature-2'))
     call assert_equal(sibling, str2nr(system('ps -p ' .. sibling .. ' -o pid=')))
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
-    call WaitForAssert({-> assert_match('Sessions', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('Session Explorer', s:Screen(buf))}, 10000)
     call WaitForAssert({-> assert_match('Session 1', s:Screen(buf))}, 10000)
     call assert_notmatch('feature-2', s:Screen(buf))
     call term_sendkeys(buf, "\<CR>")
@@ -2617,7 +2680,7 @@ func Test_avim_session_quit_keep_restore()
     call term_sendkeys(buf, "\<CR>")
     call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
-    call s:See(buf, 'Sessions\_.*  keepme ')
+    call s:See(buf, 'Session Explorer\_.*  keepme ')
     call term_sendkeys(buf, "j\<CR>")
     call WaitForAssert({-> assert_match('aVim  keepme', term_getline(buf, 1))}, 10000)
 
@@ -2628,7 +2691,7 @@ func Test_avim_session_quit_keep_restore()
     call assert_equal([], filter(readfile(bin .. '/log'), 'v:val =~# "continue"'))
 
     " the file is a tab, with the cursor where it was
-    call term_sendkeys(buf, "\<S-Tab>")
+    call term_sendkeys(buf, " m\<S-Tab>")
     call s:See(buf, '1 onetwo')
     call term_sendkeys(buf, "rX")
     call s:See(buf, '2 threX')
@@ -2822,12 +2885,12 @@ func Test_avim_session_restore_swap()
     call term_sendkeys(buf, "\<CR>")
     call WaitForAssert({-> assert_notmatch('Restore them', s:Screen(buf))}, 10000)
     call term_sendkeys(buf, "\<C-\>\<C-N>\<Space>w")
-    " the row of the dialog, once the session is there
-    call s:See(buf, 'Sessions\_.*  killed ')
+    " the row of the list, once the session is there
+    call s:See(buf, 'Session Explorer\_.*  killed ')
     call term_sendkeys(buf, "j\<CR>")
     call WaitForAssert({-> assert_match('aVim  killed', term_getline(buf, 1))}, 10000)
     call s:See(buf, 'Choose the agent harness')
-    call term_sendkeys(buf, "\<S-Tab>")
+    call term_sendkeys(buf, " m\<S-Tab>")
     call s:See(buf, '1 onelost')
     call s:Ex(buf, 'write')
     call WaitForAssert({-> assert_equal(['onelost'], readfile(wt .. '/a.txt'))}, 10000)
@@ -2836,8 +2899,8 @@ func Test_avim_session_restore_swap()
   endtry
 endfunc
 
-" The row under the cursor of the Sessions dialog has the color of its session.
-func Test_avim_session_dialog_row_color()
+" The row under the cursor of the Session Explorer has the color of its session.
+func Test_avim_session_explorer_row_color()
   CheckFeature terminal
   let repo = s:Repo()
   let buf = 0
@@ -2852,7 +2915,7 @@ func Test_avim_session_dialog_row_color()
 
     " from the second session, its own row first, then Session 1
     call term_sendkeys(buf, "\<C-\>\<C-N> w")
-    call WaitForAssert({-> assert_match('Enter attaches', s:Screen(buf))}, 10000)
+    call WaitForAssert({-> assert_match('Session Explorer', s:Screen(buf))}, 10000)
     for [key, row, color] in [['', 'tinted', colors[1]],
           \ ['k', 'Session 1', colors[0]], ['j', 'tinted', colors[1]]]
       call term_sendkeys(buf, key)
@@ -2866,7 +2929,6 @@ func Test_avim_session_dialog_row_color()
             \ map(range(col, col + 23), {_, c -> s:Fg(buf, [line, c])}), row)
       call assert_notmatch("\u2588", s:Screen(buf))
     endfor
-    call term_sendkeys(buf, "\<Esc>")
   finally
     call s:Stop(buf, repo)
   endtry

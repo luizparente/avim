@@ -6821,7 +6821,7 @@ ex_newsession(exarg_T *eap)
 #endif
 
 /*
- * ":session": open the Session dialog.  ":ses" is this command.
+ * ":session": go to the Session Explorer.  ":ses" is this command.
  * ":se" stays ":set" and ":sea" stays ":search".
  */
 #ifdef FEAT_EVAL

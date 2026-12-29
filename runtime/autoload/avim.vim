@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 27
+# Last Change:	2026 Dec 28
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -43,9 +43,10 @@ var git_root_cwd = ''
 # Result of the last "git status", so that a resize can redraw it.
 var last_data: dict<any> = {}
 
-# The left panel shows one of two views, each in a buffer of its own: the Diff
-# Explorer ("diff") and the File Explorer ("files").
-const VIEWS = ['diff', 'files']
+# The left panel shows one of three views, each in a buffer of its own: the Diff
+# Explorer ("diff"), the File Explorer ("files") and the Session Explorer
+# ("sessions").
+const VIEWS = ['diff', 'files', 'sessions']
 const LEFT_STATUSLINE = '%{%avim#BranchLine()%}%='
 var left_bufs: dict<number> = {}
 # What was drawn last, for each view.
@@ -55,9 +56,9 @@ var last_render: dict<list<any>> = {}
 var open_dirs: dict<dict<bool>> = {diff: {}, files: {}}
 # Line number (as a string) to the item on that line, for each view.  An item
 # is a Dictionary with "kind" ("dir" or "file") and "path".
-var view_items: dict<dict<dict<any>>> = {diff: {}, files: {}}
+var view_items: dict<dict<dict<any>>> = {diff: {}, files: {}, sessions: {}}
 # The item the cursor was on when the view was last left.
-var cursor_key: dict<string> = {diff: '', files: ''}
+var cursor_key: dict<string> = {diff: '', files: '', sessions: ''}
 
 # Text property types used in the Diff Explorer, and their highlight groups.
 const PROP_TYPES = [
@@ -217,8 +218,8 @@ def Layout()
   last_render = {}
   left_bufs = {}
   open_dirs = {diff: {}, files: {}}
-  view_items = {diff: {}, files: {}}
-  cursor_key = {diff: '', files: ''}
+  view_items = {diff: {}, files: {}, sessions: {}}
+  cursor_key = {diff: '', files: '', sessions: ''}
   tabs = []
   picker_buf = 0
   # A shell left hidden by a previous layout would keep running beside the
@@ -295,6 +296,10 @@ def Layout()
   silent file File\ Explorer
   SetupExplorerBuffer('files')
   left_bufs.files = bufnr()
+  enew
+  silent file Session\ Explorer
+  SetupExplorerBuffer('sessions')
+  left_bufs.sessions = bufnr()
   execute 'buffer ' .. left_bufs.diff
 
   for name in PANELS + ['tabs']
@@ -1881,13 +1886,62 @@ export def Goto(name: string)
   CompFocus()
 enddef
 
+# The Session Explorer, with the cursor on this session.  False without panels.
+export def OpenSessions(): bool
+  if !has_key(left_bufs, 'sessions') || win_id2win(win_ids.diff) == 0
+    return false
+  endif
+  GotoView('sessions')
+  RedrawView('sessions')
+  for r in avim#session#Rows()
+    var lnum = r.on ? FindKey('sessions', 'session:' .. r.id) : 0
+    if lnum > 0
+      cursor(lnum, 1)
+      MarkCursorLine()
+    endif
+  endfor
+  return true
+enddef
+
+# This session was chosen in the Session Explorer of another one: show the
+# Agent, so that it is seen where it is, and keep the cursor in the list, for
+# the next choice.  The open files stay open.
+export def ShowSessions()
+  # A dialog that waits for an answer keeps the keys and the screen.
+  if empty(tabs) || !empty(filter(popup_list(),
+        (_, id) => !empty(popup_getoptions(id)->get('filter', ''))))
+    return
+  endif
+  if mode() == 't'
+    feedkeys("\<C-\>\<C-N>", 'nx')
+  elseif mode() =~# '^[iR]'
+    stopinsert
+  endif
+  ShowBuffer(tabs[0])
+  OpenSessions()
+enddef
+
+export def RedrawSessions()
+  RedrawView('sessions')
+enddef
+
+# A name that does not fit the panel is shown in full in the command line.
+def ShowSessionName()
+  if get(b:, 'avim_view', '') != 'sessions'
+    return
+  endif
+  var item = CursorItem()
+  var cut = !empty(item) && strdisplaywidth(item.name) + 4 > winwidth(0)
+  echo cut ? strcharpart(item.name, 0, &columns - 12) : ''
+enddef
+
 # Show "view" in the left panel and go there.
 export def GotoView(view: string)
   ShowView(view)
   Goto('diff')
 enddef
 
-# Show "view" ("diff" or "files") in the left panel, without moving the
+# Show "view" (one of VIEWS) in the left panel, without moving the
 # cursor.
 def ShowView(view: string)
   var win = win_ids.diff
@@ -2018,7 +2072,7 @@ def SetupAutocmds()
     autocmd VimResized,WinResized * OnResized()
     autocmd WinEnter * if get(w:, 'avim_panel', '') == 'diff' | Refresh() | RedrawView('files') | MarkCursorLine(true) | endif
     autocmd WinLeave * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(false) | endif
-    autocmd CursorMoved * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(true) | endif
+    autocmd CursorMoved * if get(w:, 'avim_panel', '') == 'diff' | MarkCursorLine(true) | ShowSessionName() | endif
     autocmd BufWinEnter * OnBufWinEnter()
     autocmd OptionSet number ForceNumber()
     autocmd ModeChanged * OnModeChanged()
@@ -2539,6 +2593,10 @@ def Activate()
   if empty(item)
     return
   endif
+  if item.kind == 'session'
+    avim#session#Attach(str2nr(item.path), true)
+    return
+  endif
   if item.kind == 'dir'
     ToggleDir(b:avim_view, item.path)
     return
@@ -2772,6 +2830,7 @@ def OnResized()
   RenderPicker()
   RedrawView('diff')
   RedrawView('files')
+  RedrawView('sessions')
   RedrawTabs()
   CompLayout()
   # The removed lines are as wide as the window.
@@ -3415,6 +3474,23 @@ def RenderFiles(width: number): list<any>
   return Flatten(rows, width)
 enddef
 
+# The lines of the Session Explorer, "*" marks this session.
+def RenderSessions(width: number): list<any>
+  var sessions = avim#session#Rows()
+  var rows: list<list<any>> = []
+  add(rows, Row([[' Session Explorer', 'AvimTitle'], [' (' .. len(sessions) .. ')', 'AvimDir']],
+        [], width))
+  add(rows, ['', []])
+  if empty(sessions)
+    add(rows, Row([[' No sessions', 'AvimDir']], [], width))
+  endif
+  for r in sessions
+    add(rows, add(Row([[r.on ? ' * ' : '   ', ''], [r.name, '']], [], width),
+          {kind: 'session', path: string(r.id), name: r.name, accent: r.accent}))
+  endfor
+  return Flatten(rows, width)
+enddef
+
 def Show(data: dict<any>)
   var changed = data != last_data
   last_data = data
@@ -3443,14 +3519,36 @@ def MarkCursorLine(focused: bool = win_getid() == get(win_ids, 'diff', -1))
   var lnum = line('.', win)
   var text = get(getbufline(buf, lnum), 0, '')
   setbufvar(buf, '&modifiable', true)
-  for type in ['AvimSelected', 'AvimSelectedNC']
-    prop_remove({type: type, bufnr: buf, all: true})
+  for p in prop_list(1, {bufnr: buf, end_lnum: -1})
+    if p.type =~# '^AvimSelected'
+      prop_remove({type: p.type, bufnr: buf, all: true})
+    endif
   endfor
   if text != ''
-    prop_add(lnum, 1, {bufnr: buf, length: strlen(text),
-          type: focused ? 'AvimSelected' : 'AvimSelectedNC'})
+    var type = !focused ? 'AvimSelectedNC' : buf == left_bufs.sessions
+        ? SessionRowType(get(view_items.sessions, string(lnum), {}))
+        : 'AvimSelected'
+    prop_add(lnum, 1, {bufnr: buf, length: strlen(text), type: type})
   endif
   setbufvar(buf, '&modifiable', false)
+enddef
+
+# The row under the cursor of the Session Explorer has the color of its
+# session, the brand green for Session 1, which has no accent.  In Session 1
+# its own row is left to "AvimSelected", which a color scheme can set.
+def SessionRowType(item: dict<any>): string
+  if empty(item) || (item.accent == '' && empty($AVIM_SESSION_ACCENT))
+    return 'AvimSelected'
+  endif
+  var type = 'AvimSelected' .. item.path
+  var hex = item.accent =~# '^#\x\{6\}$' ? item.accent : '#b7c83d'
+  execute 'highlight ' .. type .. ' guifg=#04200a guibg=' .. hex
+        .. ' ctermfg=16 ctermbg=' .. avim#colors#AccentCterm(item.accent)
+        .. ' cterm=bold gui=bold'
+  if empty(prop_type_get(type))
+    prop_type_add(type, {highlight: type, priority: 100})
+  endif
+  return type
 enddef
 
 # Draw "view" in its buffer, when it is not what was drawn already.  The
@@ -3462,14 +3560,15 @@ def RedrawView(view: string)
   if view == 'diff' && empty(last_data)
     return
   endif
-  # The File Explorer reads the disk: not when nobody sees it.  It is drawn
-  # when it is shown, see ShowView().
-  if view == 'files' && winbufnr(win_ids.diff) != left_bufs.files
+  # The File Explorer reads the disk: not when nobody sees it.  It and the
+  # Session Explorer are drawn when they are shown, see ShowView().
+  if view != 'diff' && winbufnr(win_ids.diff) != left_bufs[view]
     return
   endif
   var info = getwininfo(win_ids.diff)[0]
   var width = info.width - info.textoff
-  var rendered = view == 'diff' ? RenderDiff(last_data, width) : RenderFiles(width)
+  var rendered = view == 'diff' ? RenderDiff(last_data, width)
+        : view == 'files' ? RenderFiles(width) : RenderSessions(width)
   if rendered == get(last_render, view, [])
     return
   endif

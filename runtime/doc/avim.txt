@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 28
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 29
 
 
 		  aVim REFERENCE MANUAL
@@ -130,6 +130,7 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>m	Go to the Main Panel.
 	<Space>t	Hide or show the Built-In Terminal.
 	<Space>n	Open a new empty file, see |avim-new-file|.
+	<Space>r	Rename a file, in the File Explorer, see |avim-rename|.
 	<Space><Del>	Delete a file, in the File Explorer, see
 			|avim-delete-file|.  On macOS <Space><BS> too.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
@@ -455,6 +456,17 @@ green, so that you see where you were.  This does not use 'cursorline', the
 other windows are not changed.
 
 							*avim-delete-file*
+							*avim-rename*
+In the File Explorer, <Space>r (or <Space>R) renames the file on the cursor
+line.  The name is edited where it is, there is no dialog.  The cursor starts
+before the extension.  <Left> <Right> <Home> <End> move, <BS> <Del> and CTRL-U
+remove, <CR> renames and <Esc> leaves the name as it was.
+
+The file stays in its directory: the name cannot have a path separator, and a
+name that is taken is refused.  A tab with the file follows it to the new name.
+A file with changes that are not written cannot be renamed.  Directories are
+not renamed this way.
+
 In the File Explorer, <Space><Del> deletes the file on the cursor line, after
 a dialog asked about it: >
 

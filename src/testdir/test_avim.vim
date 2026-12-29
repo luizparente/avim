@@ -12,6 +12,7 @@ func SetUp()
   " 'runtimepath' of the test is relative.
   call avim#Stop()
   call avim#commit#Reset()
+  call avim#rename#Close()
   call avim#search#Reset()
   call avim#fsearch#Reset()
   call avim#close#Close()
@@ -4376,5 +4377,77 @@ func Test_avim_export_survives_redraw()
     else
       call setenv('AVIM_COMP_PORT', save_port)
     endif
+  endtry
+endfunc
+
+" <Space>r in the File Explorer renames the file where its name is.
+func Test_avim_rename_file()
+  let save = getcwd()
+  let dir = tempname()
+  call mkdir(dir .. '/sub', 'p')
+  call writefile(['one'], dir .. '/sub/a.txt')
+  call writefile(['two'], dir .. '/sub/b.txt')
+  let g:avim_harness = &shell
+  exe 'cd ' .. fnameescape(dir)
+  try
+    call avim#Setup()
+    call avim#OpenFile(dir .. '/sub/a.txt')
+    let nr = bufnr(dir .. '/sub/a.txt')
+    call avim#GotoView('files')
+    call search('sub')
+    call feedkeys("\<CR>", 'xt')
+    call search(' a\.txt')
+
+    " <Esc> leaves the name, a taken or a bad name is refused
+    call feedkeys(" rzz\<Esc>", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call assert_true(filereadable('sub/a.txt'))
+    call feedkeys(" r\<C-E>\<C-U>b.txt\<CR>", 'xt')
+    call assert_true(avim#rename#IsOpen())
+    call assert_match('b.txt already exists', execute('messages'))
+    call feedkeys("\<C-E>\<C-U>../c\<CR>", 'xt')
+    call assert_match('path separator', execute('messages'))
+    call feedkeys("\<Esc>", 'xt')
+    call assert_equal(['two'], readfile('sub/b.txt'))
+
+    " the input lies over the name, with the cursor before the extension
+    call feedkeys(" R", 'xt')
+    let pos = popup_getpos(avim#rename#Popup())
+    let at = screenpos(win_getid(), line('.'), stridx(getline('.'), 'a.txt') + 1)
+    call assert_equal([at.row, at.col], [pos.line, pos.col])
+    call feedkeys("2\<CR>", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call assert_false(filereadable('sub/a.txt'))
+    call assert_equal(['one'], readfile('sub/a2.txt'))
+    call WaitForAssert({-> assert_match('a2\.txt', getline('.'))})
+
+    " the tab follows the file, and can be written
+    call assert_equal(dir .. '/sub/a2.txt', fnamemodify(bufname(nr), ':p'))
+    call assert_equal(['Agent', 'a2.txt'], avim#TabLabels())
+    call setbufline(nr, 1, 'changed')
+
+    " a file with changes is not renamed
+    call feedkeys(" r", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call avim#Goto('main')
+    write
+    call assert_equal(['changed'], readfile(dir .. '/sub/a2.txt'))
+
+    " a directory is not renamed, and the Diff Explorer renames nothing
+    call avim#GotoView('files')
+    call search('sub')
+    call feedkeys(" r", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call avim#GotoView('diff')
+    call feedkeys(" r", 'xt')
+    call assert_false(avim#rename#IsOpen())
+  finally
+    call avim#rename#Close()
+    call avim#Release()
+    unlet g:avim_harness
+    silent! only!
+    silent! %bwipe!
+    exe 'cd ' .. fnameescape(save)
+    call delete(dir, 'rf')
   endtry
 endfunc

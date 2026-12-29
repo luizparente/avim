@@ -332,6 +332,11 @@ def SetupExplorerBuffer(view: string)
   nnoremap <buffer> <silent> l <ScriptCmd>SetDir(true)<CR>
   nnoremap <buffer> <silent> <Left> <ScriptCmd>SetDir(false)<CR>
   nnoremap <buffer> <silent> h <ScriptCmd>SetDir(false)<CR>
+  # Only the File Explorer renames.
+  for key in ['r', 'R']
+    execute 'nnoremap <buffer> <silent> <Space>' .. key .. ' '
+          .. (view == 'files' ? '<ScriptCmd>AskRename()<CR>' : '<Nop>')
+  endfor
   # Only the File Explorer deletes.  In the Diff Explorer the keys do nothing:
   # without a mapping <Space> would open the file and <Del> would delete a
   # character in it.  <kDel> is the one of the keypad.  The "delete" key of a
@@ -2611,6 +2616,117 @@ def Activate()
   OpenFile(root .. '/' .. item.path)
 enddef
 
+# The file that is being renamed.
+var rename_item: dict<any> = {}
+
+# The buffer with the file "path", zero when there is none.
+def FileBuffer(path: string): number
+  for info in getbufinfo()
+    if info.name != '' && fnamemodify(info.name, ':p') == path
+      return info.bufnr
+    endif
+  endfor
+  return 0
+enddef
+
+# <Space>r in the File Explorer: edit the name of the file on the cursor line,
+# where it is.  Not a directory.
+def AskRename()
+  var item = CursorItem()
+  if get(item, 'kind', '') != 'file'
+    return
+  endif
+  var path = getcwd() .. '/' .. item.path
+  var nr = FileBuffer(path)
+  # The buffer is read again under the new name, the changes would be lost.
+  if nr > 0 && getbufvar(nr, '&modified')
+    echohl ErrorMsg
+    echomsg 'aVim: write the changes in ' .. item.path .. ' before renaming it'
+    echohl None
+    return
+  endif
+  rename_item = {path: path, dir: fnamemodify(item.path, ':h')}
+  var prefix = ' ' .. repeat(' ', count(item.path, '/')) .. Icons().file .. ' '
+  avim#rename#Start(win_getid(), line('.'), strlen(prefix) + 1,
+        max([1, winwidth(0) - strdisplaywidth(prefix)]),
+        fnamemodify(item.path, ':t'), RenameFile)
+enddef
+
+# Rename the file of AskRename() to "name".  Returns why not, or ''.
+def RenameFile(name: string): string
+  var old = rename_item.path
+  var tail = fnamemodify(old, ':t')
+  if name ==# tail
+    return ''
+  endif
+  if name == '' || name == '.' || name == '..'
+    return 'type a file name'
+  endif
+  if name =~ (has('win32') ? '[/\\]' : '/')
+    return 'a name cannot have a path separator'
+  endif
+  var dir = fnamemodify(old, ':h')
+  var new = dir .. '/' .. name
+  # Where case is ignored a change of case finds the file itself.
+  if getftype(new) != ''
+        && !(name ==? tail && index(readdir(dir), name) < 0)
+    return name .. ' already exists'
+  endif
+  var nr = FileBuffer(old)
+  var other = FileBuffer(new)
+  if other > 0 && other != nr && index(LiveTabs(), other) != -1
+    return name .. ' is open in a tab'
+  endif
+  if !filereadable(old) && getftype(old) != 'link'
+    return tail .. ' is no longer there'
+  endif
+  if rename(old, new) != 0
+    return 'cannot rename ' .. tail
+  endif
+  if other > 0 && other != nr
+    execute 'bwipe! ' .. other
+  endif
+  if nr > 0
+    RenameBuffer(nr, new)
+  endif
+  var path = rename_item.dir == '.' ? name : rename_item.dir .. '/' .. name
+  cursor_key.files = 'file:' .. path
+  timer_start(0, (_) => AfterRename(path))
+  return ''
+enddef
+
+# Keep the tab of a renamed file: its buffer gets the new name and is read
+# again, so that the filetype and the marked changes are those of that name.
+def RenameBuffer(nr: number, new: string)
+  var shown = winbufnr(win_ids.main)
+  ShowBuffer(nr)
+  win_execute(win_ids.main, 'silent file ' .. fnameescape(new))
+  win_execute(win_ids.main, 'silent! edit!')
+  # ":file" keeps the old name in a buffer of its own.
+  var alt = bufnr(rename_item.path)
+  if alt > 0 && alt != nr && !buflisted(alt)
+    execute 'bwipe! ' .. alt
+  endif
+  ShowBuffer(shown)
+  LoadHead(nr)
+enddef
+
+# Once the input is gone: show the new name and put the cursor on it.
+def AfterRename(path: string)
+  Refresh()
+  RedrawView('files')
+  var lnum = FindKey('files', 'file:' .. path)
+  if lnum > 0
+    win_execute(win_ids.diff, 'cursor(' .. lnum .. ', 1)')
+    MarkCursorLine()
+  endif
+  RedrawTabs()
+enddef
+
+export def RedrawFiles()
+  RedrawView('files')
+enddef
+
 # The file that the dialog of <Space><Del> is about.
 var delete_path = ''
 
@@ -3558,6 +3674,10 @@ def RedrawView(view: string)
     return
   endif
   if view == 'diff' && empty(last_data)
+    return
+  endif
+  # The name that is typed lies over its line, the lines must not move.
+  if view == 'files' && avim#rename#IsOpen()
     return
   endif
   # The File Explorer reads the disk: not when nobody sees it.  It and the

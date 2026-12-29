@@ -6394,6 +6394,7 @@ avim-no-close	avim.txt	/*avim-no-close*
 avim-panels	avim.txt	/*avim-panels*
 avim-quit	avim.txt	/*avim-quit*
 avim-quit-all	avim.txt	/*avim-quit-all*
+avim-rename	avim.txt	/*avim-rename*
 avim-restore	avim.txt	/*avim-restore*
 avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*

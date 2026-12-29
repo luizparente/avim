@@ -5,7 +5,7 @@ vim9script
 # before a file is deleted
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 26
+# Last Change:	2026 Dec 29
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the one that closes a session:
@@ -19,7 +19,7 @@ vim9script
 #      Save     Discard     Cancel
 #
 # Quitting without such changes has only a title, "Quit aVim?", and the buttons
-# Yes and No.
+# Yes and No.  So has undoing a change in a file.
 #
 # The one for the name of a new file has a line to type it in:
 #
@@ -40,9 +40,10 @@ vim9script
 # "Session name (also its git branch)" and the buttons Create and Cancel.
 #
 # It only asks.  The answer goes to the function that opened it, avim#CloseTab(),
-# avim#Quit(), avim#SaveNew(), avim#DeleteFile() or avim#session#Create().  See
-# ":help avim-close-tab", ":help avim-quit", ":help avim-new-file",
-# ":help avim-delete-file" and ":help :newsession".
+# avim#Quit(), avim#SaveNew(), avim#DeleteFile(), avim#UndoChange() or
+# avim#session#Create().  See ":help avim-close-tab", ":help avim-quit",
+# ":help avim-new-file", ":help avim-delete-file", ":help avim-undo-change" and
+# ":help :newsession".
 
 # The label of each button and what that function is told, '' for nothing.
 const UNSAVED_BUTTONS = [

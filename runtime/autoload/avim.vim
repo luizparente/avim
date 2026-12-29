@@ -2902,6 +2902,10 @@ def OnBufWinEnter()
   nnoremap <buffer> <silent> <S-Right> <ScriptCmd>JumpDiff(1)<CR>
   nnoremap <buffer> <silent> <S-Up> <ScriptCmd>JumpDiff(-1)<CR>
   nnoremap <buffer> <silent> <S-Left> <ScriptCmd>JumpDiff(-1)<CR>
+  # A mapping of the user's own stays.
+  if maparg('u', 'n') == ''
+    nnoremap <buffer> <silent> <expr> u UndoKey()
+  endif
   LoadHead(nr)
   RedrawTabs()
 enddef
@@ -2929,6 +2933,14 @@ def LoadHead(nr: number)
       # Not in HEAD (a new file): everything is added.
       if getbufvar(nr, '&fileformat') == 'dos'
         map(head, (_, l) => substitute(l, '\r$', '', ''))
+      endif
+      # The buffer has the text without the BOM and in 'encoding'.
+      if getbufvar(nr, '&bomb') && !empty(head)
+        head[0] = substitute(head[0], '^\%xef\%xbb\%xbf\|^\%ufeff', '', '')
+      endif
+      var fenc = getbufvar(nr, '&fileencoding')
+      if fenc != '' && fenc != &encoding
+        map(head, (_, l) => iconv(l, fenc, &encoding))
       endif
       setbufvar(nr, 'avim_head', head)
       MarkDiffs(nr)
@@ -3050,6 +3062,126 @@ def JumpDiff(dir: number)
   endif
   cursor(target, 1)
   normal! zz
+enddef
+
+# The change that the cursor is on when it is in line "lnum" of the current
+# buffer, as an item of diff(), {} when there is none.  Lines that were only
+# removed are not in the buffer: that change is on the line where <S-Down> goes.
+def ChangeAt(lnum: number): dict<any>
+  var head = get(b:, 'avim_head', [])
+  # Without lines in HEAD, such as for a new file, there is nothing to go back
+  # to.
+  if empty(head)
+    return {}
+  endif
+  var lines = getline(1, '$')
+  for h in diff(head, lines, {output: 'indices'})
+    var first = min([h.to_idx + 1, len(lines)])
+    if lnum >= first && lnum <= max([first, h.to_idx + h.to_count])
+      return {
+        first: h.to_idx + 1,
+        old: head->slice(h.from_idx, h.from_idx + h.from_count),
+        new: lines->slice(h.to_idx, h.to_idx + h.to_count),
+      }
+    endif
+  endfor
+  return {}
+enddef
+
+# "u" in a file: on a change it asks whether to undo that, elsewhere it is the
+# undo of Vim.  Also when there are changes that are not written: what was just
+# typed is a change as well, and "u" has to take that back.  And with a count
+# and in a register that is executed.
+def UndoKey(): string
+  if &modified || v:count > 0 || reg_executing() != '' || !&modifiable
+        || empty(ChangeAt(line('.')))
+    return 'u'
+  endif
+  return "\<Cmd>call avim#AskUndoChange()\<CR>"
+enddef
+
+# The change that the dialog is about, with the buffer it is in.
+var undo_change: dict<any> = {}
+
+def UndoFailed(text: string)
+  echohl WarningMsg
+  echomsg 'aVim: ' .. text
+  echohl None
+enddef
+
+# The agent may have written the file after it was opened.  Load it again then.
+# Returns TRUE when it did.  Only for a buffer that is not modified.
+def LoadNewer(): bool
+  var tick = b:changedtick
+  # "autoread", "noautoread", or "--autoread" when it has no local value.
+  var save = trim(execute('setlocal autoread?'))
+  setlocal autoread
+  execute 'silent! checktime ' .. bufnr()
+  execute 'setlocal ' .. (save =~ '^--' ? 'autoread<' : save)
+  if b:changedtick == tick
+    return false
+  endif
+  MarkDiffs(bufnr())
+  RedrawTabs()
+  return true
+enddef
+
+export def AskUndoChange()
+  if &modified
+    return
+  endif
+  if LoadNewer()
+    UndoFailed('the file was changed by another program and is loaded again')
+    return
+  endif
+  var change = ChangeAt(line('.'))
+  if empty(change)
+    return
+  endif
+  var count = len(change.new)
+  var last = change.first + count - 1
+  var text = count > 1 ? $'changes in lines {change.first}-{last}'
+        : count == 1 ? $'changes in line {last}'
+        : change.first > line('$') ? $'deletion below line {line("$")}'
+        : $'deletion above line {change.first}'
+  undo_change = extend(change, {buf: bufnr(), lnum: line('.')})
+  if !avim#close#Open($'Undo {text}?', [], "avim#UndoChange('%s')")
+    UndoFailed('the window is too small to ask, nothing is undone')
+  endif
+enddef
+
+# The answer Yes of that dialog.  Put back the lines of HEAD.
+export def UndoChange(how: string)
+  var change = undo_change
+  undo_change = {}
+  if how != 'yes' || empty(change) || bufnr() != change.buf || &modified
+    return
+  endif
+  # The agent works on, what was asked about may be gone.
+  LoadNewer()
+  var now = ChangeAt(change.lnum)
+  if empty(now) || now.first != change.first || now.old != change.old
+        || now.new != change.new
+    UndoFailed('the file changed in the meantime, nothing is undone')
+    return
+  endif
+  var last = change.first + len(change.new) - 1
+  # First add and then delete, the buffer is never empty.
+  append(last, change.old)
+  if last >= change.first
+    deletebufline('', change.first, last)
+  endif
+  cursor(min([change.first, line('$')]), 1)
+  MarkDiffs(bufnr())
+  # What is on disk is what the agent sees and what is committed.
+  try
+    silent write
+    echomsg 'aVim: undone and saved'
+  catch
+    UndoFailed('undone, not saved: ' .. substitute(v:exception, '^Vim(\a\+):', '', ''))
+  endtry
+  RedrawTabs()
+  Refresh()
 enddef
 
 # Colors {{{1

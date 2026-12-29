@@ -6409,6 +6409,7 @@ avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-shortcuts	help.txt	/*avim-shortcuts*
 avim-tabs	avim.txt	/*avim-tabs*
 avim-tree-keys	avim.txt	/*avim-tree-keys*
+avim-undo-change	avim.txt	/*avim-undo-change*
 avim-update	avim.txt	/*avim-update*
 avim-version	avim.txt	/*avim-version*
 avim.txt	avim.txt	/*avim.txt*

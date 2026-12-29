@@ -1035,6 +1035,184 @@ func Test_avim_jump_to_changes()
   call assert_equal('', maparg('<S-Down>', 'n'))
 endfunc
 
+" "u" on a change asks whether to undo it, elsewhere it is the undo of Vim.
+func Test_avim_undo_change()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  let orig = map(range(1, 14), {_, v -> 'line' .. v})
+  call writefile(orig, 'many.txt')
+  call system('git add many.txt && git -c user.name=test -c user.email=test@example.com commit -q -m many')
+  " 2 is changed, 5 and 6 are new, line7 and line8 are gone before 9, the last
+  " line is gone
+  let lines = ['line1', 'changed 2', 'line3', 'line4', 'new a', 'new b',
+        \ 'line5', 'line6'] + orig[8 : 12]
+  call writefile(lines, 'many.txt')
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('many.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile('many.txt')
+  call WaitForAssert({-> assert_equal([2, 5, 9, 13], get(b:, 'avim_hunks', []))})
+
+  " The question.  No, <Esc> and "n" change nothing.
+  for [lnum, title] in [[2, 'changes in line 2'], [5, 'changes in lines 5-6'],
+        \ [6, 'changes in lines 5-6'], [9, 'deletion above line 9'],
+        \ [13, 'deletion below line 13']]
+    for key in ["\<Esc>", 'n', "\<Tab>\<CR>"]
+      call cursor(lnum, 1)
+      call feedkeys('u', 'xt')
+      call assert_true(avim#close#IsOpen(), title)
+      call assert_equal(['Undo ' .. title .. '?', '', 'Yes      No'],
+            \ map(s:NameDlg(), {_, l -> trim(l)}))
+      call feedkeys(key, 'xt')
+      call assert_false(avim#close#IsOpen())
+      call assert_equal([lines, 0], [getline(1, '$'), &modified])
+    endfor
+  endfor
+
+  " It takes back what was just typed, which is a change too.
+  for lnum in [2, 3]
+    call cursor(lnum, 1)
+    call feedkeys("xu", 'xt')
+    call assert_false(avim#close#IsOpen())
+    call assert_equal([lines, 0], [getline(1, '$'), &modified])
+  endfor
+  " With a count, and not on a change, it is the undo of Vim as well.
+  call feedkeys("x", 'xt')
+  write
+  call cursor(2, 1)
+  call feedkeys("1u", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(lines, getline(1, '$'))
+  write
+  call cursor(4, 1)
+  call feedkeys('u', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal(lines, getline(1, '$'))
+
+  " Yes undoes only that change, and writes the file.
+  call cursor(6, 1)
+  call feedkeys("u\<CR>", 'xt')
+  call remove(lines, 4, 5)
+  call assert_equal([lines, lines], [getline(1, '$'), readfile('many.txt')])
+  call assert_equal([5, 0], [line('.'), &modified])
+  call assert_equal([2, 7, 11], b:avim_hunks)
+  call assert_match('undone and saved', execute('1messages'))
+  " "u" again gets it back, the cursor is not on a change
+  call feedkeys('u', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal('new a', getline(5))
+  call feedkeys("\<C-R>", 'xt')
+  call assert_equal(lines, getline(1, '$'))
+  write
+
+  " removed lines, in the middle and at the end
+  call cursor(7, 1)
+  call feedkeys('uy', 'xt')
+  call assert_equal(['line6', 'line7', 'line8', 'line9'], getline(6, 9))
+  call cursor('$', 1)
+  call feedkeys('uy', 'xt')
+  call assert_equal(['line13', 'line14'], getline(13, '$'))
+
+  " the last one, the file is as it was
+  call cursor(2, 1)
+  call feedkeys('uy', 'xt')
+  call assert_equal([orig, orig], [getline(1, '$'), readfile('many.txt')])
+  call WaitForAssert({-> assert_notmatch(' many.txt', join(s:DiffLines(), "\n"))})
+
+  " it cannot be written
+  call setline(1, 'changed')
+  write
+  setlocal readonly
+  call feedkeys("gguy", 'xt')
+  call assert_equal(['line1', 1], [getline(1), &modified])
+  call assert_match('undone, not saved', execute('1messages'))
+  setlocal noreadonly
+  write
+
+  " a file that is not in HEAD, there is nothing to go back to
+  call writefile(['new'], 'new.txt')
+  call avim#OpenFile('new.txt')
+  call WaitForAssert({-> assert_equal([1], get(b:, 'avim_hunks', []))})
+  call setline(1, 'newer')
+  write
+  call feedkeys('u', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_equal('new', getline(1))
+  write
+
+  " the key is only in the files
+  call win_gotoid(s:Panels().diff)
+  call assert_equal('', maparg('u', 'n'))
+endfunc
+
+" The agent writes the file while it is shown, or while the dialog is open.
+func Test_avim_undo_change_newer_file()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call writefile(['ONE', 'two'], 'a.txt')
+  call avim#Setup()
+  call WaitForAssert({-> assert_match('a.txt', join(s:DiffLines(), "\n"))})
+  call avim#OpenFile('a.txt')
+  call WaitForAssert({-> assert_equal([1], get(b:, 'avim_hunks', []))})
+
+  call writefile(['ONE', 'two', 'three'], 'a.txt')
+  call feedkeys('u', 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_match('loaded again', execute('1messages'))
+  call assert_equal(['ONE', 'two', 'three'], getline(1, '$'))
+  call assert_equal([1, 3], b:avim_hunks)
+  call assert_equal(-1, &l:autoread)
+
+  " what was asked about is different now
+  call feedkeys('u', 'xt')
+  call assert_true(avim#close#IsOpen())
+  call writefile(['ONE and more', 'two', 'three'], 'a.txt')
+  call feedkeys('y', 'xt')
+  call assert_match('nothing is undone', execute('1messages'))
+  call assert_equal(['ONE and more', 'two', 'three'], getline(1, '$'))
+
+  " another part changed, that stays
+  call feedkeys('u', 'xt')
+  call writefile(['ONE and more', 'two', 'three', 'four'], 'a.txt')
+  call feedkeys('y', 'xt')
+  call assert_equal(['one', 'two', 'three', 'four'], readfile('a.txt'))
+  call assert_equal(['one', 'two', 'three', 'four'], getline(1, '$'))
+endfunc
+
+" The lines of HEAD are put back in the encoding of the file.
+func Test_avim_undo_change_encoding()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  let save_fencs = &fileencodings
+  set fileencodings=ucs-bom,utf-8,latin1
+  try
+    let files = {
+          \ 'latin1.txt': 0z636166E90A74776F0A,
+          \ 'bom.txt': 0zEFBBBF636166C3A90A74776F0A,
+          \ 'dos.txt': 0z636166C3A90D0A74776F0D0A}
+    for [name, bytes] in items(files)
+      call writefile(bytes, name)
+    endfor
+    call system('git add . && git -c user.name=test -c user.email=test@example.com -c core.autocrlf=false commit -q -m enc')
+    call avim#Setup()
+    call WaitForAssert({-> assert_match('clean', join(s:DiffLines(), "\n"))})
+    for [name, bytes] in items(files)
+      call avim#OpenFile(name)
+      call assert_equal("caf\u00e9", getline(1), name)
+      call WaitForAssert({-> assert_equal(2, len(get(b:, 'avim_head', [])))})
+      " no change where there is none
+      call assert_equal([], b:avim_hunks, name)
+      call setline(1, 'changed')
+      write
+      call cursor(1, 1)
+      call feedkeys('uy', 'xt')
+      call assert_equal(bytes, readblob(name), name)
+      call assert_equal([], b:avim_hunks, name)
+    endfor
+  finally
+    let &fileencodings = save_fencs
+  endtry
+endfunc
+
 " The File Explorer is in the left panel too, <Space>f goes there.
 func Test_avim_file_explorer()
   call s:MakeRepo()

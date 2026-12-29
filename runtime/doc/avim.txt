@@ -516,6 +516,8 @@ In Standard Mode, in a file in the Main Panel:
 	<S-Right>	Same.
 	<S-Up>		Go to the first line of the previous change.
 	<S-Left>	Same.
+	u		Undo the change that the cursor is on, asks first, see
+			|avim-undo-change|.  Elsewhere: undo, as in Vim.
 
 When there is no next or previous change a message is given.
 
@@ -523,6 +525,36 @@ Shift is for the changes, <Space> is for the panels.  In a file of the Main
 Panel these keys replace the Vim meaning of the shifted arrow keys (|<S-Down>|
 and so on, which move by a page or a word).  Elsewhere they are unchanged.
 Your terminal must send them, which most do.
+
+							*avim-undo-change*
+With the cursor on a change, "u" asks whether to put back the lines of the last
+commit: >
+
+	 Undo changes in lines 12-15?
+
+	       Yes         No
+<
+This undoes the whole change, all the lines that belong together, and leaves
+the other changes in the file alone.  <CR> and "y" are Yes, <Esc> and "n" are
+No.
+
+Where lines were only removed there is no line to be on.  The cursor has to be
+on the line below them, where <S-Down> goes, and the question is "Undo deletion
+above line 12?".
+
+After Yes the file is written, so that the agent and the Commit Dialog have the
+same text.  Press "u" again to get the change back, that is the undo of Vim,
+then <Space>s writes it.
+
+When another program, such as the agent, has written the file since you opened
+it, the new text is loaded and nothing is undone, look at it and press "u"
+again.
+
+While the file has changes that are not written, "u" is the |undo| of Vim, also
+on a change, so that it takes back what you just typed.  It is as well when the
+cursor is not on a change, with a count, and in a file that is not in the last
+commit or was empty there.  `:undo` always is.  |CTRL-R| is not changed.  When
+you have a mapping for "u" in your |vimrc|, that is used and aVim does not ask.
 
 ==============================================================================
 6. Colors						*avim-colors*

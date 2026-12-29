@@ -56,6 +56,7 @@ other Vim keys are unchanged.
 | `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |
 | `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
+| `Space` `a`                   | show the next session whose agent stopped and needs a look       |
 | `Space` `n`                   | open a new empty file, "Untitled"                                |
 | `Space` `Del`                 | in the File Explorer: delete a file, asks first (macOS: also `Space` `Backspace`) |
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |

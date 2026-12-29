@@ -1765,6 +1765,193 @@ func Test_avim_session_explorer()
   endtry
 endfunc
 
+" What the agent of each session does, and its changes, in the Session Explorer.
+func Test_avim_session_explorer_status()
+  CheckFeature terminal
+  if &columns < 80 || &lines < 16
+    throw 'Skipped: screen too small'
+  endif
+  let g:avim_harness = &shell
+  call avim#session#Reset()
+  call avim#Setup()
+  try
+    call avim#session#Open()
+    let width = winwidth(0) - getwininfo(win_getid())[0].textoff
+    let long = 'feature/' .. repeat('x', width - 16)
+    let rows = ["1\tSession 1\t-\t1\t/tmp/1\t1\t0\t0\t0",
+          \ "2\tnone\t-\t0\t/tmp/2\t0\t0\t0\t2",
+          \ "3\tbusy\t-\t0\t/tmp/3\t2\t12\t3\t0",
+          \ "4\tlook\t-\t0\t/tmp/4\t3\t1\t0\t4",
+          \ "5\t" .. long .. "\t-\t0\t/tmp/5\t3\t123\t45\t6",
+          \ "6\told\t-\t0\t/tmp/6"]
+    call avim#session#SetRows(rows)
+    call assert_match('^ \* Session 1 *$', getline(3))
+    call assert_match('^   none  *?2 ○ *$', getline(4))
+    call assert_match('^   busy  *+12 -3 » *$', getline(5))
+    call assert_match('^   look  *+1 -0 ?4 ● *$', getline(6))
+    " the name goes before the counts, the mark is always there
+    call assert_match('^   ' .. long .. ' *● *$', getline(7))
+    call assert_match('^   old *$', getline(8))
+    for lnum in range(3, 8)
+      call assert_equal(width, strdisplaywidth(getline(lnum)))
+    endfor
+    " what was left out is in the command line
+    call cursor(7, 1)
+    call assert_match(long .. ' +123 -45 ?6', execute('doautocmd CursorMoved'))
+    call cursor(5, 1)
+    call assert_equal('', trim(execute('doautocmd CursorMoved')))
+
+    " the next one that needs a look, from any panel
+    call feedkeys(' a', 'xt')
+    call assert_equal('ATTACH 4 list', avim#session#LastCmd())
+    call avim#Goto('main')
+    call avim#session#SetRows([rows[4]] + [substitute(rows[0], '\t0\t/', '\t1\t/', '')])
+    call feedkeys(' a', 'xt')
+    call assert_equal('ATTACH 5 list', avim#session#LastCmd())
+
+    call avim#session#Reset()
+    call avim#session#SetRows(rows[: 2])
+    call assert_match('no other session needs a look', execute('call avim#session#NextLook()'))
+    call assert_equal('', avim#session#LastCmd())
+  finally
+    call avim#session#Reset()
+    call avim#Release()
+    unlet g:avim_harness
+    silent! only!
+    silent! %bwipe!
+  endtry
+endfunc
+
+" The agent of a session that is not on the screen works, stops, rings the bell
+" and ends.  The other session shows it.
+func Test_avim_session_agent_status()
+  let repo = s:Repo()
+  let ctl = tempname()
+  let buf = 0
+  try
+    call mkdir(ctl, 'p')
+    " Writes while there is a file with the name of the directory.
+    call writefile(['me=${PWD##*/}; echo READY',
+          \ 'while :; do',
+          \ 'if [ -f $me.work ]; then printf "\r$RANDOM$(date +%N)"; fi',
+          \ 'if [ -f $me.bell ]; then rm $me.bell; printf "\a"; fi',
+          \ 'if [ -f $me.end ]; then exit; fi',
+          \ 'sleep 0.1; done']->map({_, l -> substitute(l, '\$me\.', ctl .. '/$me.', 'g')}),
+          \ ctl .. '/agent.sh')
+    let buf = s:StartHarness(repo, [''], 'aVim', ['--cmd',
+          \ 'let g:avim_harness = "sh ' .. ctl .. '/agent.sh"'])
+    call s:See(buf, 'READY')
+    call s:NewSession(buf, 'second')
+    call s:See(buf, 'READY')
+    call s:ToFirst(buf)
+    call term_sendkeys(buf, ' w')
+    call s:See(buf, '\* Session 1')
+    " one line that is written once is not work
+    call assert_match('   second *│', s:Screen(buf))
+
+    " its changes
+    let wt = s:Worktree(repo)
+    call writefile(['two', 'three'], wt .. '/a.txt')
+    call writefile(['new'], wt .. '/b.txt')
+    call s:See(buf, '   second  *+2 -1 ?1 ')
+
+    call writefile([], ctl .. '/session-2.work')
+    call s:See(buf, '   second .*» ')
+    call assert_match('\* Session 1 *│', s:Screen(buf))
+    call delete(ctl .. '/session-2.work')
+    call s:See(buf, '   second .*● ')
+
+    " passing by does not count as a look
+    let start = reltime()
+    call term_sendkeys(buf, ']w')
+    call WaitForAssert({-> assert_match('aVim  second', term_getline(buf, 1))}, 10000)
+    call s:ToFirst(buf)
+    if reltimefloat(reltime(start)) < 0.9
+      sleep 300m
+      call assert_match('   second .*● ', s:Screen(buf))
+    else
+      " This took so long that it was a look.
+      call writefile([], ctl .. '/session-2.bell')
+      call s:See(buf, '   second .*● ')
+    endif
+
+    " going there does
+    call term_sendkeys(buf, ' a')
+    call WaitForAssert({-> assert_match('aVim  second', term_getline(buf, 1))}, 10000)
+    sleep 1200m
+    call assert_notmatch('second .*●', s:Screen(buf))
+    call s:ToFirst(buf)
+    call s:See(buf, '   second  *+2 -1 ?1   *│')
+
+    " the bell of a quiet agent
+    call writefile([], ctl .. '/session-2.bell')
+    call s:See(buf, '   second .*● ')
+
+    " it starts again by itself, and ends
+    call writefile([], ctl .. '/session-2.work')
+    call s:See(buf, '   second .*» ')
+    call term_sendkeys(buf, ' a')
+    call s:See(buf, 'no other session needs a look')
+    call writefile([], ctl .. '/session-2.end')
+    call s:See(buf, '   second .*● ')
+    call term_sendkeys(buf, ' a')
+    call WaitForAssert({-> assert_match('aVim  second', term_getline(buf, 1))}, 10000)
+    call s:See(buf, 'second .*○ ')
+  finally
+    call s:Stop(buf, repo)
+    call delete(ctl, 'rf')
+  endtry
+endfunc
+
+" Typing in the agent, which echoes the keys, is not work.
+func Test_avim_session_agent_status_typing()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, ['echo READY', 'exec cat'], 'READY')
+    call term_sendkeys(buf, ' w')
+    call s:See(buf, '\* Session 1 ')
+    call term_sendkeys(buf, ' m')
+    call s:EnterInput(buf)
+    for i in range(25)
+      call term_sendkeys(buf, 'x')
+      sleep 100m
+      call assert_notmatch('Session 1 .*»', s:Screen(buf))
+    endfor
+    call s:See(buf, 'xxxxx')
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" SIGWINCH is how a session is told to draw everything when it is switched to.
+" It was dropped when it arrived while the screen was being updated.
+func Test_avim_session_redraw_while_updating()
+  CheckRunVimInTerminal
+  let lines =<< trim END
+    call setline(1, 'some text')
+    let [g:armed, g:text] = [0, 'status']
+    func Status()
+      if g:armed
+        let g:armed = 0
+        let g:text = 'drawn'
+        call system('kill -WINCH ' .. getpid())
+        call getchar(0)
+      endif
+      return g:text
+    endfunc
+    set laststatus=2 statusline=%{Status()}
+    nnoremap X <Cmd>let g:armed = 1 <Bar> call echoraw("\e[2J") <Bar> redrawstatus<CR>
+  END
+  call writefile(lines, 'XwinchUpdating', 'D')
+  let buf = RunVimInTerminal('-S XwinchUpdating', #{rows: 8})
+  call WaitForAssert({-> assert_equal('some text', term_getline(buf, 1))})
+  call term_sendkeys(buf, 'X')
+  call WaitForAssert({-> assert_match('^drawn', term_getline(buf, 7))})
+  call WaitForAssert({-> assert_equal('some text', term_getline(buf, 1))})
+  call StopVimInTerminal(buf)
+endfunc
+
 " The dialog for a new session asks for its name, which is the new branch.
 func Test_avim_session_name_dialog()
   CheckUnix

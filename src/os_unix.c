@@ -439,9 +439,10 @@ mch_write(char_u *s, int len)
     static int
 resize_func(int check_only)
 {
+    // While updating the screen handle_resize() leaves it for later.
     if (check_only)
-	return do_resize;
-    while (do_resize)
+	return do_resize && !updating_screen;
+    while (do_resize && !updating_screen)
     {
 #ifdef FEAT_EVAL
 	ch_log(NULL, "calling handle_resize() in resize_func()");
@@ -473,6 +474,10 @@ mch_inchar(
     static void
 handle_resize(void)
 {
+    // set_shellsize() does nothing while updating the screen.  Keep the
+    // request, or the redraw that it asks for never happens.
+    if (updating_screen)
+	return;
     do_resize = FALSE;
     shell_resized();
 }

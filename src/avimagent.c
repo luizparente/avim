@@ -971,11 +971,70 @@ ag_touch(void)
     ag_dirty_last = now;
 }
 
+/*
+ * Whether the harness works.  There is no standard way for it to tell, so this
+ * goes by what it writes: a spinner or text that keeps coming is work, and
+ * silence is the end of it.  One short redraw is not work, and neither is the
+ * answer to a key, a mouse event or a new size.  In milliseconds.
+ */
+#define BUSY_START  1000    /* output that goes on this long is work */
+#define BUSY_GAP    1000    /* the longest pause in it before that */
+#define BUSY_QUIET  3000    /* silence that ends it */
+#define BUSY_ECHO   400	    /* output this soon after input is the answer */
+
+static int ag_busy = 0;
+static int ag_busy_sent = 0;
+static int ag_busy_run = 0;	/* output is coming, it may become work */
+static long ag_busy_from = 0;	/* when that began */
+static long ag_busy_last = 0;	/* when the last of it came */
+static int ag_input_seen = 0;
+static long ag_input_last = 0;
+
+    static void
+ag_busy_input(void)
+{
+    ag_input_seen = 1;
+    ag_input_last = ag_now();
+}
+
+    static void
+ag_busy_output(void)
+{
+    if (ag_is_shell || (ag_input_seen && ag_since(ag_input_last) < BUSY_ECHO))
+        return;
+    if (!ag_busy && (!ag_busy_run || ag_since(ag_busy_last) >= BUSY_GAP))
+    {
+        ag_busy_run = 1;
+        ag_busy_from = ag_now();
+    }
+    ag_busy_last = ag_now();
+    if (ag_since(ag_busy_from) >= BUSY_START)
+        ag_busy = 1;
+}
+
+/* Tell the compositor when it changed.  After ag_publish(), which holds back a
+ * frame while there is something in the queue. */
+    static void
+ag_busy_tell(void)
+{
+    char msg[16];
+    int n;
+
+    if (ag_busy && ag_since(ag_busy_last) >= BUSY_QUIET)
+        ag_busy = ag_busy_run = 0;
+    if (ag_busy == ag_busy_sent)
+        return;
+    n = sprintf(msg, "BUSY %d\n", ag_busy);
+    if (queue_add(&ag_to_comp, msg, (size_t)n))
+        ag_busy_sent = ag_busy;
+}
+
     static void
 ag_output(const char *s, size_t n)
 {
     (void)vterm_input_write(ag_vt, s, n);
     ag_touch();
+    ag_busy_output();
 }
 
 /*
@@ -1474,7 +1533,10 @@ ag_handle_line(char *line)
     if (sscanf(line, "RESIZE %d %d", &a, &b) == 2)
     {
         if (ag_set_size(a, b))
+        {
+            ag_busy_input();
             ag_resize_child();
+        }
     }
     else if (strcmp(line, "BOTTOM") == 0)
         ag_scroll(-ag_view);
@@ -1500,6 +1562,7 @@ ag_feed(const char *buf, int n)
             keys[key_got++] = buf[i];
             if (key_got == key_need)
             {
+                ag_busy_input();
                 ag_keys((unsigned char *)keys, key_got);
                 key_need = 0;
             }
@@ -1856,6 +1919,7 @@ agent_unix(void)
             }
         }
         wait = ag_publish();
+        ag_busy_tell();
         if (!queue_flush(&ag_to_comp, ag_sock))
             break;
         if (!queue_flush(&ag_to_pty, ag_master))
@@ -2247,6 +2311,7 @@ agent_win(void)
         long wait = ag_publish();
         DWORD code = 1;
 
+        ag_busy_tell();
         if (!ag_flush_sock())
             break;
         ag_flush_pty();

@@ -2588,8 +2588,13 @@ handle_helper_line(comp_panel_T *p, char *line)
         if (last == 0 || since(last) >= 200)
         {
             last = now_ms();
-            send_editor("BELL\n");
+            send_editor(p == agent_panel ? "BELL agent\n" : "BELL\n");
         }
+    }
+    else if (sscanf(line, "BUSY %d", &a) == 1)
+    {
+        if (p == agent_panel)
+            send_editor(a != 0 ? "BUSY 1\n" : "BUSY 0\n");
     }
     else if (sscanf(line, "EXIT %d", &a) == 1)
         panel_ended(p, a);

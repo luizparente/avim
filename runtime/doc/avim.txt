@@ -143,6 +143,8 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>w	Go to the Session Explorer, see |avim-sessions|.
 	[w		Show the previous session.
 	]w		Show the next session.
+	<Space>a	Show the next session with an agent that needs a look,
+			see |avim-session-status|.
 
 Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
@@ -1010,8 +1012,9 @@ error and does not start a process.
 							*avim-session-explorer*
 The Session Explorer is a view of the left panel, like the Diff Explorer and
 the File Explorer.  It lists every running session by name, "*" marks the
-current one, and it scrolls when they do not fit.  A name that is cut off is
-shown in the command line when the cursor is on it.  <Up> and <Down> (or k and
+current one, and it scrolls when they do not fit.  A name that is cut off, or
+that leaves no room for the changes, is shown in the command line with the
+changes when the cursor is on it.  <Up> and <Down> (or k and
 j) move.  <CR> or <Space> switches to the session on the cursor line.  <Space>d
 and <Space>f bring back the other two views.
 
@@ -1020,12 +1023,45 @@ tabs stay open.  The cursor is in its Session Explorer, so that you can look at
 one Agent after the other.  A dialog that waits there for an answer is left as
 it is.
 
+							*avim-session-status*
+After the name come the changes of that session and what its agent does: >
+
+	 Session Explorer (4)
+
+	 * Session 1            +4 -0
+	   fix/login     +12 -3 ?2 ●
+	   new-parser        +90 -7 »
+	   docs                     ○
+<
+The changes are the ones in its Diff Explorer: the lines that were added and
+deleted, and after "?" the number of files that git does not track.  The mark
+is one of these, the one in parentheses is used when 'encoding' is not "utf-8":
+
+	» (>)		The agent works.
+	● (!)		It needs a look: it stopped, ended, or rang the bell
+			while its session was not on the screen.  It may be
+			done, or it may wait for an answer.
+	○ (-)		No agent runs, the session shows the choice of harness.
+	nothing		The agent is quiet, and you have seen it.
+
+<Space>a in Standard Mode, in any panel, shows the next session that needs a
+look, like choosing it in the Session Explorer.  Showing the session takes the
+mark away.  When you leave within a second, as when you go through the sessions
+with ]w, it stays.
+
+This works with any harness, because it goes by what the agent writes, such as
+a spinner.  Output that goes on for a second is work, and three seconds without
+any is the end of it.  An agent that is silent while it works is marked too
+early.
+
 							*avim-session-keys*
 [w			Show the previous session.
 ]w			Show the next session.
 			From the Session Explorer these work like choosing
 			the session there, elsewhere the session is shown as
 			you left it.
+<Space>a		Show the next session that needs a look, see
+			|avim-session-status|.
 
 							*:closesession*
 :closes[ession]		Close this session and remove its worktree.

@@ -132,6 +132,10 @@ extern char **environ;
 #define SUP_INFO	(SUP_TABLE - 1)	/* what a delete would lose */
 #define SUP_REPORT	4096		/* printed after the screen is back */
 
+/* A session that is on the screen for less than this was passed by, not looked
+ * at.  In milliseconds. */
+#define SUP_GLANCE	1000
+
 /* How long a session has, in milliseconds. */
 #define SUP_WAIT_JOBS	30000	/* to finish being created or removed */
 #define SUP_WAIT_REPORT	3000	/* to say what it has not written */
@@ -175,6 +179,14 @@ typedef struct {
 } sup_plat_T;
 #endif
 
+/* What the agent of a session does, AGENT_LOOK is only used in the table. */
+enum {
+    AGENT_NONE = 0,
+    AGENT_IDLE,
+    AGENT_BUSY,
+    AGENT_LOOK
+};
+
 typedef struct {
     int		id;
     int		alive;
@@ -192,6 +204,11 @@ typedef struct {
     int		left;			/* BYE: it is exiting on its own */
     int		doomed;			/* remove its worktree once it left */
     char	unsaved[SUP_UNSAVED];	/* names, tab separated */
+    int		agent;			/* AGENT_NONE, _IDLE or _BUSY */
+    int		look;			/* it stopped while nobody saw it */
+    long	added;			/* lines, against HEAD */
+    long	deleted;
+    long	fresh;			/* files that git does not track */
     char	*ring;
     size_t	head;
     size_t	len;
@@ -313,6 +330,8 @@ static int		q_head, q_tail, q_count;
 static sup_thr_T	job_thread;
 
 static int		attached_id;
+static long		attached_at;	/* in sup_now() time */
+static int		attached_look;	/* it had "look" set then */
 static int		host_rows = 24;
 static int		host_cols = 80;
 static int		sup_port;
@@ -385,6 +404,7 @@ static fn_close_pseudo_console	pClosePseudoConsole;
 
 static void sup_broadcast(void);
 static void sup_attach(int id, int redraw);
+static long sup_now(void);
 static void sup_note_death(sup_sess_T *s);
 static void sup_pump_job(void);
 static int sup_spawn(sup_sess_T *s);
@@ -859,8 +879,10 @@ build_table(void)
 	snprintf(wt, sizeof wt, "%s", s->worktree);
 	one_line(wt);
 	w = snprintf(table_buf + u, SUP_TABLE - u,
-		"%d\t%s\t%s\t%d\t%s\n",
-		s->id, s->name, accent, s->id == attached_id ? 1 : 0, wt);
+		"%d\t%s\t%s\t%d\t%s\t%d\t%ld\t%ld\t%ld\n",
+		s->id, s->name, accent, s->id == attached_id ? 1 : 0, wt,
+		s->look ? AGENT_LOOK : s->agent,
+		s->added, s->deleted, s->fresh);
 	if (w < 0 || (size_t)w >= SUP_TABLE - u)
 	{
 	    table_buf[u] = '\0';	// that row did not fit
@@ -3146,7 +3168,17 @@ sup_attach(int id, int redraw)
 	old->wake_posted = 0;
 	mu_broadcast(old);
 	mu_unlock(old);
+	/* Going through the sessions does not answer the agents. */
+	if (attached_look && old->agent != AGENT_BUSY
+				    && sup_now() - attached_at < SUP_GLANCE)
+	    old->look = 1;
     }
+    if (old != s)
+    {
+	attached_look = s->look;
+	attached_at = sup_now();
+    }
+    s->look = 0;
     clear_screen_bufs();
     flag_set(&s->p.forward, 0);
     mu_lock(s);
@@ -3297,6 +3329,9 @@ sup_note_death(sup_sess_T *s)
     s->id = 0;
     s->restored = 0;
     s->reported = s->left = s->doomed = s->running = 0;
+    s->agent = AGENT_NONE;
+    s->look = 0;
+    s->added = s->deleted = s->fresh = 0;
     s->unsaved[0] = '\0';
     s->worktree[0] = '\0';
     s->accent[0] = '\0';
@@ -4554,6 +4589,43 @@ cmd_quit(sup_link_T *L, char *line)
     return 1;
 }
 
+/* "STATUS <agent> <added> <deleted> <files not tracked>": what the Session
+ * Explorer shows for this session.  Sent when it changed. */
+    static void
+cmd_status(sup_link_T *L, const char *arg)
+{
+    sup_sess_T	*s = &sess[L->idx];
+    int		agent;
+    long	added, deleted, fresh;
+
+    if (!s->alive || sscanf(arg, "%d %ld %ld %ld", &agent, &added, &deleted,
+								&fresh) != 4)
+	return;
+    if (agent < AGENT_NONE || agent > AGENT_BUSY)
+	return;
+    if (agent == AGENT_BUSY && s->agent != AGENT_BUSY)
+	s->look = 0;
+    else if (agent != AGENT_BUSY && s->agent == AGENT_BUSY && s->id != attached_id)
+	s->look = 1;
+    s->agent = agent;
+    s->added = added;
+    s->deleted = deleted;
+    s->fresh = fresh;
+    sup_broadcast();
+}
+
+/* "ATTENTION": the agent rang the bell. */
+    static void
+cmd_attention(sup_link_T *L)
+{
+    sup_sess_T	*s = &sess[L->idx];
+
+    if (!s->alive || s->look || s->id == attached_id)
+	return;
+    s->look = 1;
+    sup_broadcast();
+}
+
     static void
 sup_on_line(sup_link_T *L, char *line)
 {
@@ -4605,6 +4677,10 @@ sup_on_line(sup_link_T *L, char *line)
 	cmd_discard(L);
     else if (strcmp(line, "STALEINFO") == 0)
 	cmd_staleinfo(L);
+    else if (strncmp(line, "STATUS ", 7) == 0)
+	cmd_status(L, line + 7);
+    else if (strcmp(line, "ATTENTION") == 0)
+	cmd_attention(L);
     else if (strcmp(line, "SYNC") == 0)
 	link_want_table(L);
     else if (strncmp(line, "EXEC ", 5) == 0)

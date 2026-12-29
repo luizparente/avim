@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 28
+# Last Change:	2026 Dec 29
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  The Session Explorer, a view of the left panel
@@ -31,6 +31,8 @@ var discard_go = false
 var discard_go_at: list<number> = []
 var cw = 36
 var last_cmd = ''
+# What Report() sent last on this channel.
+var reported = ''
 var chan: any = 0
 var connect_tries = 0
 var connect_timer = 0
@@ -267,6 +269,37 @@ export def Cycle(dir: number)
   endif
 enddef
 
+# <Space>a: show the next session with an agent that needs a look, as choosing it
+# in the Session Explorer does.
+export def NextLook()
+  var mine = MyId()
+  var at = max([0, indexof(rows, (_, r) => mine > 0 ? r.id == mine : r.on)])
+  for r in rows[at + 1 :] + rows[: at]
+    if r.agent == 3
+      Attach(r.id, true)
+      return
+    endif
+  endfor
+  echomsg 'aVim: no other session needs a look'
+enddef
+
+# Tell the parent what this session does, when that changed.
+export def Report(agent: number, added: number, deleted: number, fresh: number)
+  var line = $'STATUS {agent} {added} {deleted} {fresh}'
+  # Not worth a new connection, TryConnect() starts with a report.
+  if line != reported && MyId() > 0 && ChannelOpen()
+    Send(line)
+    reported = line
+  endif
+enddef
+
+# The agent rang the bell.
+export def Attention()
+  if MyId() > 0 && ChannelOpen()
+    Send('ATTENTION')
+  endif
+enddef
+
 def HideCursor()
   if cursor_hidden
     return
@@ -342,6 +375,12 @@ def TakeRow(line: string)
     accent: parts[2] ==# '-' ? '' : parts[2],
     on: parts[3] ==# '1',
     worktree: parts[4],
+    # What the agent does: 0 there is none, 1 it is quiet, 2 it works, 3 it
+    # stopped while its session was not on the screen.  -1 when not known.
+    agent: str2nr(get(parts, 5, '-1')),
+    added: str2nr(get(parts, 6, '0')),
+    deleted: str2nr(get(parts, 7, '0')),
+    fresh: str2nr(get(parts, 8, '0')),
   })
 enddef
 
@@ -821,6 +860,8 @@ def TryConnect()
   if ChannelOpen()
     Send('HELLO ' .. id .. ' ' .. token)
     Send('SYNC')
+    reported = ''
+    avim#ReportStatus()
     return
   endif
   connect_tries += 1
@@ -859,6 +900,7 @@ export def Reset()
   in_table = false
   in_stale = false
   last_cmd = ''
+  reported = ''
   if connect_timer != 0
     timer_stop(connect_timer)
     connect_timer = 0

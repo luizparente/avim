@@ -6403,6 +6403,7 @@ avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*
 avim-session-explorer	avim.txt	/*avim-session-explorer*
 avim-session-keys	avim.txt	/*avim-session-keys*
+avim-session-status	avim.txt	/*avim-session-status*
 avim-sessions	avim.txt	/*avim-sessions*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-shortcuts	help.txt	/*avim-shortcuts*

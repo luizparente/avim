@@ -177,6 +177,10 @@ def Tick()
     avim#state#Save()
   catch
   endtry
+  try
+    ReportStatus()
+  catch
+  endtry
 enddef
 
 # Stop updating the Diff Explorer.
@@ -504,6 +508,8 @@ var agent_mode_seq = 0
 var shell_mode_seq = 0
 var agent_mode_want = 0
 var shell_mode_want = 0
+# The harness writes, or did a moment ago.  The compositor tells.
+var agent_busy = false
 # What the compositor was told last, "" when it has to be told again.
 var agent_mode_sent = ''
 var shell_mode_sent = ''
@@ -786,7 +792,13 @@ def OnCompMsg(ch: channel, msg: string)
     endif
     RedrawStatus()
     SyncCursor()
-  elseif msg == 'BELL'
+  elseif msg =~# '^BUSY '
+    agent_busy = msg == 'BUSY 1'
+    ReportStatus()
+  elseif msg == 'BELL' || msg == 'BELL agent'
+    if msg == 'BELL agent'
+      avim#session#Attention()
+    endif
     if &belloff !~ '\<all\>\|\<term\>'
       echoraw("\x07")
     endif
@@ -794,6 +806,7 @@ def OnCompMsg(ch: channel, msg: string)
     if comp_agent != 0
       var nr = comp_agent
       comp_agent = 0
+      agent_busy = false
       helper_input = false
       agent_mode_sent = ''
       AgentEnded(nr, str2nr(msg[10 :]))
@@ -947,6 +960,7 @@ def StartHelperAgent(cmd: string): number
     &shortmess = save_shm
   endtry
   comp_agent = nr
+  agent_busy = false
   helper_input = false
   agent_mode_sent = ''
   ClearShadow('main')
@@ -1126,6 +1140,7 @@ export def StartAgent(cmd: string)
   endif
   RedrawTabs()
   CompFocus()
+  ReportStatus()
 enddef
 
 # When the job of the Agent or of the Built-In Terminal ends the panel would
@@ -1849,6 +1864,7 @@ def AgentEnded(nr: number, status: number)
     win_gotoid(from)
   endif
   RedrawTabs()
+  ReportStatus()
 enddef
 
 # Shift+Escape and Ctrl+Escape leave Terminal-Job mode in the current terminal
@@ -1930,14 +1946,22 @@ export def RedrawSessions()
   RedrawView('sessions')
 enddef
 
-# A name that does not fit the panel is shown in full in the command line.
+var name_shown = false
+
+# A name that does not fit the panel, with its counts, is shown in full in the
+# command line.
 def ShowSessionName()
   if get(b:, 'avim_view', '') != 'sessions'
     return
   endif
   var item = CursorItem()
-  var cut = !empty(item) && strdisplaywidth(item.name) + 4 > winwidth(0)
-  echo cut ? strcharpart(item.name, 0, &columns - 12) : ''
+  var text = empty(item) || !item.cut ? ''
+        : strcharpart(item.name .. item.counts, 0, &columns - 12)
+  # Leave a message of something else alone.
+  if text != '' || name_shown
+    echo text
+  endif
+  name_shown = text != ''
 enddef
 
 # Show "view" in the left panel and go there.
@@ -2053,6 +2077,7 @@ def SetupMappings()
   nnoremap <silent> <Space>l <ScriptCmd>avim#search#Open()<CR>
   nnoremap <silent> <Space>o <ScriptCmd>avim#fsearch#Open()<CR>
   nnoremap <silent> <Space>w <ScriptCmd>avim#session#Open()<CR>
+  nnoremap <silent> <Space>a <ScriptCmd>avim#session#NextLook()<CR>
   nnoremap <silent> [w <ScriptCmd>avim#session#Cycle(-1)<CR>
   nnoremap <silent> ]w <ScriptCmd>avim#session#Cycle(1)<CR>
   nnoremap <silent> <Tab> <ScriptCmd>Cycle()<CR>
@@ -2212,6 +2237,22 @@ enddef
 
 export def AgentRunning(): bool
   return !empty(tabs) && tabs[0] != picker_buf && bufexists(tabs[0])
+enddef
+
+# What the Session Explorer of every session shows for this one: what the agent
+# does, and the changes that are in the Diff Explorer.
+export def ReportStatus()
+  var added = 0
+  var deleted = 0
+  for e in get(last_data, 'tracked', [])
+    # "-" for a binary file
+    if !empty(e.counts)
+      added += str2nr(e.counts[0])
+      deleted += str2nr(e.counts[1])
+    endif
+  endfor
+  avim#session#Report(!AgentRunning() ? 0 : agent_busy ? 2 : 1, added, deleted,
+        len(get(last_data, 'untracked', [])))
 enddef
 
 # Main Panel tabs {{{1
@@ -3616,6 +3657,29 @@ def RenderFiles(width: number): list<any>
   return Flatten(rows, width)
 enddef
 
+# What the agent of session "r" does, as a segment.  The shapes differ, the row
+# with the cursor has one color.  Nothing when it is not known.
+def AgentMark(r: dict<any>): list<list<string>>
+  if r.agent < 0
+    return []
+  endif
+  var marks = &encoding == 'utf-8' ? ['○', ' ', '»', '●'] : ['-', ' ', '>', '!']
+  var types = ['AvimDir', '', 'AvimAdd', 'AvimMod']
+  return [[' ', ''], [get(marks, r.agent, ' '), get(types, r.agent, '')]]
+enddef
+
+# The changes in session "r": lines added and deleted, files not tracked.
+def SessionCounts(r: dict<any>): list<list<string>>
+  var segs: list<list<string>> = []
+  if r.added > 0 || r.deleted > 0
+    segs = [[' ', ''], ['+' .. r.added, 'AvimAdd'], [' ', ''], ['-' .. r.deleted, 'AvimDel']]
+  endif
+  if r.fresh > 0
+    extend(segs, [[' ', ''], ['?' .. r.fresh, 'AvimNew']])
+  endif
+  return segs
+enddef
+
 # The lines of the Session Explorer, "*" marks this session.
 def RenderSessions(width: number): list<any>
   var sessions = avim#session#Rows()
@@ -3627,8 +3691,16 @@ def RenderSessions(width: number): list<any>
     add(rows, Row([[' No sessions', 'AvimDir']], [], width))
   endif
   for r in sessions
-    add(rows, add(Row([[r.on ? ' * ' : '   ', ''], [r.name, '']], [], width),
-          {kind: 'session', path: string(r.id), name: r.name, accent: r.accent}))
+    var counts = SessionCounts(r)
+    var mark = AgentMark(r)
+    # The name is what tells the sessions apart: without room for both, the
+    # counts are left out.
+    var room = width - 5 - SegWidth(mark) - strdisplaywidth(r.name)
+    var fits = SegWidth(counts) <= room
+    add(rows, add(Row([[r.on ? ' * ' : '   ', ''], [r.name, '']],
+          (fits ? counts : []) + mark, width),
+          {kind: 'session', path: string(r.id), name: r.name, accent: r.accent,
+            cut: !fits || room < 0, counts: mapnew(counts, (_, s) => s[0])->join('')}))
   endfor
   return Flatten(rows, width)
 enddef
@@ -3640,6 +3712,7 @@ def Show(data: dict<any>)
   # the branch is in the status line
   RedrawStatus()
   if changed
+    ReportStatus()
     # HEAD may have changed
     ReloadHeads()
   endif

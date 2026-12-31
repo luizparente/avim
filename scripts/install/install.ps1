@@ -215,7 +215,7 @@ try {
 
     # ------------------------------------------------ the settings file
     Set-Stage 98 'Setting up .avimrc'
-    Install-Avimrc (Join-Path $PSScriptRoot 'avimrc') $Prefix
+    Install-Avimrc (Join-Path $RepoRoot 'runtime\avimrc_template.vim') $Prefix
 
     Remove-Item -Force $script:BuildLog -ErrorAction SilentlyContinue
 

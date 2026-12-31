@@ -34,6 +34,7 @@ the aVim version.
 11. Look Up			|avim-lookup|
 12. File Search			|avim-file-search|
 13. Sessions			|avim-sessions|
+14. Settings			|avim-settings|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -295,7 +296,8 @@ there, with its arguments.  <Esc> in the question or an empty answer goes back
 to the choice.
 
 The program runs in the Agent tab, in place of the choice, until it ends.  The
-choice is not remembered yet, it comes again the next time aVim is started.
+choice comes again the next time aVim is started, unless a harness is selected
+with |:settings|.
 
 							*avim-job-ends*
 A panel is never left with a dead terminal.  When the program in the Agent tab
@@ -307,7 +309,8 @@ that ends within three seconds of its start is not started again, that would
 never stop, the terminal is left as it is and a message tells so.
 
 							*g:avim_harness*
-To skip the choice, put the command in this variable in your |avimrc|: >
+To skip the choice, select a harness with |:settings|, or put the command in
+this variable in your |avimrc|: >
 	let g:avim_harness = 'claude --continue'
 <	It is run in the Agent tab when aVim starts, with a shell, like "Other".
 
@@ -757,8 +760,9 @@ When there is no ~/.avimrc, aVim uses ~/.vimrc, ~/.vim/vimrc and so on, like
 Vim does, see |initialization|.  $AVIMINIT, $VIMINIT and the |-u| argument
 still go before all of them, and the |system-vimrc| is always read first.
 
-The aVim installer makes ~/.avimrc when there is none, and never changes one
-that is there.  If you have a vimrc, the new file loads it, so that your
+The aVim installer makes ~/.avimrc when there is none, and aVim does the same
+when it starts, unless it was started with |-u| or |--clean|.  One that is there
+is never replaced, only |:settings| changes its own lines in it.  If you have a vimrc, the new file loads it, so that your
 settings keep working: >
 	if filereadable(expand('~/.vimrc'))
 	  source ~/.vimrc
@@ -849,13 +853,15 @@ keeps the commit and does not push.
 Selected means staged and committed: when the button is pressed the selected
 files are staged (`git add -A`, so a new file is added and a deleted file is
 removed) and committed with the message, as they are in the working tree.  A
-file that is not selected is not touched, the dialog never unstages it: if it
-had staged changes they are still staged after the commit, and a file with
-both staged and unstaged changes keeps both.  "Pre-selected" is the same as
-"pre-staged": all the files are selected when the dialog opens, so by default
-everything is committed.  When the dialog refuses before git runs, for
-example because there is no message, nothing is selected, or the push is
-not possible, the reason is shown above the button and the dialog stays.
+deletion that is staged already, for example by `git mv` or `git rm`, is
+committed too.  A file that is not selected is not touched, the dialog never
+unstages it: if it had staged changes they are still staged after the commit,
+and a file with both staged and unstaged changes keeps both.  "Pre-selected"
+is the same as "pre-staged": all the files are selected when the dialog opens,
+so by default everything is committed.  When the dialog refuses before git
+runs, for example because there is no message, nothing is selected, or the
+push is not possible, the reason is shown above the button and the dialog
+stays.
 
 							*avim-commit-run*
 The commit does not block aVim.  While git works the dialog shows a spinner
@@ -883,7 +889,8 @@ cancels.
 When git or a hook writes something while it is still running, the dialog
 shows the screen of that terminal and the keys you type go to it.  Answer
 the question and press <CR>.  When "git add" fails, there is no second
-dialog: the reason is shown above the button and nothing is committed.
+dialog: the error from git is shown above the button and nothing is
+committed.
 
 							*avim-commit-error*
 When the commit or the push exits with a failure, a dialog opens over this
@@ -1281,5 +1288,76 @@ A session that is left from an aVim that did not ask for names is listed as
 "Session N", its branch is "avim/session-N".
 
 What restoring needs is kept in "session-N.state", next to the worktree.
+
+==============================================================================
+14. Settings						*avim-settings*
+
+							*:settings*
+:sett[ings]		Open a dialog in the middle of the screen, to choose
+			what aVim starts with.  It does not open when the
+			window is smaller than 40 columns or 18 lines.
+			`:set` is still `:set`. >
+
+	 Settings
+
+	 Defaults  used at startup
+
+	 Harness
+	   [ ] Claude
+	   [ ] Copilot
+	   [x] Other  claude --continue
+
+	 Explorer
+	   [x] Diff Explorer
+	   [ ] File Explorer
+
+	 Terminal visibility
+	   [x] Visible
+	   [ ] Hidden
+
+	 Saved in ~/.avimrc, used when aVim starts.
+	                       Close
+<
+Harness			What runs in the Agent tab.  With one selected it is
+			started right away, with none selected the choice of
+			|avim-harness| is shown.  Not more than one can be
+			selected, selecting it again selects none.  For Other,
+			type the command to start behind it.
+			Default: none.
+Explorer		Which explorer is shown at the left.  Always one of
+			them.  Default: Diff Explorer.
+Terminal visibility	Whether the Built-In Terminal is shown.  Its shell
+			runs also when it is hidden, <Space>t shows it.
+			Always one of them.  Default: Visible.
+
+There is nothing to save: every change is written to |avimrc| right away, and
+is used the next time aVim starts and for every new session.  The panels that
+are on the screen now do not change.
+
+Keys:
+	j k <Down> <Up>		next or previous line
+	<Tab> <S-Tab>		next or previous part
+	<Space> <CR> x		select
+	l i <Right>		on Other: go to its command
+	<Esc> CTRL-C		close the dialog
+
+A mouse click selects as well.  In the command, <CR>, <Esc>, <Tab>, <Up> and
+<Down> store it and leave it.  When it is empty, what was selected before comes
+back.
+
+							*g:avim_explorer*
+							*g:avim_terminal*
+The dialog changes these variables in |avimrc|, you can do that yourself too.
+|g:avim_harness| is the command of the harness, an empty string for none: >
+	let g:avim_harness = ''
+	let g:avim_explorer = 'diff'
+	let g:avim_terminal = 'visible'
+<	g:avim_explorer		"diff" or "files"
+	g:avim_terminal		"visible" or "hidden"
+Another value is the same as not setting the variable: the default is used.
+
+Only the value in the last line that sets the variable is changed, the rest of
+the file stays as it is.  When that line is indented, such as in an `:if`, or
+has something else than a string, a new line is added at the end of the file.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

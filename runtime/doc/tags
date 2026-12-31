@@ -3364,6 +3364,7 @@ $quote	eval.txt	/*$quote*
 :setglobal	options.txt	/*:setglobal*
 :setl	options.txt	/*:setl*
 :setlocal	options.txt	/*:setlocal*
+:settings	avim.txt	/*:settings*
 :sf	windows.txt	/*:sf*
 :sfi	windows.txt	/*:sfi*
 :sfind	windows.txt	/*:sfind*
@@ -6408,6 +6409,7 @@ avim-session-explorer	avim.txt	/*avim-session-explorer*
 avim-session-keys	avim.txt	/*avim-session-keys*
 avim-session-status	avim.txt	/*avim-session-status*
 avim-sessions	avim.txt	/*avim-sessions*
+avim-settings	avim.txt	/*avim-settings*
 avim-shift-escape	avim.txt	/*avim-shift-escape*
 avim-shortcuts	help.txt	/*avim-shortcuts*
 avim-tabs	avim.txt	/*avim-tabs*
@@ -7915,10 +7917,12 @@ g:ada_with_gnat_project_files	ft_ada.txt	/*g:ada_with_gnat_project_files*
 g:ada_withuse_ordinary	ft_ada.txt	/*g:ada_withuse_ordinary*
 g:avim_commit_key	avim.txt	/*g:avim_commit_key*
 g:avim_disable	avim.txt	/*g:avim_disable*
+g:avim_explorer	avim.txt	/*g:avim_explorer*
 g:avim_harness	avim.txt	/*g:avim_harness*
 g:avim_icons	avim.txt	/*g:avim_icons*
 g:avim_leave_key	avim.txt	/*g:avim_leave_key*
 g:avim_termguicolors	avim.txt	/*g:avim_termguicolors*
+g:avim_terminal	avim.txt	/*g:avim_terminal*
 g:avim_update_url	avim.txt	/*g:avim_update_url*
 g:cargo_makeprg_params	ft_rust.txt	/*g:cargo_makeprg_params*
 g:cargo_shell_command_runner	ft_rust.txt	/*g:cargo_shell_command_runner*

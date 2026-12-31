@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 30
+# Last Change:	2026 Dec 31
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -86,6 +86,7 @@ export def Start()
   var args = mapnew(argv(), (_, f) => fnamemodify(f, ':p'))
   var first = bufname() == '' ? '' : fnamemodify(bufname(), ':p')
   var pos = getcurpos()
+  avim#settings#Start()
   SetupColors()
   CompConnect()
   start_dir = getcwd(-1)
@@ -147,6 +148,11 @@ export def Setup()
   SetupAutocmds()
   Refresh()
   RedrawView('files')
+  if avim#settings#Value('terminal') == 'hidden'
+    HideTerminal()
+    # That arrives in the Agent in Terminal-Normal mode, starting does not.
+    ResumeTerminal()
+  endif
   Stop()
   refresh_timer = timer_start(2000, (_) => Tick(), {repeat: -1})
   SyncCursor()
@@ -239,7 +245,7 @@ def Layout()
   # Its first tab is the Agent: the harness that was chosen with
   # g:avim_harness, or the choice of one.
   win_ids.main = win_getid()
-  var preset = get(g:, 'avim_harness', '')
+  var preset = avim#settings#Value('harness')
   # A restored session does not start one: the choice is made again, and a
   # conversation is resumed in the harness that had it.
   if preset != '' && !restoring
@@ -304,7 +310,7 @@ def Layout()
   silent file Session\ Explorer
   SetupExplorerBuffer('sessions')
   left_bufs.sessions = bufnr()
-  execute 'buffer ' .. left_bufs.diff
+  execute 'buffer ' .. left_bufs[avim#settings#Value('explorer')]
 
   for name in PANELS + ['tabs']
     # This variable also makes Vim refuse to close the window, see
@@ -370,8 +376,8 @@ enddef
 # Agent harness {{{1
 
 # What the Agent tab offers: the label, the command that is started and what is
-# said about it.  An empty command is asked for.
-const HARNESSES = [
+# said about it.  An empty command is asked for.  The Settings dialog has them too.
+export const HARNESSES = [
   {label: 'Claude', cmd: 'claude', note: 'starts `claude`'},
   {label: 'Copilot', cmd: 'copilot', note: 'starts `copilot`'},
   {label: 'Other', cmd: '', note: 'type the command to start'},

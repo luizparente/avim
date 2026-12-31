@@ -63,6 +63,7 @@ other Vim keys are unchanged.
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
 | `Space` `q`                   | quit aVim, asks first                                            |
+| `:settings`                   | choose the harness, explorer and terminal that aVim starts with  |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `u`                           | on a change in a file: undo it, asks first (elsewhere: Vim's undo) |
 | `Space` `r`                   | on a line of a file: write a comment for the agent, or change it; send all of them at once |
@@ -77,11 +78,17 @@ as `Esc`; the other keys of the rows above always work, except that some send
 Put them in `~/.avimrc`, the settings file of aVim (the same name on Windows, in
 your home folder). The installer makes it, and never changes one that is there.
 If you had a `~/.vimrc`, the new file loads it; remove those lines to keep aVim
-apart from Vim. When there is no `~/.avimrc`, aVim reads `~/.vimrc` like Vim does.
+apart from Vim. When there is no `~/.avimrc`, aVim reads `~/.vimrc` like Vim does,
+and makes the file.
+
+Type `:settings` to choose what aVim starts with: the harness, which explorer is
+shown, and whether the terminal is. It writes the first three of these for you.
 
 | Setting             | Effect                                                                  |
 | ------------------- | ----------------------------------------------------------------------- |
 | `g:avim_harness`    | command to run in the Agent tab, skips the question                     |
+| `g:avim_explorer`   | `'diff'` or `'files'`, the explorer that is shown at startup            |
+| `g:avim_terminal`   | `'visible'` or `'hidden'`, the Built-In Terminal at startup             |
 | `g:avim_commit_key` | extra key(s) that open the Commit Dialog                                |
 | `g:avim_leave_key`  | extra key(s) that leave the job in a terminal panel                     |
 | `g:avim_icons`      | `'plain'` for markers that work in any font, instead of Nerd Font icons |

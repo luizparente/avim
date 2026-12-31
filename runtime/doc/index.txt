@@ -1,4 +1,4 @@
-*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 29
+*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 31
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -1640,6 +1640,7 @@ tag		command		action ~
 |:setfiletype|	:setf[iletype]	set 'filetype', unless it was set already
 |:setglobal|	:setg[lobal]	show global values of options
 |:setlocal|	:setl[ocal]	show or set options locally
+|:settings|	:sett[ings]	open the Settings dialog of aVim
 |:sfind|	:sf[ind]	split current window and edit file in 'path'
 |:sfirst|	:sfir[st]	split window and go to first file in the
 				argument list

@@ -16,6 +16,7 @@ func SetUp()
   call avim#search#Reset()
   call avim#fsearch#Reset()
   call avim#close#Close()
+  call avim#settings#Close()
   call avim#session#Ribbon()
   call avim#shadow#Redefine()
   " The same for the color script: the tests below call it after changing
@@ -36,6 +37,7 @@ func TearDown()
   call avim#search#Reset()
   call avim#fsearch#Reset()
   call avim#close#Close()
+  call avim#settings#Close()
   call avim#comment#Reset()
   call avim#Release()
   set timeoutlen&
@@ -70,7 +72,7 @@ func TearDown()
   silent! tunmap <F9>
   unlet! g:avim_commit_key g:avim_leave_key
   silent! autocmd! avim
-  unlet! g:avim_disable g:avim_icons g:avim_harness
+  unlet! g:avim_disable g:avim_icons g:avim_harness g:avim_explorer g:avim_terminal
   set fillchars& laststatus& showtabline& tabline&
 endfunc
 
@@ -2956,6 +2958,73 @@ func Test_avim_commit_dialog_leaves_the_rest_alone()
   call assert_equal(['3'], readfile('partial.txt'))
 endfunc
 
+" A deletion that is staged already, like the old name after "git mv", is not
+" in the working tree and not in the index: "git add" does not know the path.
+func Test_avim_commit_dialog_staged_rename()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call system('git mv sub/b.txt moved.txt')
+  call writefile(['changed after the move'], 'moved.txt')
+  call writefile(['one', 'TWO', 'three'], 'a.txt')
+  call writefile(['new'], 'new.txt')
+  call writefile(['new'], 'vanished.txt')
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call assert_equal('Files  (5 of 5 selected)', s:Dlg()[2])
+  " a new file that is gone when the button is pressed is not a problem either
+  call delete('vanished.txt')
+  call feedkeys("\<Tab>Move b\<Tab>\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen(), join(s:Dlg(), "\n"))})
+  call assert_equal(['Move b'], systemlist('git log -1 --format=%s'))
+  call assert_equal(['A	moved.txt', 'A	new.txt', 'D	sub/b.txt', 'M	a.txt'],
+        \ sort(systemlist('git show --name-status --no-renames --format= HEAD')))
+  call assert_equal(['changed after the move'], systemlist('git show HEAD:moved.txt'))
+  call assert_equal('', system('git status --short'))
+endfunc
+
+" Only a staged deletion is selected: there is nothing to add, and the files
+" that are not selected must not be staged.
+func Test_avim_commit_dialog_staged_deletion_only()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call system('git config user.name test && git config user.email test@example.com')
+  call system('git rm -q a.txt')
+  call writefile(['new'], 'new.txt')
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call feedkeys('j ', 'xt')
+  call assert_equal('Files  (1 of 2 selected)', s:Dlg()[2])
+  call feedkeys("\<Tab>Remove a\<Tab>\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen(), join(s:Dlg(), "\n"))})
+  call assert_equal(['D	a.txt'],
+        \ systemlist('git show --name-status --format= HEAD'))
+  call assert_equal(['?? new.txt'], systemlist('git status --short'))
+endfunc
+
+" When "git add" fails the dialog says why, and nothing is committed.
+func Test_avim_commit_dialog_add_fails()
+  call s:SkipSmallScreen()
+  call s:MakeChanges()
+  call avim#Setup()
+  " keys sent with "x" in Terminal-Job mode end with an <Esc>
+  call win_gotoid(s:Panels().diff)
+  call avim#commit#Open()
+  call writefile([], '.git/index.lock')
+  call feedkeys("\<Tab>Locked\<Tab>\<Tab>\<CR>", 'xt')
+  call WaitForAssert({-> assert_match('^git add failed: \S', trim(s:Dlg()[-2]))})
+  call assert_true(avim#commit#IsOpen())
+  call assert_equal(1, len(systemlist('git log --oneline')))
+  call delete('.git/index.lock')
+  call feedkeys("\<CR>", 'xt')
+  call WaitForAssert({-> assert_false(avim#commit#IsOpen())})
+  call assert_equal(['Locked'], systemlist('git log -1 --format=%s'))
+endfunc
+
 " Put a hook in the repository.
 func s:MakeHook(name, body)
   let hook = '.git/hooks/' .. a:name
@@ -5157,5 +5226,352 @@ func Test_avim_rename_file()
     silent! %bwipe!
     exe 'cd ' .. fnameescape(save)
     call delete(dir, 'rf')
+  endtry
+endfunc
+
+func Test_avim_settings_command()
+  call assert_equal('settings', fullcommand('settings'))
+  call assert_equal('settings', fullcommand('sett'))
+  call assert_equal('set', fullcommand('se'))
+  call assert_equal('set', fullcommand('set'))
+  call assert_equal('setlocal', fullcommand('setl'))
+  call assert_equal('search', fullcommand('sea'))
+endfunc
+
+" The line of ~/.avimrc that is changed for a setting.
+func Test_avim_settings_set_line()
+  let Set = function('avim#settings#SetLine')
+  let new = ['" Changed with :settings', "let g:avim_explorer = 'files'"]
+
+  " only the value changes, a comment and the line breaks stay
+  call assert_equal(['a', "let g:avim_explorer = 'files' \" mine", 'b', ''],
+        \ Set(['a', 'let g:avim_explorer = "diff" " mine', 'b', ''], 'explorer', 'files'))
+  call assert_equal(["let g:avim_explorer = 'files'\r", ''],
+        \ Set(["let g:avim_explorer = get(g:, 'avim_explorer', 'diff')\r", ''], 'explorer', 'files'))
+  " the last one counts
+  call assert_equal(["let g:avim_explorer = 'x'", "let g:avim_explorer = 'files'", ''],
+        \ Set(["let g:avim_explorer = 'x'", "let g:avim_explorer = 'y'", ''], 'explorer', 'files'))
+  " a quote, and what is special for substitute()
+  call assert_equal(["let g:avim_harness = 'a ''b'' & ~ \\1'", ''],
+        \ Set(["let g:avim_harness = 'it''s'", ''], 'harness', "a 'b' & ~ \\1"))
+
+  " no line, or one that must be left alone: added at the end
+  call assert_equal(new + [''], Set([], 'explorer', 'files'))
+  call assert_equal(['a'] + new + [''], Set(['a', ''], 'explorer', 'files'))
+  call assert_equal(['a'] + new + [''], Set(['a'], 'explorer', 'files'))
+  for line in ["  let g:avim_explorer = 'diff'", 'let g:avim_explorer = s:mine',
+        \ "let g:avim_explorer = 'di' .. 'ff'", 'unlet g:avim_explorer']
+    call assert_equal([line] + new + [''], Set([line, ''], 'explorer', 'files'), line)
+  endfor
+  let lines = ["let g:avim_explorer = 'di'", "\\ .. 'ff'"]
+  call assert_equal(lines + new + [''], Set(lines + [''], 'explorer', 'files'))
+  " another variable, a comment
+  let lines = ["let g:avim_explorers = 'diff'", "\" let g:avim_explorer = 'diff'"]
+  call assert_equal(lines + new + [''], Set(lines + [''], 'explorer', 'files'))
+  " what is after :finish is not used
+  call assert_equal(new + ['finish', 'a', ''], Set(['finish', 'a', ''], 'explorer', 'files'))
+  call assert_equal(["a\r", new[0] .. "\r", new[1] .. "\r", ''], Set(["a\r", ''], 'explorer', 'files'))
+  " Vim9 script has no :let
+  call assert_equal(['vim9script', '# Changed with :settings', "g:avim_explorer = 'files'", ''],
+        \ Set(['vim9script', ''], 'explorer', 'files'))
+  call assert_equal(['vim9script', "g:avim_explorer = 'files' # c", ''],
+        \ Set(['vim9script', "g:avim_explorer = 'diff' # c", ''], 'explorer', 'files'))
+endfunc
+
+func s:SettingsHome()
+  let s:save_home = $HOME
+  let s:save_viminit = getenv('VIMINIT')
+  call setenv('VIMINIT', v:null)
+  let $HOME = tempname()
+  call mkdir($HOME, 'p')
+  unlet! g:avim_harness
+endfunc
+
+func s:SettingsDone()
+  call avim#settings#Close()
+  call delete($HOME, 'rf')
+  let $HOME = s:save_home
+  call setenv('VIMINIT', s:save_viminit)
+endfunc
+
+" The check boxes in the dialog that are on.
+func s:SettingsOn()
+  return getbufline(winbufnr(avim#settings#Popup()), 1, '$')
+        \ ->filter('v:val =~ "\\[x\\]"')
+        \ ->map({_, l -> substitute(trim(l), '^\[x\] ', '', '')->substitute(' \+', ' ', 'g')})
+endfunc
+
+" The values in ~/.avimrc.
+func s:SettingsStored()
+  let result = []
+  for line in readfile($HOME .. '/.avimrc')
+    if line =~ '^let g:avim_'
+      call add(result, substitute(line, '^let g:avim_', '', ''))
+    endif
+  endfor
+  return result
+endfunc
+
+func Test_avim_settings_dialog()
+  CheckFeature terminal
+  call s:SettingsHome()
+  try
+    settings
+    call assert_true(avim#settings#IsOpen())
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+    " opening it changes nothing
+    call assert_equal('', glob($HOME .. '/.avimrc'))
+
+    " Harness: none or one
+    call feedkeys(' ', 'xt')
+    call assert_equal(['Claude command to start', 'Diff Explorer', 'Visible'],
+          \ [s:SettingsOn()[0] .. ' command to start'] + s:SettingsOn()[1:])
+    call assert_equal("harness = 'claude'", s:SettingsStored()[0])
+    call assert_equal('claude', g:avim_harness)
+    call feedkeys('j ', 'xt')
+    call assert_equal(['Copilot', 'Diff Explorer', 'Visible'], s:SettingsOn())
+    call assert_equal("harness = 'copilot'", s:SettingsStored()[0])
+    call feedkeys(' ', 'xt')
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+    call assert_equal("harness = ''", s:SettingsStored()[0])
+
+    " Explorer and Terminal: always one
+    call feedkeys("\<Tab> ", 'xt')
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+    call assert_match('always selected', getbufline(winbufnr(avim#settings#Popup()), 1, '$')[-2])
+    call feedkeys('j ', 'xt')
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+    call feedkeys("\<Tab>j\<CR>\<CR>", 'xt')
+    call assert_equal(['File Explorer', 'Hidden'], s:SettingsOn())
+    call assert_equal(["harness = ''", "explorer = 'files'", "terminal = 'hidden'"], s:SettingsStored())
+    call feedkeys('k ', 'xt')
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+
+    " the button, and the selection is there again
+    call feedkeys("\<Tab>\<CR>", 'xt')
+    call assert_false(avim#settings#IsOpen())
+    settings
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+    call feedkeys("\<Esc>", 'xt')
+    call assert_false(avim#settings#IsOpen())
+    call assert_equal([], popup_list())
+
+    " what another aVim stored is shown
+    let lines = readfile($HOME .. '/.avimrc')
+    call map(lines, {_, l -> substitute(l, "'files'", "'diff'", '')})
+    call writefile(lines, $HOME .. '/.avimrc')
+    settings
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+  finally
+    call s:SettingsDone()
+  endtry
+endfunc
+
+" The command of another harness is typed next to its check box.
+func Test_avim_settings_other()
+  CheckFeature terminal
+  call s:SettingsHome()
+  try
+    let g:avim_harness = 'claude'
+    settings
+    call assert_equal('Claude', s:SettingsOn()[0])
+    " nothing is stored without a command, and <CR> asks for one
+    call feedkeys("jj \<CR>", 'xt')
+    call assert_equal('Other', trim(s:SettingsOn()[0]))
+    call assert_match('Type the command', getbufline(winbufnr(avim#settings#Popup()), 1, '$')[-2])
+    call assert_equal('', glob($HOME .. '/.avimrc'))
+    call feedkeys("\<Esc>", 'xt')
+    call assert_true(avim#settings#IsOpen())
+    call assert_equal('Claude', s:SettingsOn()[0])
+
+    " j, k and Space are text there
+    call feedkeys(" jk 'x'z\<BS>\<CR>", 'xt')
+    call assert_equal("Other jk 'x'", s:SettingsOn()[0])
+    call assert_equal("harness = 'jk ''x'''", s:SettingsStored()[0])
+    call assert_equal("jk 'x'", g:avim_harness)
+
+    " change it, <Tab> stores it
+    call feedkeys("l\<Home>\<Del>a\<Tab>", 'xt')
+    call assert_equal("harness = 'ak ''x'''", s:SettingsStored()[0])
+    " an empty one is not stored
+    call feedkeys("\<S-Tab>\<C-U>\<Down>", 'xt')
+    call assert_equal("Other ak 'x'", s:SettingsOn()[0])
+    call assert_equal("harness = 'ak ''x'''", s:SettingsStored()[0])
+    " so does closing the dialog in another way
+    call feedkeys("kli\<C-U>", 'xt')
+    call popup_close(avim#settings#Popup())
+    settings
+    call assert_equal("Other ak 'x'", s:SettingsOn()[0])
+    call feedkeys("l\<C-U>new", 'xt')
+    call popup_close(avim#settings#Popup())
+    call assert_equal("harness = 'new'", s:SettingsStored()[0])
+
+    " another one unselects it, the command can be selected again
+    settings
+    call feedkeys('k ', 'xt')
+    call assert_equal(['Copilot', 'Diff Explorer', 'Visible'], s:SettingsOn())
+    call feedkeys("j \<Esc>", 'xt')
+    call assert_equal('Other new', s:SettingsOn()[0])
+    call feedkeys(' ', 'xt')
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+  finally
+    call s:SettingsDone()
+  endtry
+endfunc
+
+func Test_avim_settings_mouse()
+  CheckFeature terminal
+  call s:SettingsHome()
+  let save_mouse = &mouse
+  set mouse=a
+  try
+    settings
+    let pos = popup_getpos(avim#settings#Popup())
+    let lines = getbufline(winbufnr(avim#settings#Popup()), 1, '$')
+    let Click = {text, col -> [test_setmouse(pos.core_line + match(lines, text), pos.core_col + col),
+          \ feedkeys("\<LeftMouse>", 'xt')]}
+    call Click('File Explorer', 5)
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+    call Click('File Explorer', 5)
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+    call Click('Hidden', 3)
+    call assert_equal(['File Explorer', 'Hidden'], s:SettingsOn())
+    call Click('Other', 20)
+    call feedkeys('foo', 'xt')
+    call Click('Defaults', 1)
+    call assert_equal('Other foo', s:SettingsOn()[0])
+    call Click('Close', 27)
+    call assert_false(avim#settings#IsOpen())
+    call assert_equal(["harness = 'foo'", "explorer = 'files'", "terminal = 'hidden'"], s:SettingsStored())
+  finally
+    let &mouse = save_mouse
+    call s:SettingsDone()
+  endtry
+endfunc
+
+" A file that cannot be written: the setting stays, and the dialog tells.
+func Test_avim_settings_cannot_write()
+  CheckFeature terminal
+  CheckNotRoot
+  call s:SettingsHome()
+  try
+    call setfperm($HOME, 'r-xr-xr-x')
+    settings
+    call feedkeys("\<Tab>j ", 'xt')
+    call assert_equal(['Diff Explorer', 'Visible'], s:SettingsOn())
+    call assert_match('Cannot write', getbufline(winbufnr(avim#settings#Popup()), 1, '$')[-2])
+    call assert_false(exists('g:avim_explorer'))
+    call setfperm($HOME, 'rwxr-xr-x')
+
+    " a symlink and the permissions stay
+    call writefile(['" mine'], $HOME .. '/real')
+    call setfperm($HOME .. '/real', 'rw-------')
+    call system(['ln', '-s', 'real', $HOME .. '/.avimrc'])
+    call feedkeys(' ', 'xt')
+    call assert_equal(['File Explorer', 'Visible'], s:SettingsOn())
+    call assert_equal('link', getftype($HOME .. '/.avimrc'))
+    call assert_equal('rw-------', getfperm($HOME .. '/real'))
+    call assert_equal(['" mine', '" Changed with :settings', "let g:avim_explorer = 'files'"],
+          \ readfile($HOME .. '/real'))
+    call assert_equal([], glob($HOME .. '/*.tmp*', 0, 1))
+  finally
+    call setfperm($HOME, 'rwxr-xr-x')
+    call s:SettingsDone()
+  endtry
+endfunc
+
+" The settings are used when the panels are made.
+func Test_avim_settings_startup()
+  CheckFeature terminal
+  call s:MakeRepo()
+  call avim#Setup()
+  let panels = s:Panels()
+  call assert_equal('Diff Explorer', bufname(winbufnr(panels.diff)))
+  let height = winheight(panels.term)
+  let mode = mode(1)
+  call avim#Release()
+  silent! only!
+  silent! %bwipe!
+
+  let g:avim_explorer = 'files'
+  let g:avim_terminal = 'hidden'
+  call avim#Setup()
+  let layout = winlayout()
+  call assert_equal('File Explorer', bufname(winbufnr(layout[1][0][1])))
+  call assert_match('sub', join(getbufline('File Explorer', 1, '$')))
+  " only the tabs and the Main Panel, which has the cursor
+  call assert_equal(2, len(layout[1][1][1]))
+  call assert_equal(layout[1][1][1][1][1], win_getid())
+  call assert_equal(mode, mode(1))
+  call avim#ToggleTerminal()
+  call assert_equal(height, winheight(s:Panels().term))
+  call assert_equal('running', term_getstatus(winbufnr(s:Panels().term))[0 : 6])
+  call avim#Release()
+  silent! only!
+  silent! %bwipe!
+
+  " something else is the default
+  let g:avim_explorer = 'foo'
+  let g:avim_terminal = 3
+  call avim#Setup()
+  call assert_equal('Diff Explorer', bufname(winbufnr(s:Panels().diff)))
+endfunc
+
+" ~/.avimrc is made when aVim starts without one, the same as the installer
+" makes, and it does not change how aVim starts.
+func Test_avim_settings_create()
+  CheckFeature terminal
+  CheckExecutable bash
+  call s:SettingsHome()
+  let save_rt = $VIMRUNTIME
+  let save_xdg = getenv('XDG_CONFIG_HOME')
+  call setenv('XDG_CONFIG_HOME', v:null)
+  let $VIMRUNTIME = fnamemodify($VIMRUNTIME, ':p')
+  let avimrc = $HOME .. '/.avimrc'
+  let scripts = fnamemodify('../../scripts/lib/common.sh', ':p')
+  let Start = {args -> term_start([fnamemodify(GetVimProg(), ':p'), '-i', 'NONE', '--cmd', 'set t_u7='] + args,
+        \ #{term_rows: 24, term_cols: 100, cwd: $HOME})}
+  let Text = {buf -> join(map(range(1, 24), {_, l -> term_getline(buf, l)}), "\n")}
+  try
+    for vimrc in [[], ['let g:avim_terminal = "hidden"']]
+      call delete(avimrc)
+      if !empty(vimrc)
+        call writefile(vimrc, $HOME .. '/.vimrc')
+      endif
+      " the second time ~/.avimrc is used
+      let screens = []
+      for i in [1, 2]
+        let buf = Start([])
+        call WaitForAssert({-> assert_match('Choose the agent harness', Text(buf))}, 10000)
+        call WaitForAssert({-> assert_match('Standard Mode', Text(buf))}, 10000)
+        call WaitForAssert({-> assert_equal(!empty(vimrc), Text(buf) !~ '\$')}, 10000)
+        call assert_true(filereadable(avimrc))
+        call term_sendkeys(buf, ":qa!\<CR>")
+        call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))}, 10000)
+        exe buf .. 'bwipe!'
+      endfor
+      let made = readfile(avimrc, 'b')
+      call delete(avimrc)
+      let out = system(['bash', '-c', 'set -eu; . ' .. scripts .. '; setup_avimrc '
+            \ .. $VIMRUNTIME .. '/avimrc_template.vim'])
+      call assert_equal(0, v:shell_error, out)
+      call assert_equal(readfile(avimrc, 'b'), made)
+    endfor
+
+    " not for another vimrc, and one that is there is not changed
+    call delete(avimrc)
+    let buf = Start(['-u', 'NORC', '-N'])
+    call WaitForAssert({-> assert_match('Choose the agent harness', Text(buf))}, 10000)
+    call term_sendkeys(buf, ":qa!\<CR>")
+    call WaitForAssert({-> assert_equal('finished', term_getstatus(buf))}, 10000)
+    exe buf .. 'bwipe!'
+    call assert_equal('', glob(avimrc))
+    call writefile(['" mine'], avimrc)
+    call avim#settings#Create()
+    call assert_equal(['" mine'], readfile(avimrc))
+  finally
+    let $VIMRUNTIME = save_rt
+    call setenv('XDG_CONFIG_HOME', save_xdg)
+    call s:SettingsDone()
   endtry
 endfunc

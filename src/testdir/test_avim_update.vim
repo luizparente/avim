@@ -32,7 +32,7 @@ func s:SetupAvimrc(home)
     call writefile([
           \ '$env:HOME = "' .. a:home .. '"; $env:VIM = ""; $env:VIMINIT = ""; $env:AVIMINIT = ""',
           \ '. ../../scripts/lib/common.ps1',
-          \ 'Install-Avimrc ../../scripts/install/avimrc "' .. a:home .. '"',
+          \ 'Install-Avimrc ../../runtime/avimrc_template.vim "' .. a:home .. '"',
           \ ], 'Xsetup.ps1', 'D')
     let out = system('powershell -NoProfile -ExecutionPolicy Bypass -File Xsetup.ps1')
   else
@@ -42,7 +42,7 @@ func s:SetupAvimrc(home)
           \ 'unset VIMINIT AVIMINIT XDG_CONFIG_HOME',
           \ '[ -z "${1:-}" ] || export "$1"',
           \ '. ../../scripts/lib/common.sh',
-          \ 'setup_avimrc ../../scripts/install/avimrc',
+          \ 'setup_avimrc ../../runtime/avimrc_template.vim',
           \ ], 'Xsetup.sh', 'D')
     let out = system('bash Xsetup.sh ' .. get(g:, 'setup_env', ''))
   endif

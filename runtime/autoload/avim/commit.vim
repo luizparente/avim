@@ -476,6 +476,18 @@ def Clip(text: string, w: number): string
   return (&encoding == 'utf-8' ? '…' : '<') .. s
 enddef
 
+# Like Clip(), but keep the start: for a sentence.
+def ClipEnd(text: string, w: number): string
+  if strdisplaywidth(text) <= w
+    return text
+  endif
+  var s = text
+  while strdisplaywidth(s) > w - 1 && s != ''
+    s = strcharpart(s, 0, strcharlen(s) - 1)
+  endwhile
+  return s .. (&encoding == 'utf-8' ? '…' : '>')
+enddef
+
 def LetterType(letter: string): string
   return letter == 'M' ? 'AvimMod' : letter == 'A' ? 'AvimAdd'
         : letter == 'D' ? 'AvimDel' : letter == '?' ? 'AvimNew' : 'AvimOther'
@@ -827,16 +839,25 @@ def Commit()
   run_tmp = [tempname()]
   writefile(split(text, "\n", true), run_tmp[0])
   run_timer = timer_start(100, (_) => Tick(), {repeat: -1})
+  var to_add = Addable(chosen)
+  if empty(to_add)
+    # Without a path "git add -A" stages everything.
+    AfterAdd(chosen, whole, 0)
+    return
+  endif
   # Nothing reads from the terminal here, git does not ask anything for "add".
-  # There is no output to wait for, "exit_cb" is enough.
-  run_job = job_start(GitCommand(['add', '-A'] + PathArgs(chosen)), {
+  # The errors go to a file, that is complete when "exit_cb" is called.
+  var errfile = tempname()
+  add(run_tmp, errfile)
+  run_job = job_start(GitCommand(['add', '-A'] + PathArgs(to_add)), {
     in_io: 'null',
     out_io: 'null',
-    err_io: 'null',
+    err_io: 'file',
+    err_name: errfile,
     exit_cb: (_, st) => {
       if id == run_id
         try
-          AfterAdd(chosen, whole, st)
+          AfterAdd(chosen, whole, st, errfile)
         catch
           EndRun(v:exception)
         endtry
@@ -846,6 +867,34 @@ def Commit()
   if job_status(run_job) == 'fail'
     EndRun('Cannot run git.')
   endif
+enddef
+
+# The files of {paths} that "git add" can take.  It fails, and stages nothing
+# at all, when one of them is not in the working tree and not in the index
+# either.  That is a file whose deletion is staged already (the old name after
+# "git mv", or "git rm"), which needs no "add", or a new file that was deleted
+# after the dialog was opened.
+def Addable(paths: list<string>): list<string>
+  var gone = filter(copy(paths), (_, p) => getftype(root .. '/' .. p) == '')
+  if empty(gone)
+    return paths
+  endif
+  # The files that are in the index only.
+  var out = system(GitCommand(['ls-files', '--deleted', '-z']))
+  if v:shell_error != 0
+    return paths
+  endif
+  var skip = {}
+  for p in gone
+    skip[p] = true
+  endfor
+  # NUL characters in the output are made into SOH ones.
+  for p in split(out, "\x01")
+    if has_key(skip, p)
+      remove(skip, p)
+    endif
+  endfor
+  return filter(copy(paths), (_, p) => !has_key(skip, p))
 enddef
 
 def GitCommand(args: list<string>): list<string>
@@ -888,8 +937,10 @@ def PathArgs(paths: list<string>): list<string>
   return ['--pathspec-from-file=' .. file, '--pathspec-file-nul']
 enddef
 
-# "git add" is done: commit what has a change that is staged now.
-def AfterAdd(chosen: list<string>, whole: bool, exit: number)
+# "git add" is done: commit what has a change that is staged now.  {errfile}
+# has what it wrote to stderr.
+def AfterAdd(chosen: list<string>, whole: bool, exit: number,
+      errfile: string = '')
   if phase != 'busy'
     return
   endif
@@ -898,7 +949,14 @@ def AfterAdd(chosen: list<string>, whole: bool, exit: number)
     return
   endif
   if exit != 0
-    EndRun('git add failed')
+    # Before EndRun(), that deletes the file.  Warnings can come first, and
+    # advice after it: prefer the line with the error.
+    var lines = filereadable(errfile)
+          ? mapnew(readfile(errfile), (_, l) => CleanLine(l)) : []
+    var errors = filter(copy(lines), (_, l) => l =~ '^\(fatal\|error\): ')
+    var why = LastText(empty(errors) ? lines : errors, '')
+    why = substitute(why, '^\(fatal\|error\): ', '', '')
+    EndRun(ClipEnd('git add failed' .. (why == '' ? '' : ': ' .. why), cw))
     return
   endif
   var paths = chosen

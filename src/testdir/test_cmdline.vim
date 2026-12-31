@@ -3467,7 +3467,7 @@ func Test_wildmenu_with_pum_foldexpr()
   let rows = 10
   let buf = RunVimInTerminal('-S Xpumfold', #{rows: rows})
   call term_sendkeys(buf, ":set\<Tab>")
-  call WaitForTermCurPosAndLinesToMatch(buf, [rows, (strlen(':set') + 1)], g:test_timeout, ((rows - 1), '\<setlocal\s\+$'))
+  call WaitForTermCurPosAndLinesToMatch(buf, [rows, (strlen(':set') + 1)], g:test_timeout, ((rows - 1), '\<settings\s\+$'))
   call VerifyScreenDump(buf, 'Test_wildmenu_with_pum_foldexpr_1', {})
 
   call term_sendkeys(buf, "\<Esc>")

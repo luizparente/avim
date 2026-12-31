@@ -1424,6 +1424,10 @@ EXCMD(CMD_setglobal,	"setglobal",	ex_set,
 EXCMD(CMD_setlocal,	"setlocal",	ex_set,
 	EX_BANG|EX_TRLBAR|EX_EXTRA|EX_CMDWIN|EX_LOCK_OK|EX_SBOXOK,
 	ADDR_NONE),
+/* ":sett" is ":settings".  After ":set", so ":se" and ":set" stay set. */
+EXCMD(CMD_settings,	"settings",	ex_settings,
+	EX_TRLBAR|EX_LOCK_OK,
+	ADDR_NONE),
 /* ":sea" is ":search", the old name of ":lookup".  After ":set", so ":se" stays set. */
 EXCMD(CMD_search,	"search",	ex_search,
 	EX_EXTRA|EX_NOTRLCOM|EX_CMDWIN|EX_LOCK_OK,

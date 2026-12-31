@@ -120,6 +120,7 @@ static void	ex_fsearch(exarg_T *eap);
 static void	ex_newsession(exarg_T *eap);
 static void	ex_session(exarg_T *eap);
 static void	ex_closesession(exarg_T *eap);
+static void	ex_settings(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
 # define ex_toggleterminal	ex_ni
@@ -128,6 +129,7 @@ static void	ex_closesession(exarg_T *eap);
 # define ex_newsession		ex_ni
 # define ex_session		ex_ni
 # define ex_closesession	ex_ni
+# define ex_settings		ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6832,6 +6834,26 @@ ex_session(exarg_T *eap)
     typval_T	argv[1];
     typval_T	rettv;
     char_u	func[] = "avim#session#Open";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":settings": open the Settings dialog.  ":sett" is this command.
+ * ":set" and shorter stays ":set".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_settings(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#settings#Open";
 
     if (eap->skip)
 	return;

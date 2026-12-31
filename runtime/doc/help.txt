@@ -31,6 +31,7 @@ directory, and h or <Left> closes it.  See |avim-tree-keys|.
 
 	:tt		Hide or show the Built-In Terminal.
 			|:toggleterminal|
+	:settings	Choose what aVim starts with.  |:settings|
 	:ufs		Update aVim from the source of master.
 			|:updatefromsource|
 	:qall		Exit aVim.  :wqall and :xall write and then exit.

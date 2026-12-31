@@ -335,7 +335,7 @@ fi
 # ----------------------------------------------------------- the settings file
 
 bar_set 98 "Setting up ~/.avimrc"
-setup_avimrc "$SCRIPT_DIR/avimrc"
+setup_avimrc "$REPO_ROOT/runtime/avimrc_template.vim"
 
 # ------------------------------------------------------------------- done
 

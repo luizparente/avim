@@ -21,6 +21,7 @@ func SetUp()
   " The same for the color script: the tests below call it after changing
   " directory.
   call avim#colors#TrueColorTerminal({})
+  call avim#comment#Total()
   " The Main Panel starts a shell, without this it asks which harness to start.
   let g:avim_harness = &shell
   set timeoutlen=100
@@ -35,6 +36,7 @@ func TearDown()
   call avim#search#Reset()
   call avim#fsearch#Reset()
   call avim#close#Close()
+  call avim#comment#Reset()
   call avim#Release()
   set timeoutlen&
   exe 'cd ' .. fnameescape(s:save_cwd)
@@ -1213,6 +1215,301 @@ func Test_avim_undo_change_encoding()
   endtry
 endfunc
 
+" The lines of the dialog for a comment.
+func s:CommentDlg()
+  return map(getbufline(winbufnr(avim#comment#Popup()), 1, '$'), {_, l -> trim(l)})
+endfunc
+
+" The label of the button with the focus there, '' for the text area.
+func s:CommentFocus()
+  let buf = winbufnr(avim#comment#Popup())
+  for lnum in range(1, len(getbufline(buf, 1, '$')))
+    for p in prop_list(lnum, {'bufnr': buf})
+      if p.type == 'AvimDlgBtnFocus'
+        return trim(strpart(getbufline(buf, lnum)[0], p.col - 1, p.length))
+      endif
+    endfor
+  endfor
+  return ''
+endfunc
+
+" The lines of the current buffer that are blue.
+func s:Commented()
+  return map(sign_getplaced(bufnr(), {'group': 'avim_comment'})[0].signs, {_, s -> s.lnum})
+endfunc
+
+" <Space>r in a file: type a comment for the agent, change it and clear it.
+func Test_avim_comment_dialog()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call writefile(['one', "\tnew line", 'two'], 'a.txt')
+  call avim#Setup()
+  call avim#OpenFile('a.txt')
+  call WaitForAssert({-> assert_equal([2], get(b:, 'avim_hunks', []))})
+  let save_ve = &t_ve
+
+  " nothing is kept without a text, with <Esc> and with Cancel
+  call cursor(2, 1)
+  call feedkeys(' r', 'xt')
+  call assert_true(avim#comment#IsOpen())
+  call assert_equal('', &t_ve)
+  let lines = s:CommentDlg()
+  call assert_equal(['Comment on a.txt:2', 'new line', ''], lines[0:2])
+  call assert_equal('Save comment    Save and send to agent    Cancel', lines[-1])
+  call assert_equal('', s:CommentFocus())
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  call assert_true(avim#comment#IsOpen())
+  call assert_equal('Type a comment.', s:CommentDlg()[-2])
+  call feedkeys("text\<Tab>\<Tab>", 'xt')
+  call assert_equal('Save and send to agent', s:CommentFocus())
+  call feedkeys("\<Right>", 'xt')
+  call assert_equal('Cancel', s:CommentFocus())
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call feedkeys(" rtext\<Esc>", 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_equal([0, []], [avim#comment#Total(), s:Commented()])
+  call assert_equal(save_ve, &t_ve)
+
+  " Save comment.  The line is blue, the text of the file is the same.
+  call feedkeys(" rfirst\<CR>second\<Tab>\<CR>", 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_equal([1, [2]], [avim#comment#Total(), s:Commented()])
+  call assert_equal(['one', "\tnew line", 'two'], getline(1, '$'))
+  call assert_false(&modified)
+  redraw
+  let row = screenpos(0, 2, 1).row
+  let col = win_screenpos(0)[1] + 20
+  let blue = screenattr(row, col)
+  call assert_notequal(screenattr(screenpos(0, 1, 1).row, col), blue)
+
+  " also a line that was not changed, in the same blue
+  call cursor(3, 1)
+  call feedkeys(" rother\<Tab>", 'xt')
+  call assert_equal('1 more comment in 1 file', s:CommentDlg()[-2])
+  call feedkeys("\<CR>", 'xt')
+  call assert_equal([2, 3], s:Commented())
+  redraw
+  call assert_equal(blue, screenattr(screenpos(0, 3, 1).row, col))
+  " the marks of the changes are made again, the comments stay
+  doautocmd VimResized
+  call assert_equal([2, 3], s:Commented())
+
+  " the same key changes it, there is one more button
+  call cursor(2, 1)
+  call feedkeys(' r', 'xt')
+  let lines = s:CommentDlg()
+  call assert_equal(['first', 'second'], lines[3:4])
+  call assert_equal('Save comment    Save and send to agent    Clear comment    Cancel',
+        \ lines[-1])
+  call feedkeys("\<C-U>2nd\<Tab>\<CR>", 'xt')
+  call assert_equal(2, avim#comment#Total())
+  call feedkeys(' r', 'xt')
+  call assert_equal(['first', '2nd'], s:CommentDlg()[3:4])
+  " an empty one is not saved, there is a button to clear it
+  call feedkeys("\<C-U>\<BS>\<C-U>\<Tab>\<CR>", 'xt')
+  call assert_equal('Type a comment, or use "Clear comment".', s:CommentDlg()[-2])
+  call feedkeys("\<Esc>", 'xt')
+  call feedkeys(' r', 'xt')
+  call assert_equal(['first', '2nd'], s:CommentDlg()[3:4])
+
+  " Clear comment is only for this one, the line is green again
+  call feedkeys("\<S-Tab>\<S-Tab>", 'xt')
+  call assert_equal('Clear comment', s:CommentFocus())
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_equal([1, [3]], [avim#comment#Total(), s:Commented()])
+  redraw
+  call assert_notequal(blue, screenattr(screenpos(0, 2, 1).row, col))
+  call assert_match('AvimAdd', execute('sign place group=avim'))
+
+  " the key renames in the File Explorer, and is not in the Diff Explorer
+  call win_gotoid(s:Panels().diff)
+  call assert_match('<Nop>', maparg('<Space>r', 'n'))
+
+  " a file without a name cannot be told to the agent
+  call feedkeys(' n', 'xt')
+  call feedkeys(' r', 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_match('save the file first', execute('1messages'))
+endfunc
+
+" Long lines are wrapped, the text area scrolls, pasted text is only text.
+func Test_avim_comment_text_area()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  call avim#OpenFile('a.txt')
+  let words = repeat('word ', 20) .. 'end'
+  call feedkeys(' r' .. words, 'xt')
+  let rows = s:CommentDlg()[3:4]
+  call assert_equal(words, join(rows, ' '))
+  call assert_match('^word.*word$', rows[0])
+  " up and down are by rows, and there is room for the cursor
+  call feedkeys("\<Up>\<Home>A\<End>B\<Up>\<Up>\<Down>\<End>C", 'xt')
+  call assert_equal('A' .. words .. 'BC', join(s:CommentDlg()[3:4], ' '))
+  " a word that does not fit in a row, and wide characters
+  call feedkeys("\<C-U>" .. repeat("\u65e5", 50), 'xt')
+  call assert_equal(repeat("\u65e5", 50), join(s:CommentDlg()[3:4], ''))
+  call feedkeys("\<C-U>", 'xt')
+  for i in range(1, 20)
+    call feedkeys(i .. "\<CR>", 'xt')
+  endfor
+  let lines = s:CommentDlg()
+  call assert_equal('', lines[-3])
+  call assert_equal('20', lines[-4])
+  for i in range(20)
+    call feedkeys("\<Up>", 'xt')
+  endfor
+  call assert_equal(['1', '2', '3'], s:CommentDlg()[3:5])
+  call feedkeys("\<Esc>", 'xt')
+
+  " a tab and a line break in a paste do not go to the buttons
+  call feedkeys(" r\<PasteStart>if x\<CR>\<Tab>y\<PasteEnd>z", 'xt')
+  call assert_equal('', s:CommentFocus())
+  call assert_equal('if x', s:CommentDlg()[3])
+  call assert_match('^    yz ', getbufline(winbufnr(avim#comment#Popup()), 5)[0])
+  call feedkeys("\<Esc>", 'xt')
+
+  " in a small window the buttons take more rows
+  let save_columns = &columns
+  let &columns = 50
+  call feedkeys(' rtext', 'xt')
+  call assert_match('Save comment', join(s:CommentDlg()))
+  call assert_match('Cancel', join(s:CommentDlg()))
+  call assert_notmatch('Save comment.*Cancel', s:CommentDlg()[-2])
+  let &columns = save_columns
+  doautocmd VimResized
+  call assert_equal('Save comment    Save and send to agent    Cancel', s:CommentDlg()[-1])
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" The comments of all the files go to the agent together, also of a file that
+" was closed, and are gone then.
+func Test_avim_comment_send()
+  call s:SkipSmallScreen()
+  let dir = s:MakeRepo()
+  call writefile(map(range(1, 9), {_, v -> 'line' .. v}), 'sub/b.txt')
+  call system('git add . && git -c user.name=test -c user.email=test@example.com commit -q -m more')
+  call writefile(['line1', 'line2', 'line5', 'line6', 'line7', 'line8', 'line9'], 'sub/b.txt')
+  let g:avim_harness = 'stty raw -echo; printf "\033[?2004hREADY:"; exec cat -v > got'
+  call avim#Setup()
+  call assert_equal('', avim#comment#Prompt(getcwd()))
+
+  call avim#OpenFile('sub/b.txt')
+  call WaitForAssert({-> assert_equal([3], get(b:, 'avim_hunks', []))})
+  call cursor(6, 1)
+  call feedkeys(" rlater\<Tab>\<CR>", 'xt')
+  call cursor(3, 1)
+  call feedkeys(" rwhy are\<CR>these gone?\<Tab>\<CR>", 'xt')
+  let sub = bufnr()
+  call feedkeys(' x', 'xt')
+  call assert_false(buflisted(sub))
+
+  call avim#OpenFile('a.txt')
+  call cursor(2, 1)
+  call feedkeys(' rnow', 'xt')
+  call assert_equal('2 more comments in 1 file', s:CommentDlg()[-2])
+  call feedkeys("\<Tab>\<CR>", 'xt')
+  let want = ['Please address these review comments:', '',
+        \ 'sub/b.txt:3', '> - line3', '> - line4', '> line5', 'why are', 'these gone?', '',
+        \ 'sub/b.txt:6', '> line8', 'later', '',
+        \ 'a.txt:2', '> two', 'now']
+  call assert_equal(join(want, "\n"), avim#comment#Prompt(getcwd()))
+  " a file that is not below the directory has its full name
+  call assert_match("\n" .. getcwd() .. '/a.txt:2\n', avim#comment#Prompt('/nowhere'))
+
+  " the file is opened again, its comments are there
+  call avim#OpenFile('sub/b.txt')
+  call assert_equal([3, 6], s:Commented())
+
+  " an empty new comment does not count, the others are sent
+  call WaitForAssert({-> assert_true(filereadable('got'))})
+  call cursor(1, 1)
+  call feedkeys(" r\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_equal(0, avim#comment#Total())
+  call assert_equal('main', s:Panel())
+  call assert_equal('terminal', &buftype)
+  " a paste, and no Enter after it
+  call WaitForAssert({-> assert_equal('^[[200~' .. join(want, '^J') .. '^[[201~',
+        \ join(readfile('got'), '^J'))})
+  call avim#OpenFile('sub/b.txt')
+  call assert_equal([], s:Commented())
+
+  " one that is left without any to send
+  call feedkeys(" r\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_equal('Type a comment.', s:CommentDlg()[-2])
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
+" Without an agent the comments are not lost.
+func Test_avim_comment_no_agent()
+  call s:SkipSmallScreen()
+  unlet g:avim_harness
+  call s:MakeRepo()
+  call avim#Setup()
+  call avim#OpenFile('a.txt')
+  call feedkeys(" rtext\<Tab>\<Tab>\<CR>", 'xt')
+  call assert_match('no agent is running, the comments are kept', execute('1messages'))
+  call assert_equal([1, [1]], [avim#comment#Total(), s:Commented()])
+  call assert_equal('a.txt', bufname())
+  call assert_equal(join(['Please address this review comment:', '', 'a.txt:1', '> one', 'text'], "\n"),
+        \ avim#comment#Prompt(getcwd()))
+endfunc
+
+" A comment stays with its line when the file changes, also when another
+" program changes it, and with the file when that is renamed.
+func Test_avim_comment_follows_line()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call writefile(['a', '}', 'b', '}', 'c', '}'], 'a.txt')
+  call avim#Setup()
+  call avim#OpenFile('a.txt')
+  for lnum in [2, 4, 5]
+    call cursor(lnum, 1)
+    call feedkeys(' rcomment ' .. lnum .. "\<Tab>\<CR>", 'xt')
+  endfor
+  call assert_equal([2, 4, 5], s:Commented())
+
+  " typed
+  call feedkeys("ggOnew\<Esc>", 'xt')
+  doautocmd TextChanged
+  call assert_equal([3, 5, 6], s:Commented())
+  call feedkeys('6Gcwchanged', 'xt')
+  doautocmd TextChanged
+  call assert_equal([3, 5, 6], s:Commented())
+  write
+
+  " by the agent: a line before the first "}", two after it
+  call writefile(['new', 'x', 'a', '}', 'y', 'z', 'b', '}', 'changed', '}'], 'a.txt')
+  call feedkeys(' r', 'xt')
+  call assert_false(avim#comment#IsOpen())
+  call assert_match('loaded again', execute('1messages'))
+  call assert_equal([4, 8, 9], s:Commented())
+  call cursor(8, 1)
+  call feedkeys(' r', 'xt')
+  call assert_equal('comment 4', s:CommentDlg()[3])
+  call feedkeys("\<Esc>", 'xt')
+
+  " while the tab is closed
+  call feedkeys(' x', 'xt')
+  call writefile(['a', '}', 'b', '}'], 'a.txt')
+  call avim#OpenFile('a.txt')
+  call assert_equal([2, 4, 4], s:Commented())
+  " a line that is gone, and everything
+  silent %delete
+  doautocmd TextChanged
+  call assert_equal([1, 1, 1], s:Commented())
+  call assert_equal(3, avim#comment#Total())
+  edit!
+
+  call avim#comment#Rename(getcwd() .. '/a.txt', getcwd() .. '/z.txt')
+  call assert_match('\nz.txt:', avim#comment#Prompt(getcwd()))
+  call avim#comment#Forget(getcwd() .. '/z.txt')
+  call assert_equal(0, avim#comment#Total())
+endfunc
+
 " The File Explorer is in the left panel too, <Space>f goes there.
 func Test_avim_file_explorer()
   call s:MakeRepo()
@@ -2184,6 +2481,58 @@ endfunc
 
 " <Space>q asks about the changes that are not written before it quits.  This has
 " the answers after which aVim stays, the others are in test_avim_session.vim.
+" Quitting tells about comments that were not sent, only when there are any.
+func Test_avim_quit_comments()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call avim#Setup()
+  call avim#OpenFile('a.txt')
+  call feedkeys(" rtext\<Tab>\<CR>", 'xt')
+  call assert_equal(1, avim#comment#Total())
+
+  " No has the focus
+  call feedkeys(' q', 'xt')
+  call assert_equal(['Quit aVim?', '', '1 review comment for the agent',
+        \ 'is not sent and will be lost.', '', 'Yes      No'],
+        \ map(s:NameDlg(), {_, l -> trim(l)}))
+  call assert_equal(6, popup_getpos(avim#close#Popup()).core_height)
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#close#IsOpen())
+
+  " in another file, with changes that are not written: Cancel has the focus
+  call avim#OpenFile('sub/b.txt')
+  call feedkeys(" rtext\<Tab>\<CR>", 'xt')
+  call setline(1, 'changed')
+  call feedkeys(' q', 'xt')
+  call assert_equal(['Quit aVim', '', 'b.txt', '', 'You have unsaved changes. Keep them?', '',
+        \ '2 review comments for the agent', 'are not sent and will be lost.', '',
+        \ 'Save      Discard      Cancel'], map(s:NameDlg(), {_, l -> trim(l)}))
+  call feedkeys("\<CR>", 'xt')
+  call assert_false(avim#close#IsOpen())
+  call assert_true(&modified)
+
+  " closing the file keeps them, there is no warning
+  call feedkeys(' x', 'xt')
+  call assert_notmatch('comment', join(s:NameDlg()))
+  call feedkeys("\<Esc>", 'xt')
+  call assert_equal(2, avim#comment#Total())
+  silent undo
+
+  " it does not quit when it cannot ask
+  let save_lines = &lines
+  let &lines = 10
+  call feedkeys(' q', 'xt')
+  let &lines = save_lines
+  call assert_false(avim#close#IsOpen())
+  call assert_match('comments that are not sent', execute('1messages'))
+
+  " without comments it is the question it was
+  call avim#comment#Clear()
+  call feedkeys(' q', 'xt')
+  call assert_equal(['Quit aVim?', '', 'Yes      No'], map(s:NameDlg(), {_, l -> trim(l)}))
+  call feedkeys("\<Esc>", 'xt')
+endfunc
+
 func Test_avim_quit_unsaved()
   call s:SkipSmallScreen()
   call s:MakeRepo()

@@ -3,7 +3,7 @@ vim9script
 # aVim: the colors
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 17
+# Last Change:	2026 Dec 30
 #
 # The palette of the "avim" color scheme (runtime/colors/avim.vim) and of the
 # aVim highlight groups, in one place.  Every color is a pair: the RGB value,
@@ -56,6 +56,7 @@ const PALETTE: dict<list<any>> = {
   tab_active_bg: ['#303030', 238],
   diff_add_bg: ['#0f3320', 22],
   diff_del_bg: ['#4a1519', 52],
+  diff_comment_bg: ['#1f4e79', 24],
   diff_del_fg: ['#ffb3b8', 217],
   diff_change_bg: ['#1d2a3d', 236],
   diff_text_bg: ['#2f4a6b', 24],
@@ -233,6 +234,7 @@ export def DefineUI()
   Hl('AvimTabActive', 'brand', 'tab_active_bg', 'bold', true)
   Hl('AvimTabFill', 'tab_fg', 'tab_bg', 'NONE', true)
   Hl('AvimDiffAdd', '', 'diff_add_bg', 'NONE', true)
+  Hl('AvimDiffComment', '', 'diff_comment_bg', 'NONE', true)
   Hl('AvimDiffDel', 'diff_del_fg', 'diff_del_bg', 'NONE', true)
 
   # The label with the mode, in the bottom right corner.

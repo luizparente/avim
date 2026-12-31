@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 29
+# Last Change:	2026 Dec 30
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -644,10 +644,13 @@ const KEY_BYTES = {
   '<F25>': "\e[27;5u", '<F26>': "\e[27;5u",
 }
 
+# Text for the Agent that goes before those keys, a bracketed paste.
+var agent_paste = ''
+
 # Keys that were typed right after the "i" arrived here.  The compositor waits
 # for them before it uses the keys that came later, also when there are none.
 def DrainTypedKeys(shell: bool)
-  var keys = ''
+  var keys = shell ? '' : agent_paste
 
   while true
     var c = getcharstr(0)
@@ -2114,6 +2117,7 @@ def SetupAutocmds()
     autocmd CmdlineLeave * FlushHelperShadows()
     autocmd VimLeave * RestoreCursor()
     autocmd TextChanged,InsertLeave,BufWritePost * OnTextChanged()
+    autocmd FileChangedShellPost * avim#comment#Show(str2nr(expand('<abuf>')))
   augroup END
 enddef
 
@@ -2569,8 +2573,10 @@ export def Quit(how: string = '')
     endtry
   endif
   var names = mapnew(UnsavedBuffers(), (_, nr) => ShortName(nr))
+  var comments = avim#comment#Total()
+  var lost = comments == 0 ? [] : avim#comment#LostText(comments)
   if how != 'discard' && !empty(names)
-    if how == '' && avim#close#Open('Quit aVim', names, "avim#Quit('%s')")
+    if how == '' && avim#close#Open('Quit aVim', names, "avim#Quit('%s')", lost)
       return
     endif
     echohl ErrorMsg
@@ -2580,8 +2586,13 @@ export def Quit(how: string = '')
   endif
   # A later session asks a question of its own, one is enough.
   if how == '' && !avim#session#AsksToQuit()
-        && avim#close#Open('Quit aVim?', [], "avim#Quit('%s')")
-    return
+    if avim#close#Open('Quit aVim?', [], "avim#Quit('%s')", lost)
+      return
+    endif
+    if comments > 0
+      CommentFailed('there are comments that are not sent, use :qall to quit')
+      return
+    endif
   endif
   # As if it was typed: a session asks before its worktree is removed.
   feedkeys(":qall!\<CR>", 'in')
@@ -2756,6 +2767,10 @@ def RenameFile(name: string): string
   if nr > 0
     RenameBuffer(nr, new)
   endif
+  avim#comment#Rename(old, new)
+  if nr > 0
+    avim#comment#Show(nr)
+  endif
   var path = rename_item.dir == '.' ? name : rename_item.dir .. '/' .. name
   cursor_key.files = 'file:' .. path
   timer_start(0, (_) => AfterRename(path))
@@ -2828,6 +2843,7 @@ export def DeleteFile(how: string)
     echomsg 'aVim: cannot delete ' .. path
     echohl None
   else
+    avim#comment#Forget(path)
     for nr in open
       if getbufvar(nr, '&modified')
         continue
@@ -2906,6 +2922,10 @@ def OnBufWinEnter()
   if maparg('u', 'n') == ''
     nnoremap <buffer> <silent> <expr> u UndoKey()
   endif
+  if maparg('<Space>r', 'n') == ''
+    nnoremap <buffer> <silent> <Space>r <ScriptCmd>AskComment()<CR>
+  endif
+  avim#comment#Show(nr)
   LoadHead(nr)
   RedrawTabs()
 enddef
@@ -2973,6 +2993,7 @@ enddef
 # Show the difference between HEAD and the buffer: lines that were removed in
 # red above the lines that were added, in green.
 def MarkDiffs(nr: number)
+  avim#comment#Show(nr)
   var head = getbufvar(nr, 'avim_head', v:none)
   if !bufloaded(nr) || type(head) != v:t_list
     return
@@ -3182,6 +3203,87 @@ export def UndoChange(how: string)
   endtry
   RedrawTabs()
   Refresh()
+enddef
+
+# Comments for the agent {{{1
+
+# The most that is given to the agent at once.  The compositor takes 65536
+# bytes of keys.
+const MAX_PROMPT = 60000
+
+def CommentFailed(text: string)
+  echohl WarningMsg
+  echomsg 'aVim: ' .. text
+  echohl None
+enddef
+
+# The directory that the agent runs in.
+def AgentDir(): string
+  return start_dir == '' ? getcwd(-1) : start_dir
+enddef
+
+# <Space>r in a file: type a comment on the cursor line, or change it.
+def AskComment()
+  var nr = bufnr()
+  if bufname(nr) == ''
+    CommentFailed('save the file first, the agent cannot find it without a name')
+    return
+  endif
+  # The cursor may be on another line then.
+  if !&modified && LoadNewer()
+    CommentFailed('the file was changed by another program and is loaded again')
+    return
+  endif
+  # Lines that were only removed are not in the buffer, the comment on this
+  # line is about them as well.
+  var change = ChangeAt(line('.'))
+  var removed: list<string> = empty(change) || !empty(change.new) ? [] : change.old
+  if !avim#comment#Open(nr, line('.'), removed, AgentDir())
+    CommentFailed('the window is too small to type a comment')
+  endif
+enddef
+
+# The dialog was closed with a button, the comment was kept or is gone.
+export def CommentAnswer(how: string)
+  avim#comment#Show(bufnr())
+  if how == 'send'
+    SendComments()
+  endif
+enddef
+
+# Put all the comments in the prompt of the agent and go there.  <Enter> is for
+# the user: the agent could be asking for a permission.
+def SendComments()
+  var prompt = avim#comment#Prompt(AgentDir())
+  if prompt == ''
+    return
+  endif
+  if !AgentRunning()
+    CommentFailed('no agent is running, the comments are kept')
+    return
+  endif
+  if strlen(prompt) > MAX_PROMPT
+    CommentFailed('too much text to send at once, the comments are kept')
+    return
+  endif
+  var agent = tabs[0]
+  ShowBuffer(agent)
+  Goto('main')
+  if CompOpen()
+    agent_paste = "\e[200~" .. prompt .. "\e[201~"
+    EnterAgentInput()
+    agent_paste = ''
+    if !helper_input
+      CommentFailed('the agent does not answer, the comments are kept')
+      return
+    endif
+  else
+    # Vim leaves out the start and the end when the program did not ask for
+    # them.
+    term_sendkeys(agent, "\<PasteStart>" .. prompt .. "\<PasteEnd>")
+    feedkeys('i', 'n')
+  endif
+  avim#comment#Clear()
 enddef
 
 # Colors {{{1

@@ -5,7 +5,7 @@ vim9script
 # before a file is deleted
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 29
+# Last Change:	2026 Dec 30
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the one that closes a session:
@@ -19,7 +19,8 @@ vim9script
 #      Save     Discard     Cancel
 #
 # Quitting without such changes has only a title, "Quit aVim?", and the buttons
-# Yes and No.  So has undoing a change in a file.
+# Yes and No.  So has undoing a change in a file.  When quitting loses something
+# else, that is told above the buttons, and No or Cancel has the focus.
 #
 # The one for the name of a new file has a line to type it in:
 #
@@ -83,6 +84,8 @@ var rows = 0
 var files: list<string> = []
 # What is asked about them, empty when the title says it.
 var question = ''
+# More lines above the buttons.
+var notes: list<string> = []
 # The function call for the answer, with "%s" where the answer goes.
 var callback = ''
 var saved_t_ve = ''
@@ -338,6 +341,9 @@ def Render()
       {text: '', props: []},
     ]
   endif
+  if !empty(notes)
+    text += mapnew(notes, (_, l) => ({text: l, props: []})) + [{text: '', props: []}]
+  endif
   popup_settext(dialog, text + [ButtonRow(focus)])
 enddef
 
@@ -395,11 +401,13 @@ enddef
 # Ask what to do with the changes in the files "names".  "call" is what to call
 # with the answer, see "callback".  Return FALSE when the screen is too small for
 # the dialog.  Without names the question is only "heading", for Yes and No.
-export def Open(heading: string, names: list<string>, call: string): bool
+# "warn" has lines about what else is lost: then <CR> alone does not do it.
+export def Open(heading: string, names: list<string>, call: string,
+    warn: list<string> = []): bool
   if IsOpen()
     return true
   endif
-  var height = empty(names) ? 3 : 7
+  var height = (empty(names) ? 3 : 7) + (empty(warn) ? 0 : len(warn) + 1)
   if &columns < WIDTH + 6 || &lines < height + 5
     return false
   endif
@@ -407,7 +415,8 @@ export def Open(heading: string, names: list<string>, call: string): bool
   files = names
   question = empty(names) ? '' : QUESTION
   buttons = empty(names) ? CONFIRM_BUTTONS : UNSAVED_BUTTONS
-  focus = 0
+  notes = warn
+  focus = empty(warn) ? 0 : len(buttons) - 1
   width = WIDTH
   return Create(heading, height, call)
 enddef
@@ -425,6 +434,7 @@ export def OpenDelete(name: string, call: string): bool
   naming = false
   files = [name]
   question = ''
+  notes = []
   buttons = DELETE_BUTTONS
   focus = 1
   width = WIDTH

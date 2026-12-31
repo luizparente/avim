@@ -1385,6 +1385,49 @@ func Test_avim_session_helper_key_encoding()
   endtry
 endfunc
 
+" The comments on lines of files are put in the prompt of the harness, which then
+" has the keys.
+func Test_avim_session_helper_comments()
+  let repo = s:Repo()
+  call writefile(['one', "t\<Esc>wo"], repo .. '/a.txt')
+  call writefile(['bee'], repo .. '/b.txt')
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'stty raw -echo; printf ''\033[?2004hREADY:''; exec cat -v'], '2 t^\[wo',
+          \ ['a.txt', 'b.txt'])
+    call term_sendkeys(buf, 'G r')
+    call WaitForAssert({-> assert_match('Comment on a.txt:2', s:Screen(buf))}, 10000)
+    " a paste in the dialog
+    call term_sendkeys(buf, "\<Esc>[200~first\rnext\<Esc>[201~\t\r")
+    call WaitForAssert({-> assert_notmatch('Comment on', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "\<Esc>[Z")
+    call term_sendkeys(buf, ' r')
+    call WaitForAssert({-> assert_match('Comment on b.txt:1', s:Screen(buf))}, 10000)
+    call assert_match('1 more comment in 1 file', s:Screen(buf))
+    call term_sendkeys(buf, "second\t\t\r")
+    call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 10000)
+    " what is typed now comes after them
+    call term_sendkeys(buf, 'end')
+    " the lines are wrapped anywhere, compare without the white space
+    call WaitForAssert({-> assert_match('READY:^\[\[200\~Pleaseaddressthesereviewcomments:'
+          \ .. 'a.txt:2>twofirstnextb.txt:1>beesecond^\[\[201\~end',
+          \ substitute(s:MainText(buf), '\_s', '', 'g'))}, 10000)
+    " they are not sent again
+    call s:LeaveInput(buf)
+    call term_sendkeys(buf, "\<Esc>[Z r")
+    call WaitForAssert({-> assert_match('Comment on a.txt:2', s:Screen(buf))}, 10000)
+    call assert_notmatch('more comment\|Clear comment\|first', s:Screen(buf))
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The rows of the Main Panel, without the ones of the left panel.
+func s:MainText(buf)
+  return join(map(range(3, 24), {_, l -> matchstr(term_getline(a:buf, l), '[|\u2502]\zs.*')}), "\n")
+endfunc
+
 " A harness that does not use the mouse is scrolled back with the wheel.  Typing
 " goes to the end again.
 func Test_avim_session_helper_scrollback()
@@ -2970,6 +3013,53 @@ func Test_avim_session_quit_keep_restore()
   finally
     call s:Cleanup(buf, repo)
     call delete(bin, 'rf')
+  endtry
+endfunc
+
+" Quitting all sessions tells about the comments of each that were not sent.
+func Test_avim_session_quit_comments()
+  CheckFeature terminal
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:Start(repo)
+    call s:See(buf, 'aVim')
+    call s:NewSession(buf, 'review')
+    " none: Quit has the focus, not tried here
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Quit aVim?')
+    call assert_notmatch('comment', s:Screen(buf))
+    call term_sendkeys(buf, "\<Esc>")
+    call WaitForAssert({-> assert_notmatch('Quit aVim', s:Screen(buf))}, 10000)
+
+    " with a file that is not written, which is asked about first
+    call s:Ex(buf, 'edit a.txt')
+    call s:See(buf, '1 one')
+    call term_sendkeys(buf, " r")
+    call s:See(buf, 'Comment on a.txt:1')
+    call term_sendkeys(buf, "text\t\r")
+    call WaitForAssert({-> assert_notmatch('Comment on', s:Screen(buf))}, 10000)
+    call term_sendkeys(buf, "Amine\<Esc>")
+    call s:See(buf, '1 onemine')
+    call s:ToFirst(buf)
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'Unsaved changes\_.*a.txt')
+    call term_sendkeys(buf, "\<CR>")
+    call s:See(buf, 'Quit aVim?')
+    call s:See(buf, '1 review comment for the agent is not sent')
+    call s:See(buf, 'will be lost. In: review\.')
+    call assert_equal(['onemine'], readfile(s:Worktree(repo) .. '/a.txt'))
+
+    " Cancel has the focus
+    call term_sendkeys(buf, "\<CR>")
+    call WaitForAssert({-> assert_notmatch('Quit aVim', s:Screen(buf))}, 10000)
+    call assert_match('running', term_getstatus(buf))
+    call term_sendkeys(buf, ' q')
+    call s:See(buf, 'In: review\.')
+    call term_sendkeys(buf, "\<S-Tab>\<CR>")
+    call s:Finished(buf)
+  finally
+    call s:Cleanup(buf, repo)
   endtry
 endfunc
 

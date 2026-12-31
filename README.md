@@ -64,6 +64,7 @@ other Vim keys are unchanged.
 | `Space` `q`                   | quit aVim, asks first                                            |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `u`                           | on a change in a file: undo it, asks first (elsewhere: Vim's undo) |
+| `Space` `r`                   | on a line of a file: write a comment for the agent, or change it; send all of them at once |
 | `Enter` / `Space`, `l` / `h`  | in an explorer: open / close a directory, open a file            |
 
 Some terminals send `Ctrl+Shift+C` as `Ctrl+C`, and `Ctrl+Esc` or `Shift+Esc`

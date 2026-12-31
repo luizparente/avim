@@ -201,6 +201,7 @@ typedef struct {
     int		show_list;		/* show the sessions once it says HELLO */
     int		reported;		/* answered PREPARE or SAVE */
     int		running;		/* its agent runs */
+    int		comments;		/* not sent to its agent */
     int		left;			/* BYE: it is exiting on its own */
     int		doomed;			/* remove its worktree once it left */
     char	unsaved[SUP_UNSAVED];	/* names, tab separated */
@@ -274,6 +275,7 @@ typedef struct {
 typedef struct {
     int		id;
     int		running;
+    int		comments;
     int		noreply;
     char	name[SUP_NAME];
     char	path[SUP_PATH];
@@ -3329,6 +3331,7 @@ sup_note_death(sup_sess_T *s)
     s->id = 0;
     s->restored = 0;
     s->reported = s->left = s->doomed = s->running = 0;
+    s->comments = 0;
     s->agent = AGENT_NONE;
     s->look = 0;
     s->added = s->deleted = s->fresh = 0;
@@ -4168,6 +4171,7 @@ quit_ask(void)
 	if (!sess[i].alive)
 	    continue;
 	sess[i].reported = 0;
+	sess[i].comments = 0;
 	sess[i].unsaved[0] = '\0';
 	quit_put(sess[i].id, "PREPARE");
     }
@@ -4221,6 +4225,7 @@ quit_inspect(int state)
 	risk_add(s->id, s->worktree, s->branch);
 	risk[risk_n - 1].live = 1;
 	risk[risk_n - 1].running = s->running;
+	risk[risk_n - 1].comments = s->comments;
 	risk[risk_n - 1].noreply = !s->reported;
 	snprintf(risk[risk_n - 1].unsaved, SUP_UNSAVED, "%s", s->unsaved);
     }
@@ -4236,7 +4241,8 @@ quit_inspect(int state)
 }
 
 /* One row for each entry of "risk": id, name, files, commits, whether the
- * agent runs, whether it did not answer, then the unsaved names. */
+ * agent runs and how many comments it did not get (in one field), whether it
+ * did not answer, then the unsaved names. */
     static void
 info_build(const char *head)
 {
@@ -4251,9 +4257,9 @@ info_build(const char *head)
 
 	/* Room for "END" stays. */
 	w = snprintf(info_msg + u, sizeof info_msg - 8 - u,
-		"%d\t%s\t%ld\t%ld\t%d\t%d%s%s\n", r->id, r->name,
+		"%d\t%s\t%ld\t%ld\t%d %d\t%d%s%s\n", r->id, r->name,
 		r->id > 1 ? r->files : 0, r->id > 1 ? r->commits : 0,
-		r->running, r->noreply,
+		r->running, r->comments, r->noreply,
 		r->unsaved[0] != '\0' ? "\t" : "", r->unsaved);
 	if (w < 0 || (size_t)w >= sizeof info_msg - 8 - u)
 	{
@@ -4520,7 +4526,8 @@ cmd_quit(sup_link_T *L, char *line)
 	{
 	    char	*names = strchr(arg + 1, '\t');
 
-	    s->running = atoi(arg + 1);
+	    s->running = s->comments = 0;
+	    sscanf(arg + 1, "%d %d", &s->running, &s->comments);
 	    snprintf(s->unsaved, sizeof s->unsaved, "%s",
 					names != NULL ? names + 1 : "");
 	    s->reported = 1;

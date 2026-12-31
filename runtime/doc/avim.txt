@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 29
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 30
 
 
 		  aVim REFERENCE MANUAL
@@ -25,6 +25,7 @@ the aVim version.
 4. Diff Explorer		|avim-diff-explorer|
    File Explorer		|avim-file-explorer|
 5. Changes in a file		|avim-changes|
+   Comments for the agent	|avim-comments|
 6. Colors			|avim-colors|
 7. Disabling			|avim-disable|
 8. Names and environment	|avim-names|
@@ -131,7 +132,10 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>t	Hide or show the Built-In Terminal.
 	<Space>n	Open a new empty file, see |avim-new-file|.
 	<Space>s	Save the file with the cursor, see |avim-save|.
-	<Space>r	Rename a file, in the File Explorer, see |avim-rename|.
+	<Space>r	In a file: write a comment for the agent, see
+			|avim-comments|.
+			In the File Explorer: rename a file, see
+			|avim-rename|.
 	<Space><Del>	Delete a file, in the File Explorer, see
 			|avim-delete-file|.  On macOS <Space><BS> too.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
@@ -241,6 +245,10 @@ of this, see |avim-new-file|:
 			which file and why.
 	Discard		Throw the changes away and quit.
 	Cancel		Close the dialog and do not quit.
+
+When there are comments that were not sent to the agent, the dialog tells how
+many, see |avim-comments|.  They are lost when you quit.  No or Cancel has the
+focus then, so <CR> does not quit.
 
 `:qall`, `:wqall` and `:xall` work as in Vim.  A session that has a worktree
 asks before it is removed, see |:closesession|.  When there is more than one
@@ -556,6 +564,54 @@ cursor is not on a change, with a count, and in a file that is not in the last
 commit or was empty there.  `:undo` always is.  |CTRL-R| is not changed.  When
 you have a mapping for "u" in your |vimrc|, that is used and aVim does not ask.
 
+							*avim-comments*
+Comments for the agent ~
+
+Review the files and tell the agent what to do about them.  In a file in the
+Main Panel, press <Space>r on any line, with or without a change, to write a
+comment on that line: >
+
+	 Comment on src/main.c:12
+	 return foo(bar);
+
+	 This can be NULL, check for it.
+
+	 2 more comments in 2 files
+	   Save comment   Save and send to agent   Clear comment   Cancel
+<
+	Save comment	Keep the comment.  Nothing is sent, go on with the
+			next one, in this file or in any other.
+	Save and send to agent
+			Give this comment and all the ones that were saved, of
+			all the files, to the agent, and clear them.  Without
+			text in a new comment only the saved ones are sent.
+	Clear comment	Remove the comment of this line, the other ones stay.
+			Only there when the line has a comment.
+	Cancel		Change nothing.  So does <Esc>.
+
+In the text <CR> starts a new line.  <Tab> and <S-Tab> go to the buttons and
+back, <CR> or <Space> presses one.
+
+A line with a comment is light blue, also when it was added and would be
+green.  Press <Space>r on it to read the comment, change it or clear it.
+
+Lines that were only removed cannot have the cursor.  Use the line below them,
+where <S-Down> goes, the removed lines are given to the agent as well.
+
+The comments are put in the prompt of the agent, with the name of the file, the
+line number and the text of the line.  Press <CR> there to send them, you can
+add to them first.  aVim does not press it, the agent may be asking for a
+permission.  Wait until such a question is answered before you send comments:
+the agent may ignore them, and they are cleared.  When no agent is running they
+are kept.
+
+A comment stays with its line when the file changes, also when the agent writes
+it, and is kept when the tab is closed.  Comments are not written to a file,
+they are gone when you quit aVim, <Space>q tells you.  The line numbers are those of the text in
+aVim, save the file first when you changed it.
+
+When you have a mapping for <Space>r in your |vimrc|, that is used.
+
 ==============================================================================
 6. Colors						*avim-colors*
 
@@ -636,6 +692,7 @@ a color scheme can change them:
 	AvimTabFill	the rest of the line with the tabs
 	AvimDiffAdd	lines that were added in a file
 	AvimDiffDel	lines that were removed from a file
+	AvimDiffComment	lines with a comment for the agent
 
 The panels are separated by a thin green line.  The horizontal lines are the
 status lines, which use the 'fillchars' items "stl" and "stlnc", the vertical
@@ -1120,6 +1177,10 @@ throws them away, the other sessions are still asked about.
 Then aVim asks "Quit aVim?" with a check box, which is checked:
 
 	[x] Keep sessions and worktrees alive for later
+
+Comments that were not sent to the agent are lost, also when the sessions are
+kept, see |avim-comments|.  When there are any the dialog tells how many and in
+which sessions, and Cancel has the focus.
 
 Checked, the agents stop, and every worktree and branch stays.  The next time
 aVim starts there, it offers to restore them.

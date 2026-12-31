@@ -4,7 +4,7 @@ vim9script
 # lists sessions for that and for the ones left on disk.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 27
+# Last Change:	2026 Dec 30
 #
 # The parent knows every session and asks git what removing a worktree would
 # lose.  This script shows that and sends the answer back.  It also does what
@@ -407,7 +407,8 @@ export def Feed(line: string): bool
         name: parts[1],
         files: str2nr(parts[2]),
         commits: str2nr(parts[3]),
-        running: parts[4] ==# '1',
+        running: parts[4] =~# '^1',
+        comments: str2nr(matchstr(parts[4], ' \zs\d\+')),
         noreply: parts[5] ==# '1',
         unsaved: filter(parts[6 :], (_, v) => v != ''),
       })
@@ -417,7 +418,8 @@ export def Feed(line: string): bool
   var word = matchstr(line, '^\a\+')
   var arg = matchstr(line, '^\a\+ \zs.*')
   if word ==# 'PREPARE'
-    var names = [avim#AgentRunning() ? '1' : '0'] + avim#UnsavedNames()
+    var names = [(avim#AgentRunning() ? '1 ' : '0 ') .. avim#comment#Total()]
+          + avim#UnsavedNames()
     Send($'REPORT {str2nr(arg)} ' .. join(names, "\t"))
   elseif word ==# 'QUITINFO'
     seq = str2nr(arg)
@@ -545,6 +547,13 @@ def ShowMain()
     add(lead, 'Not responding: ' .. join(mapnew(mute, (_, r) => r.name), ', ')
           .. '. Its worktree is kept.')
   endif
+  var commented = filter(copy(rows), (_, r) => r.comments > 0)
+  if !empty(commented)
+    var n = reduce(commented, (sum, r) => sum + r.comments, 0)
+    add(lead, join(avim#comment#LostText(n))
+          .. (len(rows) == 1 ? '' : ' In: '
+          .. join(mapnew(commented, (_, r) => r.name), ', ') .. '.'))
+  endif
   if changed
     insert(lead, 'Something changed since you were asked.')
   endif
@@ -561,8 +570,9 @@ def ShowMain()
               .. 'deleted, ignored files included:'], items: Items(later)},
         buttons: [[' Quit ', 'quit'], [' Cancel ', '']],
         keys: {},
-        # On Cancel when it is shown again, otherwise on Quit.
-        focus: (empty(later) ? 0 : 1) + (changed ? 1 : 0),
+        # On Cancel when it is shown again and when comments would be lost,
+        # otherwise on Quit.
+        focus: (empty(later) ? 0 : 1) + (changed || !empty(commented) ? 1 : 0),
         Done: OnMain,
       })
     TooSmall()

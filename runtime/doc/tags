@@ -6374,6 +6374,7 @@ avim	avim.txt	/*avim*
 avim-changes	avim.txt	/*avim-changes*
 avim-close-tab	avim.txt	/*avim-close-tab*
 avim-colors	avim.txt	/*avim-colors*
+avim-comments	avim.txt	/*avim-comments*
 avim-commit	avim.txt	/*avim-commit*
 avim-commit-error	avim.txt	/*avim-commit-error*
 avim-commit-push	avim.txt	/*avim-commit-push*

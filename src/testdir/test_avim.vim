@@ -755,6 +755,26 @@ func Test_avim_diff_explorer_nested_directories()
   call assert_equal(7, len(s:DiffLines()))
 endfunc
 
+" Git may still be busy with the directory that was left.  What it says about
+" that is not shown, and the new directory does not wait for the next refresh.
+func Test_avim_diff_explorer_other_directory()
+  call s:MakeRepo()
+  call writefile(['x'], 'first.txt')
+  call avim#Setup()
+  call s:MakeRepo()
+  call writefile(['x'], 'second.txt')
+  let start = reltime()
+  call avim#Refresh()
+  call WaitForAssert({-> assert_match('first\|second', join(s:DiffLines(), "\n"))})
+  call assert_equal([' Diff Explorer (1)', '', ' · ? second.txt'], s:Tree())
+  " the timer does it after two seconds
+  call assert_true(reltimefloat(reltime(start)) < 1.5)
+  " the repository is the new one too
+  call avim#OpenFile('a.txt')
+  call setline(1, 'changed')
+  call WaitForAssert({-> assert_match('AvimAdd', execute('sign place group=avim'))})
+endfunc
+
 func Test_avim_diff_explorer_no_repository()
   let dir = tempname()
   call mkdir(dir, 'p')
@@ -4626,6 +4646,53 @@ func Test_avim_terminal_redraws_the_agent()
   call avim#HideTerminal()
   call assert_equal(main, win_getid())
   call s:AssertAgentFills(agent, job)
+endfunc
+
+" A terminal is as wide as its window, also when files have line numbers.
+func Test_avim_terminal_panels_have_no_line_numbers()
+  set number relativenumber list signcolumn=yes foldcolumn=2
+  try
+    call writefile(['alpha'], 'Xavim-number.txt', 'D')
+    call avim#Setup()
+    let panels = s:Panels()
+    for name in ['main', 'term']
+      call assert_equal(0, getwininfo(panels[name])[0].textoff, name)
+      call assert_equal(0, getwinvar(panels[name], '&list'), name)
+    endfor
+    " also after a file was in the window
+    call avim#OpenFile('Xavim-number.txt')
+    call assert_equal(1, getwinvar(panels.main, '&number'))
+    call avim#NextTab()
+    call assert_equal(['Agent', 'terminal'], [avim#TabLabels()[0], &buftype])
+    call assert_equal(0, getwininfo(panels.main)[0].textoff)
+    " and when it is shown again below a file
+    call avim#OpenFile('Xavim-number.txt')
+    call avim#HideTerminal()
+    call avim#ShowTerminal()
+    call assert_equal(0, getwininfo(s:Panels().term)[0].textoff)
+  finally
+    set number& relativenumber& list& signcolumn& foldcolumn&
+  endtry
+endfunc
+
+" The harness is started when its panel has its size.  It used to be started in
+" the whole window, and to draw for that until the first redraw.
+func Test_avim_agent_starts_with_the_size_of_the_panel()
+  let g:sizes = []
+  augroup avim_test_size
+    autocmd!
+    autocmd TerminalWinOpen * call add(g:sizes, [win_getid(), term_getsize(bufnr())])
+  augroup END
+  try
+    call avim#Setup()
+    let main = s:Panels().main
+    let sizes = filter(copy(g:sizes), {_, s -> s[0] == main})
+    call assert_equal([[main, [winheight(main), winwidth(main)]]], sizes)
+  finally
+    autocmd! avim_test_size
+    augroup! avim_test_size
+    unlet g:sizes
+  endtry
 endfunc
 
 " A split of a file in the Main Panel is the user's window.  Showing the

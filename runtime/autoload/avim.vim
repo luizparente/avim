@@ -36,6 +36,10 @@ var git_busy = false
 # longer than GIT_TIMEOUT, so that the Diff Explorer cannot freeze for good
 # (a lock, a slow disk, a command that asks something).
 var git_started = reltime()
+# The directory it was started for, and which run it is: what an older one still
+# answers is of no use.
+var git_cwd = ''
+var git_run = 0
 const GIT_TIMEOUT = 20000
 # Top directory of the git repository, empty when unknown.
 var git_root = ''
@@ -242,17 +246,7 @@ def Layout()
   only!
 
   # Main Panel: takes the whole window first, the others are split off it.
-  # Its first tab is the Agent: the harness that was chosen with
-  # g:avim_harness, or the choice of one.
   win_ids.main = win_getid()
-  var preset = avim#settings#Value('harness')
-  # A restored session does not start one: the choice is made again, and a
-  # conversation is resumed in the harness that had it.
-  if preset != '' && !restoring
-    StartAgent(preset)
-  else
-    ShowPicker()
-  endif
 
   # Built-In Terminal: below the Main Panel only.
   # ++noclose: without it Vim tries to close the window when the shell ends,
@@ -264,6 +258,7 @@ def Layout()
     StartHelperShell()
   else
     execute 'belowright terminal ++noclose ++rows=' .. term_rows
+    PlainTerminalWindow()
     win_ids.term = win_getid()
     term_buf = bufnr()
     term_hidden = false
@@ -324,7 +319,19 @@ def Layout()
   # The border at the bottom, in the corner, shows the mode.
   setwinvar(win_ids.term, '&statusline', TERM_STATUSLINE)
 
+  # The first tab of the Main Panel is the Agent: the harness that was chosen
+  # with g:avim_harness, or the choice of one.  Not before the panel has its
+  # size: Vim may wait a second to show a message when it draws the windows, and
+  # the harness would draw for a larger screen until then.
   win_gotoid(win_ids.main)
+  var preset = avim#settings#Value('harness')
+  # A restored session does not start one: the choice is made again, and a
+  # conversation is resumed in the harness that had it.
+  if preset != '' && !restoring
+    StartAgent(preset)
+  else
+    ShowPicker()
+  endif
   RedrawTabs()
   CompFocus()
 enddef
@@ -1122,6 +1129,9 @@ export def StartAgent(cmd: string)
     else
       nr = term_start(has('win32') ? [&shell, &shellcmdflag, cmd] : [&shell, '-c', cmd],
             {curwin: true})
+      if nr != 0
+        PlainTerminalWindow()
+      endif
     endif
   finally
     starting_agent = false
@@ -1225,7 +1235,18 @@ def StartShell(hidden: bool): number
   if hidden
     return term_start([&shell], {hidden: true})
   endif
-  return term_start([&shell], {curwin: true})
+  var nr = term_start([&shell], {curwin: true})
+  if nr != 0
+    PlainTerminalWindow()
+  endif
+  return nr
+enddef
+
+# A terminal is as wide as its window.  With line numbers, from the user's
+# 'number' or a file that was in the window, its lines would not fit in Standard
+# Mode.  StartHelperAgent() and StartHelperShell() do this too.
+def PlainTerminalWindow()
+  setlocal nonumber norelativenumber nolist nospell signcolumn=no foldcolumn=0
 enddef
 
 # The buffer cannot be deleted while the terminal is hidden, and :bnext must
@@ -1826,6 +1847,7 @@ export def ShowTerminal(enter: bool = false)
     ProtectTerminalBuffer(shell)
     RestoreAgentPanel()
     if !HelperShellBuf()
+      PlainTerminalWindow()
       tnoremap <buffer> <Esc> <C-\><C-N>
       LeaveJobMapping()
     endif
@@ -3778,20 +3800,28 @@ enddef
 
 # Update the Diff Explorer from "git status" and "git diff --numstat".
 export def Refresh()
-  # A run that was never answered is given up on, see RunGit().
-  if git_busy && reltimefloat(reltime(git_started)) * 1000 < 2 * GIT_TIMEOUT
+  # A run that was never answered is given up on, see RunGit().  So is one for
+  # another directory.
+  if git_busy && git_cwd == getcwd()
+        && reltimefloat(reltime(git_started)) * 1000 < 2 * GIT_TIMEOUT
     return
   endif
   git_busy = true
   git_started = reltime()
+  git_cwd = getcwd()
+  git_run += 1
+  var run = git_run
   if !RunGit(['status', '--porcelain=v1', '--branch', '--untracked-files=all',
-        '--no-renames'], OnStatus)
+        '--no-renames'], (status: list<string>) => OnStatus(run, status), git_cwd)
     git_busy = false
     Show({error: 'git not found'})
   endif
 enddef
 
-def OnStatus(status: list<string>)
+def OnStatus(run: number, status: list<string>)
+  if run != git_run
+    return
+  endif
   if empty(status)
     # No "## branch" header: not a git repository (or no git).
     git_busy = false
@@ -3801,25 +3831,31 @@ def OnStatus(status: list<string>)
   endif
   # Fails in a repository without commits, then there are no counts.
   if !RunGit(['diff', 'HEAD', '--numstat', '--no-renames'],
-        (numstat: list<string>) => OnNumstat(status, numstat))
-    OnNumstat(status, [])
+        (numstat: list<string>) => OnNumstat(run, status, numstat), git_cwd)
+    OnNumstat(run, status, [])
   endif
 enddef
 
-def OnNumstat(status: list<string>, numstat: list<string>)
+def OnNumstat(run: number, status: list<string>, numstat: list<string>)
+  if run != git_run
+    return
+  endif
   var data = ParseGit(status, numstat)
-  if git_root != '' && git_root_cwd == getcwd()
+  if git_root != '' && git_root_cwd == git_cwd
     git_busy = false
     Show(data)
     return
   endif
   # Need the top directory to find the files, once for each directory.
   if !RunGit(['rev-parse', '--show-toplevel'], (out: list<string>) => {
+    if run != git_run
+      return
+    endif
     git_busy = false
     git_root = empty(out) ? '' : out[0]
-    git_root_cwd = getcwd()
+    git_root_cwd = git_cwd
     Show(data)
-  })
+  }, git_cwd)
     git_busy = false
     Show(data)
   endif

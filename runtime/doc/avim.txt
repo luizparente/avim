@@ -135,9 +135,9 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 	<Space>s	Save the file with the cursor, see |avim-save|.
 	<Space>r	In a file: write a comment for the agent, see
 			|avim-comments|.
-			In the File Explorer: rename a file, see
+			In the File Explorer: rename a file or directory, see
 			|avim-rename|.
-	<Space><Del>	Delete a file, in the File Explorer, see
+	<Space><Del>	Delete a file or directory, in the File Explorer, see
 			|avim-delete-file|.  On macOS <Space><BS> too.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
 	<Space>q	Quit aVim, see |avim-quit|.
@@ -497,15 +497,17 @@ other windows are not changed.
 
 							*avim-delete-file*
 							*avim-rename*
-In the File Explorer, <Space>r (or <Space>R) renames the file on the cursor
-line.  The name is edited where it is, there is no dialog.  The cursor starts
-before the extension.  <Left> <Right> <Home> <End> move, <BS> <Del> and CTRL-U
-remove, <CR> renames and <Esc> leaves the name as it was.
+In the File Explorer, <Space>r (or <Space>R) renames the file or directory on
+the cursor line.  The name is edited where it is, there is no dialog.  The
+cursor starts before the extension of a file, and at the end of the name of a
+directory.  <Left> <Right> <Home> <End> move, <BS> <Del> and CTRL-U remove,
+<CR> renames and <Esc> leaves the name as it was.
 
-The file stays in its directory: the name cannot have a path separator, and a
-name that is taken is refused.  A tab with the file follows it to the new name.
-A file with changes that are not written cannot be renamed.  Directories are
-not renamed this way.
+It stays where it is: the name cannot have a path separator, and a name that
+is taken is refused.  A tab with the file, or with a file in the directory,
+follows it to the new name.  So do the |avim-comments|.  A file with changes
+that are not written cannot be renamed, nor can a directory that has such a
+file.
 
 In the File Explorer, <Space><Del> deletes the file on the cursor line, after
 a dialog asked about it: >
@@ -523,9 +525,26 @@ a dialog asked about it: >
 
 <Tab>, <S-Tab>, <Left> and <Right> move between the buttons, <CR> or <Space>
 press the one with the focus, <Esc> and CTRL-C cancel.  A tab with the file is
-closed, unless it has changes that are not written.  Directories cannot be
-deleted this way.  <Del> of the numeric keypad works too.  On macOS <Space><BS>
-does the same, <BS> is the key that a Mac keyboard labels "delete".
+closed, unless it has changes that are not written.  <Del> of the numeric
+keypad works too.  On macOS <Space><BS> does the same, <BS> is the key that a
+Mac keyboard labels "delete".
+
+On a directory this deletes it with everything in it, also the hidden files.
+The dialog tells how many files that are, and when there is a git repository
+in it: >
+
+	 This directory will be deleted
+
+	 src
+
+	 12 files in it will be lost.
+
+	    Delete      Cancel
+<
+The tabs with these files are closed.  While one of them has changes that are
+not written the directory cannot be deleted.  Of a symbolic link to a
+directory only the link is deleted.
+
 In the Diff Explorer the keys do nothing, elsewhere they are those of Vim.
 
 ==============================================================================

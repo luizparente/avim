@@ -2,10 +2,10 @@ vim9script
 
 # aVim: the dialog for closing a file, or quitting, with changes that are not
 # written, the one that asks for the name of a new file and the one that asks
-# before a file is deleted
+# before a file or directory is deleted
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 30
+# Last Change:	2026 Dec 31
 #
 # A modal dialog in the middle of the screen with a drop shadow, the same
 # shape as the one that closes a session:
@@ -34,8 +34,8 @@ vim9script
 #
 # Cancel goes back to the dialog that was there before.
 #
-# The one for deleting has the name of the file and the buttons Delete and
-# Cancel.
+# The one for deleting has the name of the file or directory, for a directory
+# also what is lost with it, and the buttons Delete and Cancel.
 #
 # The one for a new session is the one for a name of a file, with the label
 # "Session name (also its git branch)" and the buttons Create and Cancel.
@@ -422,23 +422,27 @@ export def Open(heading: string, names: list<string>, call: string,
 enddef
 
 # Ask before the file "name" is deleted.  "call" is what to call when the answer
-# is Delete.  Cancel has the focus, so that <CR> alone does not delete.  Return
-# FALSE when the screen is too small for the dialog.
-export def OpenDelete(name: string, call: string): bool
+# is Delete.  Cancel has the focus, so that <CR> alone does not delete.  For a
+# directory "heading" says that it is one and "warn" has lines about what is
+# lost.  Return FALSE when the screen is too small for the dialog.
+export def OpenDelete(name: string, call: string,
+    heading: string = 'This file is about to be deleted',
+    warn: list<string> = []): bool
   if IsOpen()
     return true
   endif
-  if &columns < WIDTH + 6 || &lines < 10
+  var height = 5 + (empty(warn) ? 0 : len(warn) + 1)
+  if &columns < WIDTH + 6 || &lines < height + 5
     return false
   endif
   naming = false
   files = [name]
   question = ''
-  notes = []
+  notes = warn
   buttons = DELETE_BUTTONS
   focus = 1
   width = WIDTH
-  return Create('This file is about to be deleted', 5, call)
+  return Create(heading, height, call)
 enddef
 
 # Ask for the name of a new file.  "call" is what to call when there is an

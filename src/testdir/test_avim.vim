@@ -2523,11 +2523,7 @@ func Test_avim_delete_file()
     call assert_equal('', maparg('<Space><BS>', 'n'))
   endif
 
-  " Not on a directory or the title.
-  call s:OnFile('sub')
-  call feedkeys(" \<Del>", 'xt')
-  call assert_false(avim#close#IsOpen())
-  call assert_true(isdirectory('sub'))
+  " Not on the title.
   call cursor(1, 1)
   call feedkeys(" \<Del>", 'xt')
   call assert_false(avim#close#IsOpen())
@@ -2558,6 +2554,164 @@ func Test_avim_delete_file()
   call assert_equal('oe', getline(1))
   call assert_true(filereadable('a.txt'))
   undo
+endfunc
+
+" The lines of the dialog for deleting, without the buttons.
+func s:DeleteDlg()
+  let lines = s:NameDlg()
+  call assert_match('^ \+Delete      Cancel$', lines[-1])
+  call assert_equal(len(lines), popup_getpos(avim#close#Popup()).core_height)
+  return lines[: -3]
+endfunc
+
+" <Space><Del> in the File Explorer deletes a directory with all that is in it.
+func Test_avim_delete_directory()
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call mkdir('top/gone/deep/.git', 'p')
+  call mkdir('top/gone2')
+  call mkdir('outside')
+  for name in ['top/gone/x.txt', 'top/gone/y.txt', 'top/gone/deep/z.txt',
+        \ 'top/gone/lost.txt', 'top/gone2/kept.txt', 'outside/o.txt']
+    call writefile(['text'], name)
+  endfor
+  call writefile(['ref'], 'top/gone/deep/.git/HEAD')
+  call system('ln -s ../../outside top/gone/link')
+  let save_dir = &directory
+  set directory=. swapfile
+  let root = getcwd()
+  try
+    call avim#Setup()
+    for name in ['top/gone/lost.txt', 'top/gone2/kept.txt', 'top/gone/x.txt',
+          \ 'top/gone/deep/z.txt', 'top/gone/y.txt']
+      call avim#OpenFile(root .. '/' .. name)
+    endfor
+    " a comment on a file in it, and on one that stays
+    call feedkeys(" rlost\<Tab>\<CR>", 'xt')
+    call avim#OpenFile(root .. '/top/gone2/kept.txt')
+    call feedkeys(" rkept\<Tab>\<CR>", 'xt')
+    call avim#OpenFile(root .. '/top/gone/y.txt')
+    call assert_equal(2, avim#comment#Total())
+    " its only copy is in the tab
+    let lost = bufnr('lost.txt$')
+    call delete('top/gone/lost.txt')
+
+    call s:OnFile('top')
+    call feedkeys("l", 'xt')
+    call s:OnFile('gone ')
+    call feedkeys("l", 'xt')
+    call s:OnFile('gone ')
+
+    " not with changes, these could not be written any more
+    call setbufline('z.txt$', 1, 'changed')
+    call feedkeys(" \<Del>", 'xt')
+    call assert_false(avim#close#IsOpen())
+    call assert_match('write the changes in top/gone/deep/z.txt before deleting top/gone$',
+          \ execute('1messages'))
+    call win_execute(s:Panels().main, 'buffer z.txt | write | buffer y.txt')
+
+    " Cancel has the focus.  The swap files are files too.
+    for key in ["\<CR>", "\<Esc>", ' ', 'y', "\<Tab>\<Tab>\<CR>"]
+      call feedkeys(" \<Del>", 'xt')
+      let dlg = s:DeleteDlg()
+      call assert_equal(['This directory will be deleted', '', 'gone', ''], dlg[:3])
+      call assert_match('^\d files in it will be lost\.$', dlg[4])
+      call assert_equal(['A git repository in it will be lost.'], dlg[5:])
+      call feedkeys(key, 'xt')
+      if key == 'y'
+        call assert_true(avim#close#IsOpen())
+        call feedkeys("\<Esc>", 'xt')
+      endif
+      call assert_false(avim#close#IsOpen())
+      call assert_true(filereadable('top/gone/deep/z.txt'))
+    endfor
+
+    messages clear
+    let start = reltime()
+    call feedkeys(" \<Del>\<Tab>\<CR>", 'xt')
+    call assert_true(reltimefloat(reltime(start)) < 0.9)
+    call assert_notmatch('E\d', execute('messages'))
+    call assert_equal(['gone2'], readdir('top'))
+
+    " what a link in it links to is still there
+    call assert_equal(['text'], readfile('outside/o.txt'))
+
+    " the tabs of these files are closed, the nearest on the left is shown
+    call assert_equal(['Agent', 'lost.txt', 'kept.txt'], avim#TabLabels())
+    call assert_equal(bufnr('kept.txt$'), winbufnr(s:Panels().main))
+    call assert_equal(['text'], getbufline(lost, 1, '$'))
+    call assert_equal(s:Panels().diff, win_getid())
+    call assert_equal(1, avim#comment#Total())
+    call assert_match('kept', avim#comment#Prompt(root))
+    call assert_equal(0, search('\<gone ', 'nw'))
+
+    " a new one with the name is closed, and can be empty
+    call mkdir('top/gone')
+    call avim#RedrawFiles()
+    call s:OnFile('gone ')
+    call feedkeys(" \<Del>", 'xt')
+    call assert_equal(['There are no files in it.'], s:DeleteDlg()[4:])
+    call feedkeys("\<Esc>", 'xt')
+    call writefile([], 'top/gone/one.txt')
+    call feedkeys(" \<Del>", 'xt')
+    call assert_equal(['1 file in it will be lost.'], s:DeleteDlg()[4:])
+    call feedkeys("\<Esc>", 'xt')
+    call avim#RedrawFiles()
+    call assert_equal(0, search('one\.txt', 'nw'))
+
+    " many files are not all counted
+    for i in range(1001)
+      call writefile([], 'top/gone/' .. i)
+    endfor
+    call feedkeys(" \<Del>", 'xt')
+    call assert_equal(['More than 1000 files will be lost.'], s:DeleteDlg()[4:])
+    call feedkeys("\<Tab>\<CR>", 'xt')
+    call assert_equal(['gone2'], readdir('top'))
+
+    " only a link is deleted, not the directory it links to
+    call system('ln -s outside link')
+    call avim#RedrawFiles()
+    call s:OnFile('link')
+    call feedkeys(" \<Del>", 'xt')
+    call assert_equal(['This link is about to be deleted', '', 'link', '',
+          \ 'The directory it links to stays.'], s:DeleteDlg())
+    call feedkeys("\<Tab>\<CR>", 'xt')
+    call assert_equal('', getftype('link'))
+    call assert_equal(['text'], readfile('outside/o.txt'))
+  finally
+    let &directory = save_dir
+    set swapfile&
+  endtry
+endfunc
+
+" What cannot be deleted stays, with its tab, its comment and its swap file.
+func Test_avim_delete_directory_fails()
+  CheckNotRoot
+  call s:SkipSmallScreen()
+  call s:MakeRepo()
+  call mkdir('top/locked', 'p')
+  call writefile(['a'], 'top/free.txt')
+  call writefile(['b'], 'top/locked/held.txt')
+  let root = getcwd()
+  try
+    call avim#Setup()
+    call avim#OpenFile(root .. '/top/locked/held.txt')
+    let held = bufnr()
+    let swap = &l:swapfile
+    call feedkeys(" rnote\<Tab>\<CR>", 'xt')
+    call avim#OpenFile(root .. '/top/free.txt')
+    call s:OnFile('top')
+    call setfperm('top/locked', 'r-xr-xr-x')
+    call feedkeys(" \<Del>\<Tab>\<CR>", 'xt')
+    call assert_match('cannot delete all of .*/top$', execute('1messages'))
+    call assert_equal(['b'], readfile('top/locked/held.txt'))
+    call assert_equal(['Agent', 'held.txt'], avim#TabLabels())
+    call assert_equal(held, winbufnr(s:Panels().main))
+    call assert_equal(swap, getbufvar(held, '&swapfile'))
+    call assert_equal(1, avim#comment#Total())
+  finally
+    call setfperm(root .. '/top/locked', 'rwxr-xr-x')
+  endtry
 endfunc
 
 " <Space>q asks before it quits, also when there is nothing to save.  Yes is in
@@ -5246,15 +5400,218 @@ func Test_avim_rename_file()
     write
     call assert_equal(['changed'], readfile(dir .. '/sub/a2.txt'))
 
-    " a directory is not renamed, and the Diff Explorer renames nothing
+    " a file of which the tab was closed does not come back as a tab
+    call avim#CloseTab()
+    call assert_equal(['Agent'], avim#TabLabels())
     call avim#GotoView('files')
-    call search('sub')
-    call feedkeys(" r", 'xt')
-    call assert_false(avim#rename#IsOpen())
+    call feedkeys(" r3\<CR>", 'xt')
+    call assert_true(filereadable('sub/a23.txt'))
+    call assert_equal(['Agent'], avim#TabLabels())
+
+    " a file in a tab that is not shown: Vim does not say that it is gone, and
+    " does not wait a second for that to be read
+    call avim#OpenFile(dir .. '/sub/a23.txt')
+    call avim#OpenFile(dir .. '/sub/b.txt')
+    call avim#GotoView('files')
+    call search(' a23\.txt')
+    messages clear
+    let start = reltime()
+    call feedkeys(" r4\<CR>", 'xt')
+    call assert_true(reltimefloat(reltime(start)) < 0.9)
+    call assert_notmatch('E211', execute('messages'))
+    call assert_equal(['Agent', 'a234.txt', 'b.txt'], avim#TabLabels())
+    call assert_equal(bufnr('b.txt$'), winbufnr(s:Panels().main))
+
+    " the Diff Explorer renames nothing
     call avim#GotoView('diff')
     call feedkeys(" r", 'xt')
     call assert_false(avim#rename#IsOpen())
   finally
+    call avim#rename#Close()
+    call avim#Release()
+    unlet g:avim_harness
+    silent! only!
+    silent! %bwipe!
+    exe 'cd ' .. fnameescape(save)
+    call delete(dir, 'rf')
+  endtry
+endfunc
+
+" <Space>r in the File Explorer renames a directory, with all that knows about
+" the files in it.
+func Test_avim_rename_directory()
+  let save = getcwd()
+  let dir = resolve(tempname())
+  call mkdir(dir .. '/top/sub.d/[id]', 'p')
+  call mkdir(dir .. '/top/sub.d2')
+  call mkdir(dir .. '/top/taken')
+  call writefile(['one', 'two'], dir .. '/top/sub.d/a.txt')
+  call writefile(['deep'], dir .. '/top/sub.d/[id]/b.txt')
+  call writefile(['gone'], dir .. '/top/sub.d/gone.txt')
+  call writefile(['closed'], dir .. '/top/sub.d/closed.txt')
+  call writefile(['next'], dir .. '/top/sub.d2/c.txt')
+  let g:avim_harness = &shell
+  exe 'cd ' .. fnameescape(dir)
+  let save_dir = &directory
+  set directory=. swapfile
+  try
+    call avim#Setup()
+    call avim#OpenFile(dir .. '/top/sub.d/closed.txt')
+    call avim#CloseTab()
+    for name in ['sub.d/a.txt', 'sub.d/[id]/b.txt', 'sub.d2/c.txt', 'sub.d/gone.txt']
+      call avim#OpenFile(dir .. '/top/' .. name)
+    endfor
+    let labels = avim#TabLabels()
+    call assert_equal(['Agent', 'a.txt', 'b.txt', 'c.txt', 'gone.txt'], labels)
+    let [a, b, c, gone] = map(['a.txt', 'b.txt', 'c.txt', 'gone.txt'],
+          \ {_, n -> bufnr(n .. '$')})
+    call delete('top/sub.d/gone.txt')
+    call assert_true(filereadable('top/sub.d/.a.txt.swp'))
+
+    " a comment on a line of a file in it
+    call avim#OpenFile(dir .. '/top/sub.d/a.txt')
+    call cursor(2, 1)
+    call feedkeys(" rwhy two\<Tab>\<CR>", 'xt')
+    call assert_equal(1, avim#comment#Total())
+
+    call avim#GotoView('files')
+    call search('top')
+    call feedkeys("l", 'xt')
+    call search('sub\.d ')
+    call feedkeys("l", 'xt')
+    call search('\[id\]')
+    call feedkeys("l", 'xt')
+    call assert_equal(1, search('b\.txt', 'nw') > 0)
+    call search('sub\.d ')
+
+    " <Esc> leaves the name, a taken or a bad name is refused
+    call feedkeys(" rzz\<Esc>", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call assert_true(isdirectory('top/sub.d'))
+    call feedkeys(" r\<C-U>taken\<CR>", 'xt')
+    call assert_true(avim#rename#IsOpen())
+    call assert_match('taken already exists', execute('1messages'))
+    call feedkeys("\<C-U>x/y\<CR>", 'xt')
+    call assert_match('path separator', execute('1messages'))
+    call feedkeys("\<C-U>\<CR>", 'xt')
+    call assert_match('type a directory name', execute('1messages'))
+    call feedkeys("\<Esc>", 'xt')
+
+    " not with changes in a file in it, these would be lost
+    call setbufline(b, 1, 'changed')
+    call feedkeys(" r", 'xt')
+    call assert_false(avim#rename#IsOpen())
+    call assert_match('write the changes in top/sub.d/\[id\]/b.txt before renaming top/sub.d',
+          \ execute('1messages'))
+    call setbufline(b, 1, 'deep')
+    call setbufvar(b, '&modified', 0)
+
+    " the input lies over the name, with the cursor at the end of it
+    call feedkeys(" r", 'xt')
+    let pos = popup_getpos(avim#rename#Popup())
+    let at = screenpos(win_getid(), line('.'), stridx(getline('.'), 'sub.d') + 1)
+    call assert_equal([at.row, at.col], [pos.line, pos.col])
+    messages clear
+    let start = reltime()
+    call feedkeys("-new\<CR>", 'xt')
+    call assert_true(reltimefloat(reltime(start)) < 0.9)
+    call assert_notmatch('E211', execute('messages'))
+    call assert_equal(a, winbufnr(s:Panels().main))
+    call assert_false(avim#rename#IsOpen())
+    call assert_false(isdirectory('top/sub.d'))
+    call assert_equal(['one', 'two'], readfile('top/sub.d-new/a.txt'))
+
+    " the cursor is on it, and what was open in it still is
+    call WaitForAssert({-> assert_match('sub\.d-new', getline('.'))})
+    call assert_match('\[id\]', getline(line('.') + 1))
+    call assert_match('b\.txt', getline(line('.') + 2))
+
+    " the tabs follow, only those of files in it and none for a closed file
+    call assert_equal(labels, avim#TabLabels())
+    call assert_equal(['a.txt', '[id]/b.txt', 'gone.txt'],
+          \ map([a, b, gone], {_, n -> strpart(getbufinfo(n)[0].name,
+          \ len(dir .. '/top/sub.d-new/'))}))
+    call assert_equal(dir .. '/top/sub.d2/c.txt', getbufinfo(c)[0].name)
+    call assert_equal([], filter(getbufinfo(),
+          \ {_, i -> stridx(i.name, dir .. '/top/sub.d/') == 0}))
+    " the only copy of a file that is gone stays
+    call assert_equal(['gone'], getbufline(gone, 1, '$'))
+
+    " each has one swap file, with the new name
+    call assert_equal(1, getbufvar(a, '&swapfile'))
+    call assert_equal(['.a.txt.swp', '.gone.txt.swp'],
+          \ sort(readdir('top/sub.d-new', {n -> n =~ '\.sw.$'})))
+    call assert_equal(['.b.txt.swp'],
+          \ readdir('top/sub.d-new/[id]', {n -> n =~ '\.sw.$'}))
+
+    " the comment too
+    call assert_equal(1, avim#comment#Total())
+    call assert_match('top/sub\.d-new/a\.txt:2\n', avim#comment#Prompt(dir))
+
+    " and they can be written
+    call setbufline(b, 1, 'changed')
+    call win_execute(s:Panels().main, 'buffer ' .. b .. ' | write')
+    call assert_equal(['changed'], readfile('top/sub.d-new/[id]/b.txt'))
+    call assert_false(isdirectory('top/sub.d'))
+
+    " a link is renamed, not what it links to
+    call writefile(['by link'], 'top/sub.d-new/d.txt')
+    call system('ln -s top/sub.d-new link')
+    call avim#OpenFile(dir .. '/link/d.txt')
+    let d = bufnr()
+    call avim#GotoView('files')
+    call avim#RedrawFiles()
+    call assert_true(search('link') > 0)
+    call feedkeys(" r2\<CR>", 'xt')
+    call assert_equal('link', getftype('link2'))
+    call assert_equal('', getftype('link'))
+    call assert_equal(dir .. '/top/sub.d-new/a.txt', getbufinfo(a)[0].name)
+    call setbufline(d, 1, 'changed')
+    call win_execute(s:Panels().main, 'buffer ' .. d .. ' | write')
+    call assert_equal(['changed'], readfile('top/sub.d-new/d.txt'))
+    call assert_equal('', getftype('link'))
+    call assert_equal(dir .. '/link2/d.txt', fnamemodify(bufname(d), ':p'))
+  finally
+    call avim#rename#Close()
+    call avim#Release()
+    unlet g:avim_harness
+    let &directory = save_dir
+    set swapfile&
+    silent! only!
+    silent! %bwipe!
+    exe 'cd ' .. fnameescape(save)
+    call delete(dir, 'rf')
+  endtry
+endfunc
+
+" When a directory cannot be renamed nothing changes.
+func Test_avim_rename_directory_fails()
+  CheckNotRoot
+  let save = getcwd()
+  let dir = resolve(tempname())
+  call mkdir(dir .. '/top/sub', 'p')
+  call writefile(['one'], dir .. '/top/sub/a.txt')
+  let g:avim_harness = &shell
+  exe 'cd ' .. fnameescape(dir)
+  try
+    call avim#Setup()
+    call avim#OpenFile(dir .. '/top/sub/a.txt')
+    let nr = bufnr()
+    let swap = &l:swapfile
+    call avim#GotoView('files')
+    call search('top')
+    call feedkeys("l", 'xt')
+    call search('sub')
+    call setfperm('top', 'r-xr-xr-x')
+    call feedkeys(" r2\<CR>", 'xt')
+    call assert_true(avim#rename#IsOpen())
+    call assert_match('cannot rename sub', execute('1messages'))
+    call feedkeys("\<Esc>", 'xt')
+    call assert_equal(['sub'], readdir('top'))
+    call assert_equal(dir .. '/top/sub/a.txt', getbufinfo(nr)[0].name)
+    call assert_equal(swap, getbufvar(nr, '&swapfile'))
+  finally
+    call setfperm(dir .. '/top', 'rwxr-xr-x')
     call avim#rename#Close()
     call avim#Release()
     unlet g:avim_harness

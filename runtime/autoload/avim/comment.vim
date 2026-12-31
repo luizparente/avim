@@ -3,7 +3,7 @@ vim9script
 # aVim: comments on lines of files, for the agent, and the dialog to type one
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 30
+# Last Change:	2026 Dec 31
 #
 # A modal dialog in the middle of the screen with a drop shadow:
 #
@@ -146,19 +146,23 @@ def ShowAll()
   endfor
 enddef
 
-# File "old" is now called "new".
+# File or directory "old" is now called "new".
 export def Rename(old: string, new: string)
-  var f = Find(old)
-  if !empty(f)
-    # What was there was replaced.
-    filter(files, (_, other) => other.path != new)
-    f.path = new
-  endif
+  for f in copy(files)
+    var path = avim#rename#Moved(f.path, old, new)
+    if path != ''
+      # What was there was replaced.
+      filter(files, (_, other) => other is f || other.path != path)
+      f.path = path
+    endif
+  endfor
 enddef
 
-# File "path" was deleted.
+# File or directory "path" was deleted.  When that failed, what is still there
+# keeps its comments.
 export def Forget(path: string)
-  filter(files, (_, f) => f.path != path)
+  filter(files, (_, f) => avim#rename#Moved(f.path, path, path) == ''
+    || getftype(f.path) != '')
 enddef
 
 # All the comments were sent.

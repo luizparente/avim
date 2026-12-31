@@ -2770,7 +2770,7 @@ def Activate()
   OpenFile(root .. '/' .. item.path)
 enddef
 
-# The file that is being renamed.
+# The file or directory that is being renamed.
 var rename_item: dict<any> = {}
 
 # The buffer with the file "path", zero when there is none.
@@ -2783,97 +2783,207 @@ def FileBuffer(path: string): number
   return 0
 enddef
 
-# <Space>r in the File Explorer: edit the name of the file on the cursor line,
-# where it is.  Not a directory.
-def AskRename()
-  var item = CursorItem()
-  if get(item, 'kind', '') != 'file'
-    return
-  endif
-  var path = getcwd() .. '/' .. item.path
-  var nr = FileBuffer(path)
-  # The buffer is read again under the new name, the changes would be lost.
-  if nr > 0 && getbufvar(nr, '&modified')
-    echohl ErrorMsg
-    echomsg 'aVim: write the changes in ' .. item.path .. ' before renaming it'
-    echohl None
-    return
-  endif
-  rename_item = {path: path, dir: fnamemodify(item.path, ':h')}
-  var prefix = ' ' .. repeat(' ', count(item.path, '/')) .. Icons().file .. ' '
-  avim#rename#Start(win_getid(), line('.'), strlen(prefix) + 1,
-        max([1, winwidth(0) - strdisplaywidth(prefix)]),
-        fnamemodify(item.path, ':t'), RenameFile)
+# What the file of buffer "nr" is called after "old" was renamed to "new", ''
+# when that does not change it.
+def MovedFile(nr: number, old: string, new: string): string
+  # The second one is different when a directory in it is a link.
+  for name in [getbufinfo(nr)[0].name, bufname(nr)]
+    var path = name == '' ? '' : fnamemodify(name, ':p')
+    var moved = path == '' ? '' : avim#rename#Moved(path, old, new)
+    if moved != '' && (path == old || getbufvar(nr, '&buftype') == '')
+      return moved
+    endif
+  endfor
+  return ''
 enddef
 
-# Rename the file of AskRename() to "name".  Returns why not, or ''.
+# The buffers with the file "path", or with a file below the directory "path".
+def BuffersBelow(path: string): list<number>
+  return getbufinfo()->mapnew((_, info) => info.bufnr)
+        ->filter((_, nr) => MovedFile(nr, path, path) != '')
+enddef
+
+# The full path of "item" of the File Explorer, as in the names of the buffers.
+def ItemPath(item: dict<any>): string
+  var path = getcwd() .. '/' .. item.path
+  return exists('+shellslash') && !&shellslash ? tr(path, '/', '\') : path
+enddef
+
+# Whether the file "path", or one below the directory "path", has changes that
+# are not written.  Then tell to write them before "what".
+def HasChanges(path: string, what: string): bool
+  for nr in BuffersBelow(path)
+    if getbufvar(nr, '&modified')
+      echohl ErrorMsg
+      echomsg 'aVim: write the changes in ' .. fnamemodify(bufname(nr), ':.')
+            .. ' before ' .. what
+      echohl None
+      return true
+    endif
+  endfor
+  return false
+enddef
+
+# <Space>r in the File Explorer: edit the name of the file or directory on the
+# cursor line, where it is.
+def AskRename()
+  var item = CursorItem()
+  if index(['file', 'dir'], get(item, 'kind', '')) == -1
+    return
+  endif
+  var isdir = item.kind == 'dir'
+  var path = ItemPath(item)
+  # The buffers are read again under the new name, changes would be lost.
+  if HasChanges(path, 'renaming ' .. (isdir ? item.path : 'it'))
+    return
+  endif
+  rename_item = {path: path, dir: fnamemodify(item.path, ':h'), isdir: isdir,
+    item: item.path}
+  var icons = Icons()
+  var icon = !isdir ? icons.file
+        : get(open_dirs.files, item.path, false) ? icons.open : icons.dir
+  var prefix = ' ' .. repeat(' ', count(item.path, '/')) .. icon .. ' '
+  avim#rename#Start(win_getid(), line('.'), strlen(prefix) + 1,
+        max([1, winwidth(0) - strdisplaywidth(prefix)]),
+        fnamemodify(item.path, ':t'), isdir, RenameFile)
+enddef
+
+# Rename the file or directory of AskRename() to "name".  Returns why not, or
+# ''.
 def RenameFile(name: string): string
   var old = rename_item.path
+  var isdir = rename_item.isdir
   var tail = fnamemodify(old, ':t')
   if name ==# tail
     return ''
   endif
   if name == '' || name == '.' || name == '..'
-    return 'type a file name'
+    return isdir ? 'type a directory name' : 'type a file name'
   endif
   if name =~ (has('win32') ? '[/\\]' : '/')
     return 'a name cannot have a path separator'
   endif
   var dir = fnamemodify(old, ':h')
-  var new = dir .. '/' .. name
+  var new = strpart(old, 0, strlen(old) - strlen(tail)) .. name
   # Where case is ignored a change of case finds the file itself.
   if getftype(new) != ''
         && !(name ==? tail && index(readdir(dir), name) < 0)
     return name .. ' already exists'
   endif
-  var nr = FileBuffer(old)
-  var other = FileBuffer(new)
-  if other > 0 && other != nr && index(LiveTabs(), other) != -1
-    return name .. ' is open in a tab'
-  endif
-  if !filereadable(old) && getftype(old) != 'link'
+  var bufs = BuffersBelow(old)
+  # Buffers of files that are gone, the names are needed now.
+  var others = filter(BuffersBelow(new), (_, nr) => index(bufs, nr) == -1)
+  for nr in others
+    if index(LiveTabs(), nr) != -1
+      return (isdir ? ShortName(nr) .. ' in ' : '') .. name .. ' is open in a tab'
+    endif
+  endfor
+  if isdir ? !isdirectory(old) : !filereadable(old) && getftype(old) != 'link'
     return tail .. ' is no longer there'
   endif
-  if rename(old, new) != 0
+  # The swap files in a directory would move along, and be left behind there.
+  # MS-Windows does not rename a directory that has an open file.
+  var swapped = isdir ? WithSwap(bufs) : []
+  SetSwap(swapped, false)
+  if !Move(old, new)
+    SetSwap(swapped, true)
     return 'cannot rename ' .. tail
   endif
-  if other > 0 && other != nr
-    execute 'bwipe! ' .. other
-  endif
-  if nr > 0
-    RenameBuffer(nr, new)
-  endif
+  for nr in others
+    execute 'bwipe! ' .. nr
+  endfor
+  var shown = winbufnr(win_ids.main)
+  for nr in bufs
+    if bufloaded(nr) || index(LiveTabs(), nr) != -1
+      RenameBuffer(nr, MovedFile(nr, old, new))
+    else
+      # Its tab was closed, reading it would bring that back.
+      execute 'bwipe! ' .. nr
+    endif
+  endfor
+  ShowBuffer(shown)
+  SetSwap(swapped, true)
   avim#comment#Rename(old, new)
-  if nr > 0
+  for nr in bufs
     avim#comment#Show(nr)
-  endif
+  endfor
   var path = rename_item.dir == '.' ? name : rename_item.dir .. '/' .. name
-  cursor_key.files = 'file:' .. path
-  timer_start(0, (_) => AfterRename(path))
+  if isdir
+    MoveOpenDirs(rename_item.item, path)
+  endif
+  var key = (isdir ? 'dir:' : 'file:') .. path
+  cursor_key.files = key
+  timer_start(0, (_) => AfterRename(key))
   return ''
+enddef
+
+# Those of "bufs" that can have a swap file.
+def WithSwap(bufs: list<number>): list<number>
+  return filter(copy(bufs),
+        (_, nr) => bufloaded(nr) && getbufvar(nr, '&swapfile'))
+enddef
+
+# Give "bufs" a swap file, or remove it.  There may be no place for it, that must
+# not stop what is being done.
+def SetSwap(bufs: list<number>, on: bool)
+  for nr in bufs
+    silent! setbufvar(nr, '&swapfile', on)
+  endfor
+enddef
+
+# Rename "old" to "new", which does not exist.  Returns false when that fails.
+def Move(old: string, new: string): bool
+  try
+    return rename(old, new) == 0
+  catch
+    # When the system refuses, rename() tries to copy.  Of a directory that
+    # makes an empty file.
+    if isdirectory(old) && getftype(new) == 'file' && getfsize(new) == 0
+      delete(new)
+    endif
+  endtry
+  return false
+enddef
+
+# What is open below the directory "old" stays open below "new".
+def MoveOpenDirs(old: string, new: string)
+  var moved: dict<bool> = {}
+  for [path, isopen] in items(open_dirs.files)
+    var to = avim#rename#Moved(path, old, new)
+    if to != ''
+      moved[to] = isopen
+    elseif avim#rename#Moved(path, new, new) == ''
+      moved[path] = isopen
+    endif
+  endfor
+  open_dirs.files = moved
 enddef
 
 # Keep the tab of a renamed file: its buffer gets the new name and is read
 # again, so that the filetype and the marked changes are those of that name.
+# The buffer is left in the Main Panel.
 def RenameBuffer(nr: number, new: string)
-  var shown = winbufnr(win_ids.main)
-  ShowBuffer(nr)
+  var old = fnamemodify(getbufinfo(nr)[0].name, ':p')
+  # Vim waits a second to tell that the file with the old name is gone.
+  silent! ShowBuffer(nr)
   win_execute(win_ids.main, 'silent file ' .. fnameescape(new))
-  win_execute(win_ids.main, 'silent! edit!')
+  # The file may be gone, then the buffer has the only copy.
+  if filereadable(new)
+    win_execute(win_ids.main, 'silent! edit!')
+  endif
   # ":file" keeps the old name in a buffer of its own.
-  var alt = bufnr(rename_item.path)
+  var alt = FileBuffer(old)
   if alt > 0 && alt != nr && !buflisted(alt)
     execute 'bwipe! ' .. alt
   endif
-  ShowBuffer(shown)
   LoadHead(nr)
 enddef
 
 # Once the input is gone: show the new name and put the cursor on it.
-def AfterRename(path: string)
+def AfterRename(key: string)
   Refresh()
   RedrawView('files')
-  var lnum = FindKey('files', 'file:' .. path)
+  var lnum = FindKey('files', key)
   if lnum > 0
     win_execute(win_ids.diff, 'cursor(' .. lnum .. ', 1)')
     MarkCursorLine()
@@ -2885,54 +2995,129 @@ export def RedrawFiles()
   RedrawView('files')
 enddef
 
-# The file that the dialog of <Space><Del> is about.
+# The file or directory that the dialog of <Space><Del> is about, and what it is
+# in the explorer.
 var delete_path = ''
+var delete_item = ''
 
-# <Space><Del> in the File Explorer: ask, then delete the file on the cursor
-# line.  Not a directory.
+# More files than this are not counted.
+const MAX_COUNTED = 1000
+
+# What the dialog says about what is lost with the directory "path".
+def LostWith(path: string): list<string>
+  if getftype(path) == 'link'
+    return ['The directory it links to stays.']
+  endif
+  var count = 0
+  var repo = false
+  var todo = [path]
+  while !empty(todo) && count <= MAX_COUNTED
+    var dir = remove(todo, 0)
+    var entries: list<dict<any>> = []
+    try
+      entries = readdirex(dir, '1', {sort: 'none'})
+    catch
+      # Not readable, then deleting it fails.
+    endtry
+    for e in entries
+      if e.type == 'dir'
+        add(todo, dir .. '/' .. e.name)
+        # The explorer does not show it.
+        repo = repo || e.name == '.git'
+      else
+        count += 1
+      endif
+    endfor
+  endwhile
+  var lost = count == 0 ? 'There are no files in it.'
+        : count == 1 ? '1 file in it will be lost.'
+        : count > MAX_COUNTED
+        ? 'More than ' .. MAX_COUNTED .. ' files will be lost.'
+        : count .. ' files in it will be lost.'
+  return [lost] + (repo ? ['A git repository in it will be lost.'] : [])
+enddef
+
+# <Space><Del> in the File Explorer: ask, then delete the file or directory on
+# the cursor line.
 def AskDelete()
   var item = CursorItem()
-  if get(item, 'kind', '') != 'file'
+  if index(['file', 'dir'], get(item, 'kind', '')) == -1
     return
   endif
-  delete_path = getcwd() .. '/' .. item.path
-  if !avim#close#OpenDelete(strtrans(fnamemodify(item.path, ':t')), "avim#DeleteFile('%s')")
+  var isdir = item.kind == 'dir'
+  var path = ItemPath(item)
+  # They could not be written any more, without the directory.
+  if isdir && HasChanges(path, 'deleting ' .. item.path)
+    return
+  endif
+  delete_path = path
+  delete_item = item.path
+  var name = strtrans(fnamemodify(item.path, ':t'))
+  if !(isdir ? avim#close#OpenDelete(name, "avim#DeleteFile('%s')",
+        getftype(path) == 'link' ? 'This link is about to be deleted'
+        : 'This directory will be deleted', LostWith(path))
+        : avim#close#OpenDelete(name, "avim#DeleteFile('%s')"))
     echohl ErrorMsg
-    echomsg 'aVim: the window is too small to ask, the file is not deleted'
+    echomsg 'aVim: the window is too small to ask, the '
+          .. (isdir ? 'directory' : 'file') .. ' is not deleted'
     echohl None
   endif
 enddef
 
-# The answer "Delete" of that dialog.  A tab with the file is closed, unless it
-# has changes that are not written: then that is the only copy of them.
+# The answer "Delete" of that dialog.  A tab with the file, or with a file in
+# the directory, is closed, unless it has changes that are not written: then
+# that is the only copy of them.
 export def DeleteFile(how: string)
   var path = delete_path
   delete_path = ''
   if how != 'delete' || path == ''
     return
   endif
-  # Looked up while the file is there, a link is not found afterwards.
-  var open = filter(LiveTabs()[1 : ],
-        (_, nr) => fnamemodify(bufname(nr), ':p') == path)
-  if delete(path) != 0
+  var isdir = isdirectory(path)
+  # Looked up while the files are there, a link is not found afterwards.  A file
+  # that was gone already is only in its tab.
+  var bufs = BuffersBelow(path)
+  var open: dict<string> = {}
+  for nr in LiveTabs()[1 : ]
+    var name = index(bufs, nr) == -1 ? '' : MovedFile(nr, path, path)
+    if name != '' && getftype(name) != ''
+      open[nr] = name
+    endif
+  endfor
+  # MS-Windows does not delete a directory that has an open file.
+  var swapped = isdir ? WithSwap(bufs) : []
+  SetSwap(swapped, false)
+  # Only with "rf" a directory is deleted.  Of a link only the link is.
+  if (isdir ? delete(path, 'rf') : delete(path)) != 0
     echohl ErrorMsg
-    echomsg 'aVim: cannot delete ' .. path
+    echomsg 'aVim: cannot delete ' .. (isdirectory(path) ? 'all of ' : '') .. path
     echohl None
-  else
-    avim#comment#Forget(path)
-    for nr in open
-      if getbufvar(nr, '&modified')
-        continue
-      endif
-      if winbufnr(win_ids.main) == nr
-        var live = LiveTabs()
-        ShowBuffer(live[index(live, nr) - 1])
-      endif
-      filter(tabs, (_, n) => n != nr)
-      execute 'bdelete ' .. nr
-    endfor
-    RedrawTabs()
   endif
+  # When it failed some of the files in a directory can be gone.
+  var gone = keys(filter(open, (_, name) => getftype(name) == ''))
+        ->map((_, nr) => str2nr(nr))
+        ->filter((_, nr) => !getbufvar(nr, '&modified'))
+  var live = LiveTabs()
+  var idx = index(live, winbufnr(win_ids.main))
+  if index(gone, get(live, idx)) != -1
+    # The nearest tab on the left that stays, the first one always does.
+    while index(gone, live[idx]) != -1
+      idx -= 1
+    endwhile
+    silent! ShowBuffer(live[idx])
+  endif
+  for nr in gone
+    filter(tabs, (_, n) => n != nr)
+    execute 'bdelete ' .. nr
+  endfor
+  SetSwap(filter(swapped, (_, nr) => bufloaded(nr)), true)
+  avim#comment#Forget(path)
+  if isdir && !isdirectory(path)
+    # A new directory with this name starts closed.
+    filter(open_dirs.files,
+          (dir, _) => avim#rename#Moved(dir, delete_item, delete_item) == '')
+  endif
+  RedrawTabs()
   Refresh()
   RedrawView('files')
 enddef

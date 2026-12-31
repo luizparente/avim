@@ -1,9 +1,10 @@
 vim9script
 
-# Renaming a file of the File Explorer in place, see |avim-rename|.
+# Renaming a file or directory of the File Explorer in place, see
+# |avim-rename|.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 29
+# Last Change:	2026 Dec 31
 #
 # The name is typed in a popup without a border that lies exactly over the name
 # in the tree.  The buffer of the File Explorer is not edited.
@@ -25,17 +26,29 @@ export def Popup(): number
   return popup
 enddef
 
+# What "path" is called after "old" was renamed to "new", when it is "old" or
+# something below that directory.  Otherwise ''.
+export def Moved(path: string, old: string, new: string): string
+  var rest = strpart(path, strlen(old))
+  if stridx(path, old) != 0
+        || (rest != '' && rest !~ (has('win32') ? '^[/\\]' : '^/'))
+    return ''
+  endif
+  return new .. rest
+enddef
+
 # Edit "old", which is at byte "col" of line "lnum" in window "win".  The input
 # is "width" cells wide, more when the name needs it.
 export def Start(win: number, lnum: number, col: number, width: number,
-    old: string, Callback: func(string): string)
+    old: string, isdir: bool, Callback: func(string): string)
   var pos = screenpos(win, lnum, col)
   if IsOpen() || pos.row == 0
     return
   endif
   name = old
-  # Before the extension, that is the part that usually changes.
-  pcol = strchars(fnamemodify(old, ':r'))
+  # Before the extension, that is the part that usually changes.  A directory
+  # has none.
+  pcol = strchars(isdir ? old : fnamemodify(old, ':r'))
   if pcol == 0
     pcol = strchars(old)
   endif

@@ -1,0 +1,24 @@
+" ~/.avimrc: the settings of aVim.
+"
+" aVim reads this file when it starts.  While it exists, ~/.vimrc and the other
+" vimrc files are not read, unless this file does that.  The installer made it
+" and never changes it again: it is yours to edit.
+"
+" The help is in  :help avimrc  and  :help avim
+
+@BASE@
+
+" Settings of aVim, remove the " in front of a line to use it.
+"
+" The command to run in the Agent tab, skips the question:
+" let g:avim_harness = 'claude'
+"
+" Markers that work in any font, instead of Nerd Font icons:
+" let g:avim_icons = 'plain'
+"
+" 24-bit colors: 'auto', 'on' or 'off':
+" let g:avim_termguicolors = 'auto'
+"
+" More keys that open the Commit Dialog, and that leave the job in a terminal:
+" let g:avim_commit_key = '<C-g>'
+" let g:avim_leave_key = '<F9>'

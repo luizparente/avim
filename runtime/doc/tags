@@ -1713,6 +1713,7 @@ $quote	eval.txt	/*$quote*
 ...	userfunc.txt	/*...*
 .Xdefaults	gui_x11.txt	/*.Xdefaults*
 .aff	spell.txt	/*.aff*
+.avimrc	avim.txt	/*.avimrc*
 .dic	spell.txt	/*.dic*
 .exrc	starting.txt	/*.exrc*
 .gvimrc	gui.txt	/*.gvimrc*
@@ -6177,6 +6178,7 @@ ZZ	editing.txt	/*ZZ*
 ]}	motion.txt	/*]}*
 ^	motion.txt	/*^*
 _	motion.txt	/*_*
+_avimrc	avim.txt	/*_avimrc*
 _exrc	starting.txt	/*_exrc*
 _gvimrc	gui.txt	/*_gvimrc*
 _vimrc	starting.txt	/*_vimrc*
@@ -6414,6 +6416,7 @@ avim-undo-change	avim.txt	/*avim-undo-change*
 avim-update	avim.txt	/*avim-update*
 avim-version	avim.txt	/*avim-version*
 avim.txt	avim.txt	/*avim.txt*
+avimrc	avim.txt	/*avimrc*
 avoid-hit-enter	version5.txt	/*avoid-hit-enter*
 aw	motion.txt	/*aw*
 a{	motion.txt	/*a{*

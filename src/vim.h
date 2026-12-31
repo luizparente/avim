@@ -2884,6 +2884,7 @@ in_vim9script(void)
 #define DOSO_NONE	0
 #define DOSO_VIMRC	1	// loading vimrc file
 #define DOSO_GVIMRC	2	// loading gvimrc file
+#define DOSO_AVIMRC	3	// loading avimrc file
 
 // flags for read_viminfo() and children
 #define VIF_WANT_INFO	    1	// load non-mark info

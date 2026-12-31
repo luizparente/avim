@@ -9,7 +9,7 @@
     %LOCALAPPDATA%\avim-tools.
 
     It does not remove an MSYS2 or another compiler that you have, and it leaves
-    your own files alone (_vimrc, vimfiles and the like).
+    your own files alone (.avimrc, _vimrc, vimfiles and the like).
 
     Close every aVim window first: a program that is running cannot be deleted.
 
@@ -113,6 +113,8 @@ try {
     Complete-Bar 'aVim is uninstalled'
     Write-Host ''
     Write-Host 'Terminals that are open keep the old Path until you close them.'
+    $rc = Join-Path (Get-VimHome) '.avimrc'
+    if (Test-Path -LiteralPath $rc) { Write-Host "Your settings in $rc are still there." }
 } catch {
     Write-Failure $_.Exception.Message
     exit 1

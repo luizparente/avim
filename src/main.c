@@ -3533,6 +3533,7 @@ source_startup_scripts(mparm_T *parmp)
 	/*
 	 * Try to read initialization commands from the following places:
 	 * - environment variable VIMINIT
+	 * - user avimrc file (~/.avimrc)
 	 * - user vimrc file (s:.vimrc for Amiga, ~/.vimrc otherwise)
 	 * - second user vimrc file ($VIM/.vimrc for Dos)
 	 * - environment variable EXINIT
@@ -3544,7 +3545,10 @@ source_startup_scripts(mparm_T *parmp)
 	if (process_env((char_u *)"AVIMINIT", TRUE) != OK
 		&& process_env((char_u *)"VIMINIT", TRUE) != OK)
 	{
-	    if (do_source((char_u *)USR_VIMRC_FILE, TRUE,
+	    // aVim: ~/.avimrc is used before any vimrc file.
+	    if (do_source((char_u *)USR_AVIMRC_FILE, TRUE,
+						     DOSO_AVIMRC, NULL) == FAIL
+		&& do_source((char_u *)USR_VIMRC_FILE, TRUE,
 						      DOSO_VIMRC, NULL) == FAIL
 # ifdef USR_VIMRC_FILE2
 		&& do_source((char_u *)USR_VIMRC_FILE2, TRUE,

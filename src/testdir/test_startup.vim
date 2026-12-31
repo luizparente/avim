@@ -1472,6 +1472,76 @@ func Test_VIMINIT()
   call delete('Xtestout')
 endfunc
 
+" Start Vim without "-u", with "home" for $HOME, and return the lines that
+" "Xafter" writes: what was read, and the tail of $MYVIMRC.
+func s:RunWithHome(home, args = '')
+  let after =<< trim [CODE]
+    let result = [get(g:, 'rc_read', 'none'), fnamemodify($MYVIMRC, ':t')]
+    let result += [&compatible, exists('g:rc_vimrc')]
+    call writefile(result, 'Xtestout')
+    qall!
+  [CODE]
+  call writefile(after, 'Xafter', 'D')
+  let save_home = $HOME
+  let $HOME = a:home
+  let cmd = substitute(GetVimCommand(), '-u NONE', '', '')
+  call system($'{cmd} -i NONE {a:args} -S Xafter')
+  let $HOME = save_home
+  let result = readfile('Xtestout')
+  call delete('Xtestout')
+  return result
+endfunc
+
+" ~/.avimrc is used instead of the vimrc files, which are the fallback.
+func Test_avimrc()
+  let save_xdg = getenv('XDG_CONFIG_HOME')
+  let save_myvimrc = getenv('MYVIMRC')
+  let save_viminit = getenv('VIMINIT')
+  call setenv('XDG_CONFIG_HOME', v:null)
+  call setenv('MYVIMRC', v:null)
+  " Test_VIMINIT() leaves it behind and later tests depend on that.
+  call setenv('VIMINIT', v:null)
+  call mkdir('Xavimhome', 'pR')
+  let home = fnamemodify('Xavimhome', ':p')->substitute('[\\/]$', '', '')
+  let vimrc = has('win32') ? '_vimrc' : '.vimrc'
+
+  " Without ~/.avimrc the vimrc is used.
+  call writefile(["let g:rc_read = 'vimrc'", 'let g:rc_vimrc = 1'], $'{home}/{vimrc}')
+  call assert_equal(['vimrc', vimrc, '0', '1'], s:RunWithHome(home))
+
+  " With both of them only ~/.avimrc is read.
+  call writefile(["let g:rc_read = 'avimrc'"], $'{home}/.avimrc')
+  call assert_equal(['avimrc', '.avimrc', '0', '0'], s:RunWithHome(home))
+
+  " $MYVIMRC is changed, it may come from a Vim that uses the vimrc.
+  let $MYVIMRC = $'{home}/{vimrc}'
+  call assert_equal(['avimrc', '.avimrc', '0', '0'], s:RunWithHome(home))
+  call setenv('MYVIMRC', v:null)
+
+  " ~/.avimrc can load the vimrc, $MYVIMRC is still ~/.avimrc.
+  call writefile([$'source ~/{vimrc}', "let g:rc_read ..= '+avimrc'"], $'{home}/.avimrc')
+  call assert_equal(['vimrc+avimrc', '.avimrc', '0', '1'], s:RunWithHome(home))
+
+  " -u and $VIMINIT go before ~/.avimrc.
+  call writefile(["let g:rc_read = 'argument'"], 'Xotherrc', 'D')
+  call assert_equal('argument', s:RunWithHome(home, '-u Xotherrc')[0])
+  call assert_equal('none', s:RunWithHome(home, '-u NONE')[0])
+  let $VIMINIT = "let g:rc_read = 'viminit'"
+  call assert_equal(['viminit', '', '0', '0'], s:RunWithHome(home))
+  call setenv('VIMINIT', v:null)
+
+  " "_avimrc" is used when there is no ".avimrc".
+  call delete($'{home}/.avimrc')
+  call writefile(["let g:rc_read = '_avimrc'"], $'{home}/_avimrc')
+  call assert_equal(['_avimrc', '_avimrc', '0', '0'], s:RunWithHome(home))
+
+  call assert_match('user avimrc file: "[^"]*\.avimrc"', execute('version'))
+
+  call setenv('XDG_CONFIG_HOME', save_xdg)
+  call setenv('MYVIMRC', save_myvimrc)
+  call setenv('VIMINIT', save_viminit)
+endfunc
+
 " Test for using the $EXINIT environment variable
 func Test_EXINIT()
   let after =<< trim [CODE]

@@ -1,4 +1,4 @@
-*starting.txt*	For Vim version 9.2.  Last change: 2026 Dec 08
+*starting.txt*	For Vim version 9.2.  Last change: 2026 Dec 31
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -884,7 +884,8 @@ accordingly.  Vim proceeds in this order:
 	that the directory actually exists.
 	I   The environment variable VIMINIT (see also |compatible-default|) (*)
 	    The value of $VIMINIT is used as an Ex command line.
-	II  The user vimrc file(s):
+	II  The user vimrc file(s).  aVim tries "$HOME/.avimrc" before these,
+	    see |avimrc|:
 		    "$HOME/.vimrc"		  (for Unix) (*)
 		    "$HOME/.vim/vimrc"		  (for Unix) (*)
 		    "$XDG_CONFIG_HOME/vim/vimrc"  (for Unix) (*)

@@ -6,7 +6,8 @@
     Builds aVim from the source tree this script is part of and installs it in a
     folder of its own (default: %LOCALAPPDATA%\avim), then puts that folder on
     your user PATH, so that `avim` starts it from any terminal.  A progress bar
-    shows how far it is.
+    shows how far it is.  It also makes .avimrc in your home folder, the settings
+    file of aVim, when there is none; it loads your _vimrc if you have one.
 
     Nothing has to be installed beforehand: when no MinGW-w64 compiler is found,
     w64devkit (MinGW-w64 gcc and make in one archive) is downloaded and unpacked
@@ -212,6 +213,10 @@ try {
         Log "Set AVIM_HOME and added $Prefix to your user Path"
     }
 
+    # ------------------------------------------------ the settings file
+    Set-Stage 98 'Setting up .avimrc'
+    Install-Avimrc (Join-Path $PSScriptRoot 'avimrc') $Prefix
+
     Remove-Item -Force $script:BuildLog -ErrorAction SilentlyContinue
 
     # ----------------------------------------------------------------- done
@@ -220,6 +225,7 @@ try {
     & (Join-Path $Prefix 'avim.exe') --version | Select-Object -First 2
     Write-Host ''
     Write-Host "aVim is installed in $Prefix" -ForegroundColor Green
+    if (Test-Path -LiteralPath $script:Avimrc) { Write-Host "Your settings are in $($script:Avimrc)" }
     if ($NoPath) {
         Write-Host "Start it with  $Prefix\avim.exe"
     } else {

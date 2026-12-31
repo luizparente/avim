@@ -4158,6 +4158,11 @@ list_version(void)
     version_msg(SYS_VIMRC_FILE);
     version_msg("\"\n");
 #endif
+#ifdef USR_AVIMRC_FILE
+    version_msg(_("    user avimrc file: \""));
+    version_msg(USR_AVIMRC_FILE);
+    version_msg("\"\n");
+#endif
 #ifdef USR_VIMRC_FILE
     version_msg(_("     user vimrc file: \""));
     version_msg(USR_VIMRC_FILE);

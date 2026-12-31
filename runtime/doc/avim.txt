@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 30
+*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 31
 
 
 		  aVim REFERENCE MANUAL
@@ -307,7 +307,7 @@ that ends within three seconds of its start is not started again, that would
 never stop, the terminal is left as it is and a message tells so.
 
 							*g:avim_harness*
-To skip the choice, put the command in this variable in your |vimrc|: >
+To skip the choice, put the command in this variable in your |avimrc|: >
 	let g:avim_harness = 'claude --continue'
 <	It is run in the Agent tab when aVim starts, with a shell, like "Other".
 
@@ -315,7 +315,7 @@ To skip the choice, put the command in this variable in your |vimrc|: >
 							*g:avim_leave_key*
 What a terminal sends for a key differs, some cannot tell CTRL-Shift-C from
 CTRL-C or Shift-Escape from <Escape>.  These variables add keys of your
-choice, in your |vimrc|, each a key notation or a |List| of them: >
+choice, in your |avimrc|, each a key notation or a |List| of them: >
 	let g:avim_commit_key = '<C-g>'
 	let g:avim_leave_key = ['<F9>', '<C-Space>']
 <	g:avim_commit_key	opens the Commit Dialog, in Standard Mode and
@@ -481,7 +481,7 @@ https://www.nerdfonts.com.  If it does not, use markers that work in any font
 is open, and nothing for a file): >
 	let g:avim_icons = 'plain'
 <							*g:avim_icons*
-The default is "nerd".  Set it before aVim starts, in your |vimrc|.
+The default is "nerd".  Set it before aVim starts, in your |avimrc|.
 
 							*avim-cursor-line*
 The line with the cursor is lit over its whole width, in the green of the
@@ -642,7 +642,7 @@ terminal that has 256 colors.
 							*g:avim_termguicolors*
 'termguicolors' is turned on at startup when the terminal is known to draw
 24-bit colors.  With "auto", a value that you set yourself is left as it is.
-Set this variable in your |vimrc| to choose: >
+Set this variable in your |avimrc| to choose: >
 	let g:avim_termguicolors = 'auto'
 <	"auto" is the default.  It turns 'termguicolors' on for the terminals
 	listed below.
@@ -726,7 +726,7 @@ To not get the panels: >
 <	or start aVim with `--noplugin`.
 
 							*g:avim_disable*
-Set this variable in your |vimrc|, or with `--cmd 'let g:avim_disable = 1'`.
+Set this variable in your |avimrc|, or with `--cmd 'let g:avim_disable = 1'`.
 
 ==============================================================================
 8. Names and environment				*avim-names*
@@ -744,9 +744,31 @@ work: >
 	$AVIM		before $VIM
 	$AVIMINIT	before $VIMINIT
 <
-Your vimrc file (~/.vimrc or ~/.vim/vimrc) and the ~/.vim directory are the
-same as for Vim, so that your settings and plugins keep working.  The window
-title ends in "aVim" instead of "VIM".
+The window title ends in "aVim" instead of "VIM".
+
+						*avimrc* *.avimrc* *_avimrc*
+Your settings for aVim go in the file ~/.avimrc, on every system.  On
+MS-Windows that is $HOME/.avimrc, see |$HOME-windows|.  When it does not
+exist "_avimrc" is tried.  When the file exists it is used instead of the user
+|vimrc| files, they are not read.  `$MYVIMRC` is set to its name, also when it
+was set already, so `:edit $MYVIMRC` always opens the file that is in use.
+
+When there is no ~/.avimrc, aVim uses ~/.vimrc, ~/.vim/vimrc and so on, like
+Vim does, see |initialization|.  $AVIMINIT, $VIMINIT and the |-u| argument
+still go before all of them, and the |system-vimrc| is always read first.
+
+The aVim installer makes ~/.avimrc when there is none, and never changes one
+that is there.  If you have a vimrc, the new file loads it, so that your
+settings keep working: >
+	if filereadable(expand('~/.vimrc'))
+	  source ~/.vimrc
+	endif
+Remove these lines to keep the settings of aVim apart from the ones of Vim.
+Without a vimrc the new file loads |defaults.vim|, which Vim does by itself
+only when there is no vimrc.  Uninstalling aVim leaves ~/.avimrc alone.
+
+The ~/.vim directory is the same as for Vim, so that your plugins keep
+working.
 
 ==============================================================================
 9. Commit Dialog					*avim-commit*
@@ -918,9 +940,10 @@ when you start aVim, because it is the program that the update replaces.
 
 When the update fails, for example because there is no network or the build
 fails, the version that was installed before is put back, a message tells so,
-and after <Enter> that version starts again.  Your vimrc and the ~/.vim
-directory are not touched.  Like when installing, the lines that put aVim on
-the PATH in the startup files of your shell are written again.
+and after <Enter> that version starts again.  Your ~/.avimrc, your
+vimrc and the ~/.vim directory are not touched.  Like when installing, the
+lines that put aVim on the PATH in the startup files of your shell are written
+again, and ~/.avimrc is made when there is none, see |avimrc|.
 
 The update is refused, with a message and nothing changed, when:
 - aVim was not installed with the aVim installer: it needs the file

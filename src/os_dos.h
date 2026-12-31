@@ -16,6 +16,10 @@
 #ifndef SYS_VIMRC_FILE
 # define SYS_VIMRC_FILE		"$VIM\\vimrc"
 #endif
+// aVim: used instead of the user vimrc files when it exists.
+#ifndef USR_AVIMRC_FILE
+# define USR_AVIMRC_FILE	"$HOME\\.avimrc"
+#endif
 #ifndef USR_VIMRC_FILE
 # define USR_VIMRC_FILE		"$HOME\\_vimrc"
 #endif

@@ -74,7 +74,10 @@ as `Esc`; the other keys of the rows above always work, except that some send
 
 ## Settings
 
-Put them in your `~/.vimrc`.
+Put them in `~/.avimrc`, the settings file of aVim (the same name on Windows, in
+your home folder). The installer makes it, and never changes one that is there.
+If you had a `~/.vimrc`, the new file loads it; remove those lines to keep aVim
+apart from Vim. When there is no `~/.avimrc`, aVim reads `~/.vimrc` like Vim does.
 
 | Setting             | Effect                                                                  |
 | ------------------- | ----------------------------------------------------------------------- |
@@ -100,9 +103,9 @@ irm https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_inst
 This downloads aVim, installs the build tools when they are missing (on Linux
 it asks for `sudo` for that, on macOS it installs the Command Line Tools, not
 the full Xcode), builds aVim from source and installs it in `~/.avim`
-(`%LOCALAPPDATA%\avim` on Windows). It sets `AVIM_HOME` and adds aVim to your
-`PATH`, so open a new terminal and type `avim`. A progress bar shows how far it
-is. The scripts detect your system (the Linux package manager, macOS, or a
+(`%LOCALAPPDATA%\avim` on Windows). It sets `AVIM_HOME`, adds aVim to your
+`PATH` and makes `~/.avimrc` for your settings, so open a new terminal and type
+`avim`. A progress bar shows how far it is. The scripts detect your system (the Linux package manager, macOS, or a
 Windows shell such as Git Bash) and adapt.
 
 To update later, type `:updatefromsource` (`:ufs`) in aVim and press `Y`.

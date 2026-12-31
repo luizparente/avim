@@ -5,7 +5,8 @@
 # Builds aVim from the source tree this script is part of and installs it in a
 # directory of its own (default: ~/.avim), then puts that directory on the PATH
 # of your shell, so that `avim` starts it from any terminal.  A progress bar
-# shows how far it is.
+# shows how far it is.  It also makes ~/.avimrc, the settings file of aVim, when
+# there is none; it loads your ~/.vimrc if you have one.
 #
 # The script finds out which system it runs on and adapts:
 #   Linux    installs the build tools with the package manager it finds (apt,
@@ -331,6 +332,11 @@ else
     log "Leaving the shell startup files alone (--no-path)"
 fi
 
+# ----------------------------------------------------------- the settings file
+
+bar_set 98 "Setting up ~/.avimrc"
+setup_avimrc "$SCRIPT_DIR/avimrc"
+
 # ------------------------------------------------------------------- done
 
 rm -f "$LOG"
@@ -338,6 +344,7 @@ bar_finish "aVim $AVIM_VERSION is installed"
 printf '\n'
 "$PREFIX/bin/avim" --version | sed -n '1,2p'
 printf '\n%saVim is installed in %s%s\n' "$G$B" "$PREFIX" "$N"
+if [ -e "$AVIMRC" ]; then printf 'Your settings are in %s\n' "$AVIMRC"; fi
 if [ "$SET_PATH" -eq 1 ]; then
     printf 'Open a new terminal and type  avim\n'
     printf 'In this terminal, first run:  export PATH="$PATH:%s/bin"\n' "$PREFIX"

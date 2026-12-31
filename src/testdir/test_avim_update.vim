@@ -25,6 +25,134 @@ func Test_windows_scripts_parse()
   call assert_equal('', trim(out))
 endfunc
 
+" Run the part of the installer that makes ~/.avimrc, with "home" for the home
+" directory.  Returns what it printed.
+func s:SetupAvimrc(home)
+  if has('win32')
+    call writefile([
+          \ '$env:HOME = "' .. a:home .. '"; $env:VIM = ""; $env:VIMINIT = ""; $env:AVIMINIT = ""',
+          \ '. ../../scripts/lib/common.ps1',
+          \ 'Install-Avimrc ../../scripts/install/avimrc "' .. a:home .. '"',
+          \ ], 'Xsetup.ps1', 'D')
+    let out = system('powershell -NoProfile -ExecutionPolicy Bypass -File Xsetup.ps1')
+  else
+    call writefile([
+          \ 'set -euo pipefail',
+          \ 'export HOME="' .. a:home .. '"',
+          \ 'unset VIMINIT AVIMINIT XDG_CONFIG_HOME',
+          \ '[ -z "${1:-}" ] || export "$1"',
+          \ '. ../../scripts/lib/common.sh',
+          \ 'setup_avimrc ../../scripts/install/avimrc',
+          \ ], 'Xsetup.sh', 'D')
+    let out = system('bash Xsetup.sh ' .. get(g:, 'setup_env', ''))
+  endif
+  call assert_equal(0, v:shell_error, out)
+  return out
+endfunc
+
+" Start Vim with the ~/.avimrc in "home", return [messages, value of
+" g:rc_vimrc, tail of $MYVIMRC, whether defaults.vim was loaded].
+func s:StartWithAvimrc(home)
+  let save_home = $HOME
+  let save_xdg = getenv('XDG_CONFIG_HOME')
+  let $HOME = a:home
+  call setenv('XDG_CONFIG_HOME', v:null)
+  call setenv('MYVIMRC', v:null)
+  call writefile(["call writefile([v:errmsg, get(g:, 'rc_vimrc', 'none'),"
+        \ .. " fnamemodify($MYVIMRC, ':t'), exists(':DiffOrig')], 'Xtestout')", 'qall!'], 'Xafter', 'D')
+  let cmd = substitute(GetVimCommand(), '-u NONE', '', '')
+  call system(cmd .. ' -i NONE -S Xafter')
+  let $HOME = save_home
+  call setenv('XDG_CONFIG_HOME', save_xdg)
+  let result = readfile('Xtestout')
+  call delete('Xtestout')
+  return result
+endfunc
+
+" The installer makes ~/.avimrc, which loads the vimrc that was used before.
+func Test_installer_avimrc()
+  if has('win32')
+    CheckExecutable powershell
+  else
+    CheckExecutable bash
+  endif
+  call mkdir('Xinsthome', 'pR')
+  let home = fnamemodify('Xinsthome', ':p')->substitute('[\\/]$', '', '')
+  let avimrc = home .. '/.avimrc'
+  let vimrc = has('win32') ? '_vimrc' : '.vimrc'
+  let vimdir = home .. (has('win32') ? '/vimfiles' : '/.vim')
+
+  " No vimrc: the defaults of Vim are used, like without ~/.avimrc.
+  call assert_match('Wrote .*avimrc', s:SetupAvimrc(home))
+  let lines = readfile(avimrc)
+  call assert_equal(1, count(lines, 'source $VIMRUNTIME/defaults.vim'))
+  call assert_equal(0, count(lines, '@BASE@'))
+  call assert_equal(['', 'none', '.avimrc', '2'], s:StartWithAvimrc(home))
+
+  " It is there: it is not changed.
+  call writefile(['" mine'], avimrc)
+  call writefile(['let g:rc_vimrc = "first"'], home .. '/' .. vimrc)
+  call assert_match('Keeping your settings', s:SetupAvimrc(home))
+  call assert_equal(['" mine'], readfile(avimrc))
+
+  " A vimrc is loaded, the first one that Vim would use.
+  call delete(avimrc)
+  call mkdir(vimdir)
+  call writefile(['let g:rc_vimrc = "second"'], vimdir .. '/vimrc')
+  call s:SetupAvimrc(home)
+  call assert_equal(1, count(readfile(avimrc), '  source ~/' .. vimrc))
+  call assert_equal(0, count(readfile(avimrc), 'source $VIMRUNTIME/defaults.vim'))
+  call assert_equal(['', 'first', '.avimrc', '0'], s:StartWithAvimrc(home))
+
+  " No error when that vimrc is removed later.
+  call delete(home .. '/' .. vimrc)
+  call assert_equal(['', 'none', '.avimrc', '0'], s:StartWithAvimrc(home))
+
+  call delete(avimrc)
+  call s:SetupAvimrc(home)
+  call assert_equal(['', 'second', '.avimrc', '0'], s:StartWithAvimrc(home))
+endfunc
+
+func Test_installer_avimrc_unix()
+  CheckUnix
+  CheckExecutable bash
+  call mkdir('Xinsthome/.config/vim', 'pR')
+  call mkdir('Xinsthome/xdg/vim', 'p')
+  let home = fnamemodify('Xinsthome', ':p')->substitute('/$', '', '')
+  let avimrc = home .. '/.avimrc'
+
+  call writefile(['let g:rc_vimrc = "xdg"'], home .. '/.config/vim/vimrc')
+  call s:SetupAvimrc(home)
+  call assert_equal(['', 'xdg', '.avimrc', '0'], s:StartWithAvimrc(home))
+
+  " $XDG_CONFIG_HOME is used when it is set.
+  call delete(avimrc)
+  call writefile([''], home .. '/xdg/vim/vimrc')
+  let g:setup_env = 'XDG_CONFIG_HOME=' .. home .. '/xdg'
+  call s:SetupAvimrc(home)
+  call assert_equal(1, count(readfile(avimrc), '  source $XDG_CONFIG_HOME/vim/vimrc'))
+
+  " A variable that makes aVim ignore the file is reported.
+  let g:setup_env = 'VIMINIT=version'
+  call assert_match('VIMINIT is set', s:SetupAvimrc(home))
+  unlet g:setup_env
+
+  " A symlink is kept, also when the file it is for does not exist.
+  call delete(avimrc)
+  call system(['ln', '-s', home .. '/nowhere', avimrc])
+  call assert_match('Keeping your settings', s:SetupAvimrc(home))
+  call assert_equal('link', getftype(avimrc))
+  call assert_false(filereadable(home .. '/nowhere'))
+  call delete(avimrc)
+
+  " Without permission to write it there is a warning, not an error.
+  CheckNotRoot
+  call setfperm(home, 'r-xr-xr-x')
+  call assert_match('could not write', s:SetupAvimrc(home))
+  call setfperm(home, 'rwxr-xr-x')
+  call assert_false(filereadable(avimrc))
+endfunc
+
 " Tests for ":updatefromsource" and ":ufs": runtime/autoload/avim/update.vim
 
 source util/check.vim

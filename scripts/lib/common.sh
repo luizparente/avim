@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
 # Shared by scripts/install/install.sh and scripts/uninstall/uninstall.sh:
-# messages, a progress bar, and detection of the operating system.
+# messages, a progress bar, detection of the operating system, and ~/.avimrc.
 # Source it, do not run it.  Works with the bash 3.2 that macOS ships.
 
 # ------------------------------------------------------------------ output
@@ -194,5 +194,59 @@ describe_platform() {
     log "Detected $OS_NAME ($ARCH)"
     if [ "$WSL" -eq 1 ]; then
         warn "this is WSL: aVim is built for Linux inside it.  For the Windows version run install.ps1 from PowerShell"
+    fi
+}
+
+# The part of ~/.avimrc that depends on what is there.  While ~/.avimrc exists
+# aVim does not read a vimrc, so load the one that aVim has used until now.
+# Without one aVim used the defaults of Vim.
+avimrc_base() {
+    local xdg='~/.config/vim/vimrc' xdg_file="$HOME/.config/vim/vimrc" name file
+    if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+        xdg='$XDG_CONFIG_HOME/vim/vimrc'
+        xdg_file="$XDG_CONFIG_HOME/vim/vimrc"
+    fi
+    # In the order in which aVim looks for them.
+    for name in '~/.vimrc' '~/_vimrc' '~/.vim/vimrc' "$xdg" '~/.exrc' '~/_exrc'; do
+        case "$name" in
+            '~/'*) file="$HOME/${name#??}" ;;
+            *)     file="$xdg_file" ;;
+        esac
+        if [ -f "$file" ] && [ -r "$file" ]; then
+            printf '" Your settings for Vim.  Remove these lines to not use them in aVim.\n'
+            printf "if filereadable(expand('%s'))\n  source %s\nendif\n" "$name" "$name"
+            return 0
+        fi
+    done
+    printf '" The defaults of Vim: syntax highlighting, file types and more.\n'
+    printf 'source $VIMRUNTIME/defaults.vim\n'
+}
+
+# setup_avimrc TEMPLATE: make ~/.avimrc, the settings file of aVim.  One that is
+# there is never changed, also not when it is a symlink to nowhere.  Sets AVIMRC
+# to its name.
+setup_avimrc() {
+    local template="$1" line text=''
+    AVIMRC="$HOME/.avimrc"
+    # Like .vimrc, the name can start with "_".
+    if [ ! -e "$AVIMRC" ] && [ ! -L "$AVIMRC" ] && [ -e "$HOME/_avimrc" ]; then
+        AVIMRC="$HOME/_avimrc"
+    fi
+    if [ -e "$AVIMRC" ] || [ -L "$AVIMRC" ]; then
+        log "Keeping your settings in $AVIMRC"
+    else
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [ "$line" = '@BASE@' ]; then line="$(avimrc_base)"; fi
+            text="$text$line"$'\n'
+        done < "$template"
+        if (printf '%s' "$text" > "$AVIMRC") 2>/dev/null; then
+            log "Wrote $AVIMRC, the settings of aVim"
+        else
+            warn "could not write $AVIMRC: aVim uses ~/.vimrc or the defaults of Vim until you make it"
+            return 0
+        fi
+    fi
+    if [ -n "${AVIMINIT:-}${VIMINIT:-}" ]; then
+        warn "\$AVIMINIT or \$VIMINIT is set: aVim uses that instead of $AVIMRC"
     fi
 }

@@ -1747,6 +1747,7 @@ do_source_ext(
 	p = gettail(fname_exp);
 	if ((*p == '.' || *p == '_')
 		&& (STRICMP(p + 1, "vimrc") == 0
+		    || STRICMP(p + 1, "avimrc") == 0
 		    || STRICMP(p + 1, "gvimrc") == 0
 		    || STRICMP(p + 1, "exrc") == 0))
 	{
@@ -1793,6 +1794,13 @@ do_source_ext(
 	vimrc_found(fname_exp, (char_u *)"MYVIMRC");
     else if (is_vimrc == DOSO_GVIMRC)
 	vimrc_found(fname_exp, (char_u *)"MYGVIMRC");
+    else if (is_vimrc == DOSO_AVIMRC)
+    {
+	// $MYVIMRC may be inherited from a Vim that uses another file, e.g.
+	// when started in its terminal window.
+	vim_unsetenv((char_u *)"MYVIMRC");
+	vimrc_found(fname_exp, (char_u *)"MYVIMRC");
+    }
 
 #ifdef USE_CRNL
     // If no automatic file format: Set default to CR-NL.

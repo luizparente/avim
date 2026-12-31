@@ -217,6 +217,15 @@ typedef struct dsc$descriptor   DESC;
 # define USR_EXRC_FILE2 "sys$login:_exrc"
 #endif
 
+// aVim: used instead of the user vimrc files when it exists.
+#ifndef USR_AVIMRC_FILE
+# ifdef VMS
+#  define USR_AVIMRC_FILE "sys$login:.avimrc"
+# else
+#  define USR_AVIMRC_FILE "$HOME/.avimrc"
+# endif
+#endif
+
 #ifndef USR_VIMRC_FILE
 # ifdef VMS
 #  define USR_VIMRC_FILE  "sys$login:.vimrc"

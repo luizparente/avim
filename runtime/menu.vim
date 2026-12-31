@@ -2,7 +2,7 @@
 " You can also use this as a start for your own set of menus.
 "
 " Maintainer:	The Vim Project <https://github.com/vim/vim>
-" Last Change:	2026 Oct 13
+" Last Change:	2026 Dec 31
 " Former Maintainer:	Bram Moolenaar <Bram@vim.org>
 
 " Note that ":an" (short for ":anoremenu") is often used to make a menu work
@@ -220,14 +220,14 @@ def s:EditVimrc()
     fname = $MYVIMRC
   elseif has("win32")
     if $HOME != ''
-      fname = $HOME .. "/_vimrc"
+      fname = $HOME .. "/.avimrc"
     else
       fname = $VIM .. "/_vimrc"
     endif
   elseif has("amiga")
     fname = "s:.vimrc"
   else
-    fname = $HOME .. "/.vimrc"
+    fname = $HOME .. "/.avimrc"
   endif
   fname = fnameescape(fname)
   if &mod

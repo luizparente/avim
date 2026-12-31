@@ -8,8 +8,8 @@
 # is.  On Windows shells it hands over to uninstall.ps1.
 #
 # It does not remove the build tools that were installed for the build (the
-# compiler, make, ncurses), and it leaves your own files alone: ~/.vimrc,
-# ~/.vim, ~/.viminfo and the like.
+# compiler, make, ncurses), and it leaves your own files alone: ~/.avimrc,
+# ~/.vimrc, ~/.vim, ~/.viminfo and the like.
 #
 # Usage: scripts/uninstall/uninstall.sh [options]
 #
@@ -172,3 +172,4 @@ bar_finish "aVim is uninstalled"
 printf '\n'
 printf 'Terminals that are open keep the old PATH until you close them.\n'
 printf 'The build tools that were installed for the build are still there.\n'
+if [ -e "$HOME/.avimrc" ]; then printf 'Your settings in %s/.avimrc are still there too.\n' "$HOME"; fi

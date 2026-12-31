@@ -693,7 +693,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
   </table>
   <p class="spec-note" data-reveal>Some terminals send <code>Ctrl+Shift+C</code> as <code>Ctrl+C</code>, and <code>Ctrl+Esc</code> or <code>Shift+Esc</code> as <code>Esc</code>. Some send <code>Ctrl+`</code> as <code>Ctrl+Space</code>, then it works in Normal and Visual mode only. <code>Space c</code> and <code>Ctrl+]</code> work in every terminal, and the settings below add keys of your own.</p>
 
-  <h3 class="spec-h" data-reveal>Settings, in your vimrc</h3>
+  <h3 class="spec-h" data-reveal>Settings, in your <code>~/.avimrc</code></h3>
   <table class="spec" data-reveal>
     <caption class="sr-only">aVim settings</caption>
     <tbody>
@@ -703,6 +703,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><code>g:avim_icons</code></th><td><code>'plain'</code> for markers that work in any font, instead of Nerd Font icons.</td></tr>
     </tbody>
   </table>
+  <p class="spec-note" data-reveal>The installer makes <code>~/.avimrc</code>. If you had a <code>~/.vimrc</code>, the new file loads it. Without a <code>~/.avimrc</code>, aVim reads <code>~/.vimrc</code> like Vim does.</p>
   <p class="spec-note" data-reveal>Read it all with <code>:help avim</code>.</p>
 </section>
 

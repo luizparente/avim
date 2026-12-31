@@ -1,4 +1,5 @@
-# Shared by install.ps1 and uninstall.ps1: messages and a progress bar.
+# Shared by install.ps1 and uninstall.ps1: messages, a progress bar and the
+# settings file .avimrc.
 # Dot-source it, do not run it.  It expects the caller to set
 # $script:BuildLog to the path of a log file for the output of build steps.
 
@@ -175,4 +176,55 @@ function Invoke-Step {
     }
     Set-Stage $To $Label
     return $code
+}
+
+# The folder that aVim uses for $HOME and "~", see init_homedir() in misc1.c.
+function Get-VimHome {
+    $dir = $env:HOME
+    if (-not $dir -and $env:HOMEDRIVE) { $dir = $env:HOMEDRIVE + $(if ($env:HOMEPATH) { $env:HOMEPATH } else { '\' }) }
+    if (-not $dir) { $dir = $env:USERPROFILE }
+    # $HOME can be the text "%USERPROFILE%".
+    return [Environment]::ExpandEnvironmentVariables($dir)
+}
+
+# The part of .avimrc that depends on what is there.  While .avimrc exists aVim
+# does not read a vimrc, so load the one that aVim has used until now.  Without
+# one aVim used the defaults of Vim.
+function Get-AvimrcBase([string]$VimHome, [string]$VimDir) {
+    # In the order in which aVim looks for them.
+    foreach ($name in @('~/_vimrc', '~/.vimrc', '~/vimfiles/vimrc', '$VIM/_vimrc', '$VIM/.vimrc',
+                        '~/_exrc', '~/.exrc', '$VIM/_exrc', '$VIM/.exrc')) {
+        $dir, $rest = $name -split '/', 2
+        $base = if ($dir -eq '~') { $VimHome } else { $VimDir }
+        if (Test-Path -LiteralPath (Join-Path $base $rest) -PathType Leaf) {
+            return @('" Your settings for Vim.  Remove these lines to not use them in aVim.',
+                     "if filereadable(expand('$name'))", "  source $name", 'endif')
+        }
+    }
+    return @('" The defaults of Vim: syntax highlighting, file types and more.', 'source $VIMRUNTIME/defaults.vim')
+}
+
+# Make .avimrc, the settings file of aVim.  One that is there is never changed.
+# Sets $script:Avimrc to its name.
+function Install-Avimrc([string]$Template, [string]$InstallDir) {
+    $vimHome = Get-VimHome
+    $script:Avimrc = $rc = Join-Path $vimHome '.avimrc'
+    foreach ($name in @('.avimrc', '_avimrc')) {
+        $file = Join-Path $vimHome $name
+        if (Test-Path -LiteralPath $file) { $script:Avimrc = $rc = $file; Log "Keeping your settings in $rc"; break }
+    }
+    if (-not (Test-Path -LiteralPath $rc)) {
+        $vimDir = if ($env:VIM) { $env:VIM } else { $InstallDir }
+        $lines = foreach ($line in (Get-Content -LiteralPath $Template)) {
+            if ($line -eq '@BASE@') { Get-AvimrcBase $vimHome $vimDir } else { $line }
+        }
+        try {
+            [IO.File]::WriteAllText($rc, (($lines -join "`r`n") + "`r`n"))
+            Log "Wrote $rc, the settings of aVim"
+        } catch {
+            Warn "could not write ${rc}: aVim uses _vimrc or the defaults of Vim until you make it"
+            return
+        }
+    }
+    if ($env:AVIMINIT -or $env:VIMINIT) { Warn "AVIMINIT or VIMINIT is set: aVim uses that instead of $rc" }
 }

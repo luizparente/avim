@@ -134,6 +134,10 @@ typedef long off_t;
 # define USR_EXRC_FILE2	"VIM:.exrc"
 #endif
 
+// aVim: used instead of the user vimrc files when it exists.
+#ifndef USR_AVIMRC_FILE
+# define USR_AVIMRC_FILE "HOME:.avimrc"
+#endif
 #ifndef USR_VIMRC_FILE
 # define USR_VIMRC_FILE	"HOME:.vimrc"
 #endif

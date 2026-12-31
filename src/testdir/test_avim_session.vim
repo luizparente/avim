@@ -1632,6 +1632,71 @@ func Test_avim_session_shell_restart_keeps_keys()
   endtry
 endfunc
 
+" CTRL-` goes to the shell from the Agent and from a file that is being typed
+" in, with the terminal shown or hidden.  What is typed next is for the shell.
+func Test_avim_session_terminal_key()
+  let repo = s:Repo()
+  call writefile(['one'], repo .. '/a.txt')
+  let buf = 0
+  let save_shell = $SHELL
+  try
+    let $SHELL = '/bin/sh'
+    let buf = s:StartHarness(repo, ['stty raw -echo; printf ''READY:''; exec cat -v'], 'READY:')
+    let n = 10
+    for key in ["\<Esc>[96;5u", "\<Esc>[27;5;96~"]
+      for hidden in [0, 1]
+        if hidden
+          call term_sendkeys(buf, ' t')
+          call WaitForAssert({-> assert_notmatch('MARK', s:Screen(buf))}, 5000)
+        endif
+        call s:EnterInput(buf)
+        call term_sendkeys(buf, 'x')
+        let n += 1
+        " Once more in the shell: it stays there.
+        call term_sendkeys(buf, key .. "echo MARK$((" .. n .. "+0))" .. key .. "\<CR>")
+        call WaitForAssert({-> assert_match('MARK' .. n, s:Screen(buf))}, 5000)
+        call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 5000)
+        " The Agent got only its own key, and is still drawn.
+        call assert_match('READY:x\+\_s', s:Screen(buf))
+        call assert_notmatch('READY:x*[^x[:space:]]', s:Screen(buf))
+        call s:LeaveInput(buf)
+        call term_sendkeys(buf, ' m')
+      endfor
+    endfor
+
+    call term_sendkeys(buf, ":e a.txt\<CR>")
+    call WaitForAssert({-> assert_match('one', s:Screen(buf))}, 5000)
+    call term_sendkeys(buf, "Atyped\<Esc>[96;5uecho MARK$((20+2))\<CR>")
+    call WaitForAssert({-> assert_match('MARK22', s:Screen(buf))}, 5000)
+    call assert_match('onetyped\_s', s:Screen(buf))
+  finally
+    let $SHELL = save_shell
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" The Agent goes on drawing after CTRL-` took the keys away from it.
+func Test_avim_session_terminal_key_agent_draws()
+  let repo = s:Repo()
+  let buf = 0
+  try
+    let buf = s:StartHarness(repo, [
+          \ 'i=0; while :; do i=$((i+1)); printf "\rTICK$i."; sleep 0.05; done'], 'TICK')
+    for i in range(5)
+      call s:EnterInput(buf)
+      call term_sendkeys(buf, "\<Esc>[96;5u")
+      call TermWait(buf, 300)
+      let was = str2nr(matchstr(s:Screen(buf), 'TICK\zs\d\+'))
+      call WaitForAssert({-> assert_true(str2nr(matchstr(s:Screen(buf), 'TICK\zs\d\+')) > was + 5)}, 5000)
+      call assert_match('Input Mode', s:Screen(buf))
+      call s:LeaveInput(buf)
+      call term_sendkeys(buf, ' m')
+    endfor
+  finally
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
 " The Agent starts in Standard Mode.  CTRL-] there, and after leaving Input
 " Mode, must not swallow the <Space> of the next key.
 func Test_avim_session_leave_key_twice()

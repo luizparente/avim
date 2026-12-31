@@ -50,6 +50,10 @@ func TearDown()
   silent! nunmap <Space>l
   silent! nunmap <Space>t
   silent! nunmap <Space>c
+  for mode in ['n', 'x', 's', 'i', 't']
+    execute 'silent!' mode .. 'unmap <C-`>'
+    execute 'silent!' mode .. 'unmap <C-@>'
+  endfor
   silent! nunmap <Space>s
   silent! nunmap <Space>o
   silent! nunmap <Space>w
@@ -376,6 +380,79 @@ func Test_avim_terminal_toggle_keeps_focus()
   call assert_equal(panels.main, win_getid())
   call feedkeys(' t', 'xt')
   call assert_equal(panels.main, win_getid())
+endfunc
+
+" CTRL-` types in the Built-In Terminal: from every panel and mode, with the
+" terminal hidden or shown.  It never hides the terminal.
+func Test_avim_terminal_key()
+  call writefile(['alpha beta'], 'Xavim-key.txt', 'D')
+  call avim#Setup()
+  let panels = s:Panels()
+  let agent = winbufnr(panels.main)
+  let termbuf = winbufnr(panels.term)
+
+  for hidden in [0, 1]
+    for where in ['diff', 'files', 'agent', 'agent job', 'insert', 'visual', 'select', 'term', 'term job']
+      let msg = where .. ' ' .. hidden
+      if where =~ '^term'
+        if hidden
+          continue
+        endif
+        call avim#Goto('term')
+      elseif where == 'diff' || where == 'files'
+        call avim#GotoView(where)
+      elseif where =~ '^agent'
+        call avim#GotoView('diff')
+        while winbufnr(panels.main) != agent
+          call feedkeys("\<S-Tab>", 'xt')
+        endwhile
+        call avim#Goto('main')
+      else
+        call avim#OpenFile('Xavim-key.txt')
+      endif
+      call feedkeys('', 'xt')
+      if hidden
+        call avim#HideTerminal()
+        call assert_equal([], win_findbuf(termbuf), msg)
+      endif
+      if where == 'select'
+        " Not together with the key: "gh" looks at what comes after it, and Vim
+        " takes CTRL-` for CTRL-@ then.
+        call feedkeys('gh', 'xt')
+        call assert_equal('s', mode(), msg)
+      endif
+      let before = #{insert: 'A', visual: 'v'}->get(where, where =~ 'job' ? 'i' : '')
+      call feedkeys(before .. "\<C-`>", 'xt')
+      call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()], msg)
+      call assert_equal(1, len(win_findbuf(termbuf)), msg)
+      call assert_match('^running$', term_getstatus(termbuf), msg)
+      call assert_match('^running$', term_getstatus(agent), msg)
+      call assert_equal(['alpha beta'], readfile('Xavim-key.txt'))
+    endfor
+  endfor
+  call assert_equal(['alpha beta'], getbufline('Xavim-key.txt', 1, '$'))
+  call assert_equal(0, getbufvar('Xavim-key.txt', '&modified'))
+
+  " What many terminals send for it, where Vim and a job do not use that.
+  for mode in ['n', 'x']
+    call assert_match('TypeInTerminal', maparg('<C-@>', mode))
+  endfor
+  for mode in ['i', 't']
+    call assert_equal('', maparg('<C-@>', mode))
+  endfor
+  call avim#GotoView('diff')
+  call feedkeys("\<C-@>", 'xt')
+  call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()])
+endfunc
+
+" The mappings of the user stay, and a key that was chosen for something else.
+func Test_avim_terminal_key_user_mapping()
+  nnoremap <C-`> <Cmd>let g:avim_mine = 1<CR>
+  let g:avim_leave_key = '<C-Space>'
+  call avim#Setup()
+  call assert_equal('<Cmd>let g:avim_mine = 1<CR>', maparg('<C-`>', 'n'))
+  call assert_match('TypeInTerminal', maparg('<C-`>', 'i'))
+  call assert_equal('', maparg('<C-@>', 'n'))
 endfunc
 
 " Output of a terminal is suspended in Terminal-Normal mode.  Only the

@@ -51,6 +51,7 @@ other Vim keys are unchanged.
 | ----------------------------- | ---------------------------------------------------------------- |
 | `Tab` / `Shift+Tab`           | next panel / next Main Panel tab                                 |
 | `Space` `d` `f` `t` `m`       | go to the Diff Explorer, File Explorer, Terminal, Main Panel     |
+| ``Ctrl+` ``                   | type in the Built-In Terminal, shows it when it is hidden; also while typing in the agent or a file |
 | `Space` `c` or `Ctrl+Shift+C` | open the Commit Dialog                                           |
 | `Space` `l` or `:lookup {text}` | look up a literal substring in project file contents              |
 | `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |
@@ -68,7 +69,8 @@ other Vim keys are unchanged.
 | `Enter` / `Space`, `l` / `h`  | in an explorer: open / close a directory, open a file            |
 
 Some terminals send `Ctrl+Shift+C` as `Ctrl+C`, and `Ctrl+Esc` or `Shift+Esc`
-as `Esc`; the other keys of the rows above always work.  To use keys of your own, see below.
+as `Esc`; the other keys of the rows above always work, except that some send
+``Ctrl+` `` as `Ctrl+Space`, then it works in Normal and Visual mode only.  To use keys of your own, see below.
 
 ## Settings
 

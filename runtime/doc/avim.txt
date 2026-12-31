@@ -154,6 +154,21 @@ Note that this replaces the meaning of <Tab> in Normal mode (it is CTRL-I,
 see |CTRL-I|), and that <Space> alone now waits for 'timeoutlen' before it
 moves the cursor right.  All other Vim keys are unchanged.
 
+This one works in Standard Mode, in Insert, Visual and Select mode, and while
+you type in the agent:
+
+	CTRL-`		Type in the Built-In Terminal: go there, in Input
+			Mode.  It is shown first when it is hidden.  When you
+			are typing there already nothing changes, the key
+			never hides it, use <Space>t for that.
+
+It needs a terminal that tells Vim about the key, like the ones listed at
+|avim-shift-escape|.  Many others send the same for it as for CTRL-Space and
+CTRL-@.  Then it works in Normal and Visual mode only: in Insert mode that is
+|i_CTRL-@|, and an agent gets it as before, leave it with CTRL-] first.  It is
+not used at all when |g:avim_leave_key| or |g:avim_commit_key| has <C-Space>.
+A mapping of your own for CTRL-` is not replaced.
+
 						       *:toggleterminal* *:tt*
 :tog[gleterminal]	Hide the Built-In Terminal when it is on the screen,
 			and show it when it is hidden.
@@ -167,8 +182,8 @@ terminal under the Main Panel at the height it last had.  The Main Panel
 shrinks, and a program running there is resized and redrawn.
 
 The cursor stays where it is when the terminal is hidden or shown, to go to
-the terminal use <Tab>.  Only when the cursor is in the terminal that is being
-hidden it moves to the Main Panel.
+the terminal use <Tab> or CTRL-`.  Only when the cursor is in the terminal
+that is being hidden it moves to the Main Panel.
 
 When arriving in a terminal panel you are in Terminal-Normal mode.  Use "i" or
 "a" to start typing in the job.  In the Built-In Terminal <Esc> goes back to

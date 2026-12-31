@@ -1882,7 +1882,7 @@ def LeaveJobMapping()
     var KeyNames = (keys: list<string>) =>
       join(map(keys, (_, k) => k =~ '^<.*>$' ? k : keytrans(k)), ' ')
     CompSend('LEAVEKEYS ' .. KeyNames(UserKeys('avim_leave_key')))
-    CompSend('EDITORKEYS ' .. KeyNames(['<C-S-c>'] + UserKeys('avim_commit_key')))
+    CompSend('EDITORKEYS ' .. KeyNames(['<C-S-c>', '<C-`>'] + UserKeys('avim_commit_key')))
     return
   endif
   for key in ['<S-Esc>', '<F23>', '<F24>', '<C-Esc>', '<F25>', '<F26>', '<C-]>'] + UserKeys('avim_leave_key')
@@ -1908,6 +1908,28 @@ export def Goto(name: string)
   win_gotoid(win_ids[name])
   ArriveInTerminal()
   CompFocus()
+enddef
+
+# CTRL-`: type in the Built-In Terminal, from anywhere.  Shows it when it is
+# hidden, and never hides it.
+def TypeInTerminal()
+  # The window that is left may have a terminal that is not a panel.
+  ResumeTerminal()
+  if TermIsOpen()
+    win_gotoid(win_ids.term)
+  else
+    ShowTerminal(true)
+  endif
+  # There may be no room for it.
+  if !TermIsOpen() || win_getid() != win_ids.term
+    return
+  endif
+  CompFocus()
+  if HelperShellBuf()
+    EnterShellInput()
+  else
+    ResumeTerminal()
+  endif
 enddef
 
 # The Session Explorer, with the cursor on this session.  False without panels.
@@ -2076,6 +2098,23 @@ def SetupMappings()
     execute 'nnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
     execute 'tnoremap <silent> ' .. key .. ' <ScriptCmd>avim#commit#Open()<CR>'
   endfor
+  # The Built-In Terminal.  A mapping of the user's own stays.  The CTRL-\ CTRL-N
+  # goes to Normal mode from every mode.
+  for mode in ['n', 'x', 's', 'i', 't']
+    if maparg('<C-`>', mode) == ''
+      execute mode .. 'noremap <silent> <C-`> <C-\><C-N><ScriptCmd>TypeInTerminal()<CR>'
+    endif
+  endfor
+  # Many terminals send the same for it as for CTRL-Space and CTRL-@.  Use that
+  # only where Vim does not, and a job gets it as before.
+  if empty(filter(UserKeys('avim_leave_key') + UserKeys('avim_commit_key'),
+        (_, k) => k =~? '^<\%(C-Space\|C-@\|Nul\)>$'))
+    for mode in ['n', 'x']
+      if maparg('<C-@>', mode) == ''
+        execute mode .. 'noremap <silent> <C-@> <C-\><C-N><ScriptCmd>TypeInTerminal()<CR>'
+      endif
+    endfor
+  endif
   nnoremap <silent> <Space>c <ScriptCmd>avim#commit#Open()<CR>
   nnoremap <silent> <Space>l <ScriptCmd>avim#search#Open()<CR>
   nnoremap <silent> <Space>o <ScriptCmd>avim#fsearch#Open()<CR>

@@ -1652,8 +1652,7 @@ func Test_avim_session_terminal_key()
         call s:EnterInput(buf)
         call term_sendkeys(buf, 'x')
         let n += 1
-        " Once more in the shell: it stays there.
-        call term_sendkeys(buf, key .. "echo MARK$((" .. n .. "+0))" .. key .. "\<CR>")
+        call term_sendkeys(buf, key .. "echo MARK$((" .. n .. "+0))\<CR>")
         call WaitForAssert({-> assert_match('MARK' .. n, s:Screen(buf))}, 5000)
         call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 5000)
         " The Agent got only its own key, and is still drawn.
@@ -1669,6 +1668,58 @@ func Test_avim_session_terminal_key()
     call term_sendkeys(buf, "Atyped\<Esc>[96;5uecho MARK$((20+2))\<CR>")
     call WaitForAssert({-> assert_match('MARK22', s:Screen(buf))}, 5000)
     call assert_match('onetyped\_s', s:Screen(buf))
+  finally
+    let $SHELL = save_shell
+    call s:Stop(buf, repo)
+  endtry
+endfunc
+
+" CTRL-` while typing in the shell hides it and goes to the Agent, in Standard
+" Mode, also when a file is shown.  In Standard Mode in the terminal it does not
+" hide it, also right after another key left Input Mode.
+func Test_avim_session_terminal_key_hides()
+  let repo = s:Repo()
+  let buf = 0
+  let save_shell = $SHELL
+  try
+    let $SHELL = '/bin/sh'
+    let buf = s:StartHarness(repo, ['stty raw -echo; printf ''READY:''; exec cat -v'], 'READY:')
+    let n = 10
+    let typed = ''
+    for key in ["\<Esc>[96;5u", "\<Esc>[27;5;96~"]
+      for where in ['agent', 'file', 'agent']
+        if where == 'file'
+          call term_sendkeys(buf, ":e a.txt\<CR>")
+          call WaitForAssert({-> assert_notmatch('READY:', s:Screen(buf))}, 5000)
+        endif
+        let n += 1
+        call term_sendkeys(buf, key .. "echo MARK$((" .. n .. "+0))\<CR>")
+        call WaitForAssert({-> assert_match('MARK' .. n, s:Screen(buf))}, 5000)
+        call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 5000)
+
+        call term_sendkeys(buf, key)
+        call WaitForAssert({-> assert_notmatch('MARK', s:Screen(buf))}, 5000)
+        call WaitForAssert({-> assert_match('Standard Mode', s:Screen(buf))}, 5000)
+        call WaitForAssert({-> assert_match('READY:' .. typed .. '\_s', s:Screen(buf))}, 5000)
+        " The cursor is in the Agent: "i" types there.
+        call s:EnterInput(buf)
+        call term_sendkeys(buf, 'x')
+        let typed ..= 'x'
+        call WaitForAssert({-> assert_match('READY:' .. typed .. '\_s', s:Screen(buf))}, 5000)
+        call s:LeaveInput(buf)
+      endfor
+    endfor
+
+    " The same shell is back, with what was typed there.
+    call term_sendkeys(buf, "\<Esc>[96;5u")
+    call WaitForAssert({-> assert_match('MARK' .. n, s:Screen(buf))}, 5000)
+    call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 5000)
+    for leave in ["\<C-]>", "\<Esc>[27;5u"]
+      let n += 1
+      call term_sendkeys(buf, leave .. "\<Esc>[96;5uecho MARK$((" .. n .. "+0))\<CR>")
+      call WaitForAssert({-> assert_match('MARK' .. n, s:Screen(buf))}, 5000)
+      call WaitForAssert({-> assert_match('Input Mode', s:Screen(buf))}, 5000)
+    endfor
   finally
     let $SHELL = save_shell
     call s:Stop(buf, repo)

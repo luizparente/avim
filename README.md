@@ -51,7 +51,7 @@ other Vim keys are unchanged.
 | ----------------------------- | ---------------------------------------------------------------- |
 | `Tab` / `Shift+Tab`           | next panel / next Main Panel tab                                 |
 | `Space` `d` `f` `t` `m`       | go to the Diff Explorer, File Explorer, Terminal, Main Panel     |
-| ``Ctrl+` ``                   | type in the Built-In Terminal, shows it when it is hidden; also while typing in the agent or a file |
+| ``Ctrl+` ``                   | type in the Built-In Terminal, shows it when it is hidden; also while typing in the agent or a file. While typing in the terminal: hide it and go to the agent |
 | `Space` `c` or `Ctrl+Shift+C` | open the Commit Dialog                                           |
 | `Space` `l` or `:lookup {text}` | look up a literal substring in project file contents              |
 | `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |

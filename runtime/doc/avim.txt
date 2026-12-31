@@ -159,14 +159,17 @@ This one works in Standard Mode, in Insert, Visual and Select mode, and while
 you type in the agent:
 
 	CTRL-`		Type in the Built-In Terminal: go there, in Input
-			Mode.  It is shown first when it is hidden.  When you
-			are typing there already nothing changes, the key
-			never hides it, use <Space>t for that.
+			Mode.  It is shown first when it is hidden.
+			When you are typing there already it is hidden, and
+			the cursor goes to the Agent, in Standard Mode.  When
+			a file is shown in the Main Panel, the Agent is shown
+			instead, the file stays open in its tab.
 
 It needs a terminal that tells Vim about the key, like the ones listed at
 |avim-shift-escape|.  Many others send the same for it as for CTRL-Space and
 CTRL-@.  Then it works in Normal and Visual mode only: in Insert mode that is
-|i_CTRL-@|, and an agent gets it as before, leave it with CTRL-] first.  It is
+|i_CTRL-@|, and an agent or the shell gets it as before, leave it with CTRL-]
+first.  So there it does not hide the terminal, use <Space>t for that.  It is
 not used at all when |g:avim_leave_key| or |g:avim_commit_key| has <C-Space>.
 A mapping of your own for CTRL-` is not replaced.
 

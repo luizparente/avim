@@ -385,7 +385,8 @@ func Test_avim_terminal_toggle_keeps_focus()
 endfunc
 
 " CTRL-` types in the Built-In Terminal: from every panel and mode, with the
-" terminal hidden or shown.  It never hides the terminal.
+" terminal hidden or shown.  Only while typing there it hides the terminal, see
+" Test_avim_terminal_key_hides().
 func Test_avim_terminal_key()
   call writefile(['alpha beta'], 'Xavim-key.txt', 'D')
   call avim#Setup()
@@ -394,9 +395,9 @@ func Test_avim_terminal_key()
   let termbuf = winbufnr(panels.term)
 
   for hidden in [0, 1]
-    for where in ['diff', 'files', 'agent', 'agent job', 'insert', 'visual', 'select', 'term', 'term job']
+    for where in ['diff', 'files', 'agent', 'agent job', 'insert', 'visual', 'select', 'term']
       let msg = where .. ' ' .. hidden
-      if where =~ '^term'
+      if where == 'term'
         if hidden
           continue
         endif
@@ -445,6 +446,41 @@ func Test_avim_terminal_key()
   call avim#GotoView('diff')
   call feedkeys("\<C-@>", 'xt')
   call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()])
+endfunc
+
+" CTRL-` while typing in the Built-In Terminal hides it and goes to the Agent, in
+" Standard Mode, also when a file is shown.  The shell keeps running.
+func Test_avim_terminal_key_hides()
+  call writefile(['alpha beta'], 'Xavim-key.txt', 'D')
+  call avim#Setup()
+  let panels = s:Panels()
+  let agent = winbufnr(panels.main)
+  let termbuf = winbufnr(panels.term)
+
+  for where in ['agent', 'file', 'changed file']
+    if where != 'agent'
+      call avim#OpenFile('Xavim-key.txt')
+      if where == 'changed file'
+        call setline(1, 'changed')
+      endif
+    endif
+    call avim#Goto('term')
+    call feedkeys('', 'xt')
+    call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()], where)
+    call feedkeys("i\<C-`>", 'xt')
+    call assert_equal([], win_findbuf(termbuf), where)
+    call assert_equal([panels.main, agent], [win_getid(), bufnr()], where)
+    call assert_match('normal', term_getstatus(agent), where)
+    call assert_equal('running', term_getstatus(termbuf), where)
+
+    " And back again, the same shell.
+    call feedkeys("\<C-`>", 'xt')
+    call assert_equal([termbuf, 'term'], [bufnr(), s:Panel()], where)
+    call assert_equal('running', term_getstatus(agent), where)
+  endfor
+  call assert_equal(['changed'], getbufline('Xavim-key.txt', 1, '$'))
+  call assert_equal(['alpha beta'], readfile('Xavim-key.txt'))
+  call setbufvar('Xavim-key.txt', '&modified', 0)
 endfunc
 
 " The mappings of the user stay, and a key that was chosen for something else.

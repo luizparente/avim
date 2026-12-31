@@ -1898,7 +1898,8 @@ static const struct
 #define KMOD_CTRL  4
 
 /* Keys that leave Input Mode, besides the ones that always do.  The second
- * list has keys that the editor gets then: they open the Commit Dialog. */
+ * list has keys that the editor gets then: they open the Commit Dialog, and
+ * CTRL-` goes to the Built-In Terminal or hides it. */
 #define USER_KEYS 16
 typedef struct
 {
@@ -2258,6 +2259,10 @@ route_keys(int late)
         }
         if (got > 0 && has_key(&editor_keys, code, mod))
         {
+            /* CTRL-` hides the shell, but only when it was typed in Input
+             * Mode.  The editor cannot tell once that mode is left. */
+            if (p == shell_panel && code == '`' && mod == KMOD_CTRL)
+                send_editor("TERMKEY\n");
             leave_input(p);
             queue_editor(s, len);
             continue;

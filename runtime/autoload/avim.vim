@@ -506,6 +506,8 @@ var comp_ch: channel = null_channel
 var comp_agent = 0
 var helper_input = false
 var shell_input = false
+# CTRL-` was typed in the shell, and that ended its Input Mode.
+var shell_left_by_key = false
 var agent_mode_ok = false
 var shell_mode_ok = false
 var agent_entering = false
@@ -716,6 +718,7 @@ def CompFocus()
   endif
   if HelperShellBuf()
     if panel != 'term'
+      shell_left_by_key = false
       shell_entering = false
       if shell_input
         shell_input = false
@@ -793,6 +796,9 @@ def OnCompMsg(ch: channel, msg: string)
     endif
     RedrawStatus()
     SyncCursor()
+  elseif msg == 'TERMKEY'
+    # LEAVESHELL comes right after this.
+    shell_left_by_key = true
   elseif msg == 'LEAVESHELL'
     shell_input = false
     shell_mode_sent = 'standard'
@@ -1078,6 +1084,7 @@ def EnterShellInput()
   endif
   shell_mode_sent = 'input'
   shell_input = true
+  shell_left_by_key = false
   shell_entering = false
   setbufvar(term_buf, 'avim_helper_input', 1)
   DrainTypedKeys(true)
@@ -1916,9 +1923,32 @@ export def Goto(name: string)
   CompFocus()
 enddef
 
+# Whether CTRL-` was typed in the shell that the compositor runs.  The key left
+# Input Mode, and it can get here before the message about that does.
+def TypedInHelperShell(): bool
+  var started = reltime()
+
+  while shell_input && reltimefloat(reltime(started)) < 0.5
+    sleep 1m
+  endwhile
+  var typed = shell_left_by_key || shell_input
+  shell_left_by_key = false
+  return typed
+enddef
+
 # CTRL-`: type in the Built-In Terminal, from anywhere.  Shows it when it is
-# hidden, and never hides it.
-def TypeInTerminal()
+# hidden.  When the user is typing there already it is hidden, and the cursor
+# goes to the Agent, in Standard Mode.  "job" is true when the key was typed in
+# Terminal-Job mode.
+def TypeInTerminal(job: bool = false)
+  if TermIsOpen() && win_getid() == win_ids.term && (job || TypedInHelperShell())
+    ShowBuffer(AgentBuf())
+    HideTerminal()
+    if win_getid() != win_ids.main
+      Goto('main')
+    endif
+    return
+  endif
   # The window that is left may have a terminal that is not a panel.
   ResumeTerminal()
   if TermIsOpen()
@@ -2108,7 +2138,8 @@ def SetupMappings()
   # goes to Normal mode from every mode.
   for mode in ['n', 'x', 's', 'i', 't']
     if maparg('<C-`>', mode) == ''
-      execute mode .. 'noremap <silent> <C-`> <C-\><C-N><ScriptCmd>TypeInTerminal()<CR>'
+      execute mode .. 'noremap <silent> <C-`> <C-\><C-N><ScriptCmd>TypeInTerminal('
+            .. (mode == 't' ? 'true' : '') .. ')<CR>'
     endif
   endfor
   # Many terminals send the same for it as for CTRL-Space and CTRL-@.  Use that

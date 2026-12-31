@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #
-# aVim quick installer for Linux, macOS and Windows shells (Git Bash, MSYS2,
-# Cygwin).
+# aVim quick installer for Linux and macOS.
 #
 # Downloads the aVim source from GitHub to a temporary folder, builds and
 # installs it there like scripts/install/install.sh does, sets up your shell
@@ -16,8 +15,7 @@
 #   curl -fsSL <url> | bash -s -- --prefix ~/tools/avim --no-deps
 #
 # The system is detected by install.sh, which this script runs after the
-# download: Linux and macOS are built right here, on Windows shells it hands
-# over to install.ps1.
+# download.
 #
 # Environment variables:
 #   AVIM_REPO      GitHub repository to download (default: luizparente/avim)

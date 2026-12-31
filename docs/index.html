@@ -525,10 +525,8 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <div class="quick">
         <div class="tabs" role="tablist" aria-label="Quick install">
           <button type="button" role="tab" id="t-qu" aria-controls="p-qu" aria-selected="true">Linux · macOS</button>
-          <!-- Windows, not available for now: <button type="button" role="tab" id="t-qw" aria-controls="p-qw" aria-selected="false" tabindex="-1">Windows</button> -->
         </div>
         <div class="box" role="tabpanel" id="p-qu" aria-labelledby="t-qu"><p class="where">in any terminal</p><pre><span class="p" aria-hidden="true">$ </span><code>curl -fsSL https:/<wbr>/<wbr>raw.githubusercontent.com/<wbr>luizparente/<wbr>avim/<wbr>master/<wbr>scripts/<wbr>quick_install/<wbr>quick_install.sh | bash</code></pre><button type="button" class="copy" data-copy="#p-qu code">Copy</button></div>
-        <!-- Windows, not available for now: <div class="box" role="tabpanel" id="p-qw" aria-labelledby="t-qw" hidden><p class="where">in PowerShell (experimental)</p><pre><span class="p" aria-hidden="true">&gt; </span><code>irm https:/<wbr>/<wbr>raw.githubusercontent.com/<wbr>luizparente/<wbr>avim/<wbr>master/<wbr>scripts/<wbr>quick_install/<wbr>quick_install.ps1 | iex</code></pre><button type="button" class="copy" data-copy="#p-qw code">Copy</button></div> -->
       </div>
       <p class="say-note">Downloads aVim, builds it from source and installs it in <code>~/.avim</code>, then open a new terminal and type <code>avim</code>. Or build it yourself, below. More in <a href="https://github.com/luizparente/avim/blob/master/src/INSTALL">src/INSTALL</a>.</p>
       <details class="hand">
@@ -610,9 +608,10 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <p class="sub sess-more" data-reveal style="--d:.18s">The ribbon takes the color of the session on screen. Session 1 keeps the green. It is the directory you started in, and it is never removed. A crash stays in that process, and the worktree stays on disk.</p>
       <ul class="sess-keys" data-reveal style="--d:.24s">
         <li><span class="sess-k"><code>:newsession</code></span><p>Asks for a name, which is the session&#8217;s new git branch, then starts it in its own worktree. No key creates one.</p></li>
-        <li><span class="sess-k"><kbd>Space</kbd><kbd>w</kbd></span><p>Every running session, with a cell of its color. Enter attaches it.</p></li>
+        <li><span class="sess-k"><kbd>Space</kbd><kbd>w</kbd></span><p>Every running session, with its added and deleted lines and a mark for its agent: working, needs a look, or none. Enter attaches it.</p></li>
         <li><span class="sess-k"><kbd>[</kbd><kbd>w</kbd><kbd>]</kbd><kbd>w</kbd></span><p>The previous or the next. The ones you leave keep running.</p></li>
-        <li><span class="sess-k"><code>:closesession</code></span><p>Asks first. Yes removes that worktree. A crash or a closed terminal leaves it on disk, and the next start asks whether to restore it. Session 1 stays.</p></li>
+        <li><span class="sess-k"><code>:closesession</code></span><p>Asks first. Yes removes that worktree and its branch. Session 1 stays.</p></li>
+        <li><span class="sess-k"><kbd>Space</kbd><kbd>q</kbd></span><p>Quits all of them, and keeps the worktrees for later unless you uncheck that. The next start offers to restore them, also after a crash or a closed terminal.</p></li>
       </ul>
     </div>
     <figure class="sess-graph" data-reveal style="--d:.16s">
@@ -652,7 +651,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <article class="leaf"><p class="leaf-k">Space d</p><h3 class="leaf-name">Diff Explorer</h3><p class="leaf-text">A tree of everything that changed, on the left, with the status and the lines added and deleted for each file.</p></article>
       <article class="leaf"><p class="leaf-k">Space f</p><h3 class="leaf-name">File Explorer</h3><p class="leaf-text">Every file and directory of the project, for traditional browsing. It takes the place of the Diff Explorer, and Space d brings that back.</p></article>
       <article class="leaf"><p class="leaf-k">Space m · Shift+Tab</p><h3 class="leaf-name">Main Panel</h3><p class="leaf-text">Tabs: the Agent first, then every file you open, with its changes shown inline.</p></article>
-      <article class="leaf"><p class="leaf-k">Space t</p><h3 class="leaf-name">Terminal</h3><p class="leaf-text">A built-in terminal at the bottom. Esc stops the typing, so the panel keys work again.</p></article>
+      <article class="leaf"><p class="leaf-k">Ctrl+` · Space t</p><h3 class="leaf-name">Terminal</h3><p class="leaf-text">A built-in terminal at the bottom. Ctrl+` goes there to type, Space t hides or shows it. Esc stops the typing, so the panel keys work again.</p></article>
     </div>
   </div>
 </section>
@@ -668,7 +667,8 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
     <caption class="sr-only">Keys that aVim adds to Vim</caption>
     <tbody>
       <tr><th scope="row"><kbd>Tab</kbd><kbd>Shift+Tab</kbd></th><td>Next panel, and next tab in the Main Panel.</td></tr>
-      <tr><th scope="row"><kbd>Space</kbd> <kbd>d</kbd> <kbd>f</kbd> <kbd>t</kbd> <kbd>m</kbd></th><td>Go to the Diff Explorer, the File Explorer, the Built-In Terminal or the Main Panel.</td></tr>
+      <tr><th scope="row"><kbd>Space</kbd> <kbd>d</kbd> <kbd>f</kbd> <kbd>m</kbd></th><td>Go to the Diff Explorer, the File Explorer or the Main Panel.</td></tr>
+      <tr><th scope="row"><kbd>Space</kbd> <kbd>t</kbd></th><td>Hide or show the Built-In Terminal. Its shell keeps running.</td></tr>
       <tr><th scope="row"><kbd>Ctrl+`</kbd></th><td>Type in the Built-In Terminal, and show it when it is hidden. Also while you type in the agent or in a file. While you type in the terminal it hides it and goes to the agent.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>c</kbd><kbd>Ctrl+Shift+C</kbd></th><td>Open the Commit Dialog.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>l</kbd> or <code>:lookup {text}</code></th><td>Look up a literal substring in project file contents.</td></tr>
@@ -678,6 +678,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><kbd>Space</kbd> <kbd>a</kbd></th><td>Go to the next session whose agent stopped and needs a look.</td></tr>
       <tr><th scope="row"><code>:settings</code></th><td>Choose the harness, the explorer and the terminal that aVim starts with.</td></tr>
       <tr><th scope="row"><code>:newsession</code></th><td>Name a new session and start it in a git worktree on a branch of that name.</td></tr>
+      <tr><th scope="row"><code>:closesession</code></th><td>Close this session and remove its worktree and branch. Asks first.</td></tr>
       <tr><th scope="row"><kbd>Ctrl+]</kbd><kbd>Ctrl+Esc</kbd><kbd>Shift+Esc</kbd></th><td>In a terminal panel: leave the job, so the keys above work again.</td></tr>
       <tr><th scope="row"><kbd>Esc</kbd></th><td>In the Built-In Terminal: stop typing.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>n</kbd></th><td>Open a new empty file. Saving it asks for the name.</td></tr>
@@ -685,7 +686,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><kbd>Space</kbd> <kbd>r</kbd></th><td>In the File Explorer: rename a file or directory where its name is. Enter renames, Esc cancels.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>Del</kbd></th><td>In the File Explorer: delete a file, or a directory with all that is in it. Asks first. On macOS, <kbd>Space</kbd> <kbd>Backspace</kbd> too.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>x</kbd></th><td>Close the file tab that is shown. Asks what to do with unsaved changes.</td></tr>
-      <tr><th scope="row"><kbd>Space</kbd> <kbd>q</kbd></th><td>Quit aVim. Asks first, and what to do with unsaved changes.</td></tr>
+      <tr><th scope="row"><kbd>Space</kbd> <kbd>q</kbd></th><td>Quit aVim. Asks first, what to do with unsaved changes, and whether to keep the sessions for later.</td></tr>
       <tr><th scope="row"><kbd>Shift+Arrows</kbd></th><td>Jump to the next or previous change in a file.</td></tr>
       <tr><th scope="row"><kbd>u</kbd></th><td>On a change in a file: put back the last commit's lines, asks first. Elsewhere it is Vim's undo.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>r</kbd></th><td>On a line of a file: write a comment for the agent, or change it. Comment on as many files as you like, then send all of them at once.</td></tr>
@@ -704,6 +705,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><code>g:avim_commit_key</code></th><td>Extra key or keys that open the Commit Dialog.</td></tr>
       <tr><th scope="row"><code>g:avim_leave_key</code></th><td>Extra key or keys that leave the job in a terminal panel.</td></tr>
       <tr><th scope="row"><code>g:avim_icons</code></th><td><code>'plain'</code> for markers that work in any font, instead of Nerd Font icons.</td></tr>
+      <tr><th scope="row"><code>g:avim_termguicolors</code></th><td><code>'on'</code> or <code>'off'</code> for 24-bit colors. <code>'auto'</code>, the default, detects them.</td></tr>
     </tbody>
   </table>
   <p class="spec-note" data-reveal><code>:settings</code> opens a dialog for the first three. The installer makes <code>~/.avimrc</code>. If you had a <code>~/.vimrc</code>, the new file loads it. Without a <code>~/.avimrc</code>, aVim reads <code>~/.vimrc</code> like Vim does.</p>
@@ -720,7 +722,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
   <div class="faq-list" data-reveal>
     <details class="faq-item"><summary>Is it still Vim?</summary><p>Yes. aVim is a fork of Vim 9.2.1514. Every Vim key, command, option and plugin still works, and scripts keep seeing the Vim version. aVim adds the layout and the keys listed above.</p></details>
     <details class="faq-item"><summary>Which agents does it run?</summary><p>Claude, Copilot or any command. The Agent tab asks when aVim starts. Choose one with <code>:settings</code> to skip the question.</p></details>
-    <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Yes. <code>:newsession</code> asks for a name and starts another aVim in its own git worktree, on a new branch of that name, with its own agent and terminal. <code>Space w</code> lists them, and <code>[w</code> and <code>]w</code> move between them. Session 1 keeps the green ribbon. Each later session takes a different color. Closing a session or quitting it asks before discarding that worktree. Yes removes it. A crash, a closed terminal, or a killed process leaves later sessions on disk. The next start asks whether to restore them. No then removes those later worktrees. Session 1 is never removed.</p></details>
+    <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Yes. <code>:newsession</code> asks for a name and starts another aVim in its own git worktree, on a new branch of that name, with its own agent and terminal. <code>Space w</code> lists them, and <code>[w</code> and <code>]w</code> move between them. Session 1 keeps the green ribbon. Each later session takes a different color. <code>:closesession</code> asks before it removes that worktree and its branch. <code>Space q</code> quits them all and keeps them for later, unless you uncheck that. A crash, a closed terminal, or a killed process leaves later sessions on disk too. The next start offers to restore them, keep them for later, or delete them, which asks once more. Session 1 is never removed.</p></details>
     <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels stay where they are, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
     <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
     <details class="faq-item"><summary>How do I update it?</summary><p>Type <code>:updatefromsource</code> in aVim and press Y. It builds the newest source of the master branch, installs it over the old version and starts aVim again with your files. If the build fails, the old version stays. Linux and macOS only.</p></details>

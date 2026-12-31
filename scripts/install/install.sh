@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# aVim installer for Linux, macOS and Windows shells (Git Bash, MSYS2, Cygwin).
+# aVim installer for Linux and macOS.
 #
 # Builds aVim from the source tree this script is part of and installs it in a
 # directory of its own (default: ~/.avim), then puts that directory on the PATH
@@ -13,7 +13,6 @@
 #            dnf, yum, pacman, zypper, apk or xbps).  This asks for sudo.
 #   macOS    installs the Command Line Tools (not the full Xcode) when there is
 #            no compiler yet.
-#   Windows  hands over to install.ps1 (Git Bash, MSYS2, Cygwin).
 # Nothing has to be installed beforehand.  The build tools stay installed when
 # aVim is removed.
 #
@@ -38,8 +37,6 @@ PREFIX="${AVIM_PREFIX:-$HOME/.avim}"
 INSTALL_DEPS=1
 SET_PATH=1
 JOBS=""
-PREFIX_GIVEN=0
-ARGS_FOR_PS=()
 
 MARK_BEGIN='# >>> avim >>>'
 MARK_END='# <<< avim <<<'
@@ -55,8 +52,8 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix)  [ $# -ge 2 ] || die "--prefix needs a directory"; PREFIX="$2"; PREFIX_GIVEN=1; shift 2 ;;
-        --prefix=*) PREFIX="${1#--prefix=}"; PREFIX_GIVEN=1; shift ;;
+        --prefix)  [ $# -ge 2 ] || die "--prefix needs a directory"; PREFIX="$2"; shift 2 ;;
+        --prefix=*) PREFIX="${1#--prefix=}"; shift ;;
         --no-deps) INSTALL_DEPS=0; shift ;;
         --no-path) SET_PATH=0; shift ;;
         --jobs)    [ $# -ge 2 ] || die "--jobs needs a number"; JOBS="$2"; shift 2 ;;
@@ -71,17 +68,7 @@ done
 detect_platform
 case "$PLATFORM" in
     linux|macos) ;;
-    windows)
-        # Git Bash, MSYS2 or Cygwin: the Windows build is made by install.ps1.
-        ps_args=()
-        [ "$PREFIX_GIVEN" -eq 0 ] || ps_args+=(-Prefix "$(cygpath -w "$PREFIX")")
-        [ "$INSTALL_DEPS" -eq 1 ] || ps_args+=(-NoDeps)
-        [ "$SET_PATH" -eq 1 ] || ps_args+=(-NoPath)
-        [ -z "$JOBS" ] || ps_args+=(-Jobs "$JOBS")
-        printf 'Detected %s: handing over to install.ps1\n' "$OS_NAME"
-        delegate_to_powershell "$SCRIPT_DIR/install.ps1" ${ps_args[@]+"${ps_args[@]}"}
-        ;;
-    *) die "$OS_NAME is not supported.  aVim can be built on Linux, macOS and Windows" ;;
+    *) die "$OS_NAME is not supported.  aVim can be installed on Linux and macOS" ;;
 esac
 
 # ---------------------------------------------------------------- the source

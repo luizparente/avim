@@ -1,51 +1,33 @@
-" The Windows scripts must parse: one syntax error and nothing is installed.
-func Test_windows_scripts_parse()
-  let files = glob('../../scripts/*/*.ps1', 0, 1)
-  call assert_true(len(files) >= 4)
-
-  " "$name:" is read as a variable on a drive, like "$env:PATH", and is a parse
-  " error when no name follows.  This is checked without PowerShell too.
-  let pat = '\c\$\%(\%(env\|script\|global\|local\|private\|using\):\)\@!\h\w*:\%([^:A-Za-z0-9_?{]\|$\)'
-  for file in files
-    call assert_equal([], filter(readfile(file), 'v:val =~ pat'), file)
-  endfor
-
-  let shell = executable('pwsh') ? 'pwsh' : executable('powershell') ? 'powershell' : ''
-  if shell == ''
-    return
-  endif
+" The installer is for Linux and macOS, a Windows shell is told so.
+func Test_installer_platform()
+  CheckUnix
+  CheckExecutable bash
   call writefile([
-        \ 'foreach ($f in Get-ChildItem ../../scripts/*/*.ps1) {',
-        \ '  $errors = $null',
-        \ '  [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null',
-        \ '  foreach ($e in $errors) { "{0}:{1}: {2}" -f $f.Name, $e.Extent.StartLineNumber, $e.Message }',
-        \ '}'], 'Xparse.ps1', 'D')
-  let out = system(shell .. ' -NoProfile -ExecutionPolicy Bypass -File Xparse.ps1')
-  call assert_equal(0, v:shell_error, out)
-  call assert_equal('', trim(out))
+        \ 'uname() { echo "$KERNEL"; }',
+        \ '. ../../scripts/lib/common.sh',
+        \ 'detect_platform',
+        \ 'echo "$PLATFORM: $OS_NAME"',
+        \ ], 'Xplatform.sh', 'D')
+  for kernel in ['MINGW64_NT-10.0', 'MSYS_NT-10.0', 'CYGWIN_NT-10.0']
+    call assert_equal('unsupported: Windows (from a ' .. kernel .. ' shell)',
+          \ trim(system('KERNEL=' .. kernel .. ' bash Xplatform.sh')))
+  endfor
+  call assert_match('^linux: ', system('KERNEL=Linux bash Xplatform.sh'))
+  call assert_match('^macos: ', system('KERNEL=Darwin bash Xplatform.sh'))
 endfunc
 
 " Run the part of the installer that makes ~/.avimrc, with "home" for the home
 " directory.  Returns what it printed.
 func s:SetupAvimrc(home)
-  if has('win32')
-    call writefile([
-          \ '$env:HOME = "' .. a:home .. '"; $env:VIM = ""; $env:VIMINIT = ""; $env:AVIMINIT = ""',
-          \ '. ../../scripts/lib/common.ps1',
-          \ 'Install-Avimrc ../../runtime/avimrc_template.vim "' .. a:home .. '"',
-          \ ], 'Xsetup.ps1', 'D')
-    let out = system('powershell -NoProfile -ExecutionPolicy Bypass -File Xsetup.ps1')
-  else
-    call writefile([
-          \ 'set -euo pipefail',
-          \ 'export HOME="' .. a:home .. '"',
-          \ 'unset VIMINIT AVIMINIT XDG_CONFIG_HOME',
-          \ '[ -z "${1:-}" ] || export "$1"',
-          \ '. ../../scripts/lib/common.sh',
-          \ 'setup_avimrc ../../runtime/avimrc_template.vim',
-          \ ], 'Xsetup.sh', 'D')
-    let out = system('bash Xsetup.sh ' .. get(g:, 'setup_env', ''))
-  endif
+  call writefile([
+        \ 'set -euo pipefail',
+        \ 'export HOME="' .. a:home .. '"',
+        \ 'unset VIMINIT AVIMINIT XDG_CONFIG_HOME',
+        \ '[ -z "${1:-}" ] || export "$1"',
+        \ '. ../../scripts/lib/common.sh',
+        \ 'setup_avimrc ../../runtime/avimrc_template.vim',
+        \ ], 'Xsetup.sh', 'D')
+  let out = system('bash Xsetup.sh ' .. get(g:, 'setup_env', ''))
   call assert_equal(0, v:shell_error, out)
   return out
 endfunc
@@ -71,16 +53,13 @@ endfunc
 
 " The installer makes ~/.avimrc, which loads the vimrc that was used before.
 func Test_installer_avimrc()
-  if has('win32')
-    CheckExecutable powershell
-  else
-    CheckExecutable bash
-  endif
+  CheckUnix
+  CheckExecutable bash
   call mkdir('Xinsthome', 'pR')
-  let home = fnamemodify('Xinsthome', ':p')->substitute('[\\/]$', '', '')
+  let home = fnamemodify('Xinsthome', ':p')->substitute('/$', '', '')
   let avimrc = home .. '/.avimrc'
-  let vimrc = has('win32') ? '_vimrc' : '.vimrc'
-  let vimdir = home .. (has('win32') ? '/vimfiles' : '/.vim')
+  let vimrc = '.vimrc'
+  let vimdir = home .. '/.vim'
 
   " No vimrc: the defaults of Vim are used, like without ~/.avimrc.
   call assert_match('Wrote .*avimrc', s:SetupAvimrc(home))

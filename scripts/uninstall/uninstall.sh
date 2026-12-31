@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# aVim uninstaller for Linux, macOS and Windows shells (Git Bash, MSYS2, Cygwin).
+# aVim uninstaller for Linux and macOS.
 #
 # Removes what scripts/install/install.sh (or quick_install.sh) set up: the
 # install directory (default: ~/.avim) and the AVIM_HOME and PATH lines the
 # installer added to your shell startup files.  A progress bar shows how far it
-# is.  On Windows shells it hands over to uninstall.ps1.
+# is.
 #
 # It does not remove the build tools that were installed for the build (the
 # compiler, make, ncurses), and it leaves your own files alone: ~/.avimrc,
@@ -50,13 +50,6 @@ done
 detect_platform
 case "$PLATFORM" in
     linux|macos) ;;
-    windows)
-        ps_args=()
-        [ -z "$PREFIX" ] || ps_args+=(-Prefix "$(cygpath -w "$PREFIX")")
-        [ "$ASSUME_YES" -eq 0 ] || ps_args+=(-Yes)
-        printf 'Detected %s: handing over to uninstall.ps1\n' "$OS_NAME"
-        delegate_to_powershell "$SCRIPT_DIR/uninstall.ps1" ${ps_args[@]+"${ps_args[@]}"}
-        ;;
     *) die "$OS_NAME is not supported" ;;
 esac
 

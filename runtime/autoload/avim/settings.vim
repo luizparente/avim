@@ -201,7 +201,7 @@ enddef
 
 # The vimrc that is used while there is no ~/.avimrc, as a line for ":source",
 # '' for none.  In the order in which main.c looks for them.  avimrc_base() in
-# scripts/lib/common.sh and Get-AvimrcBase in common.ps1 do the same.
+# scripts/lib/common.sh does the same.
 def OldVimrc(): string
   var names: list<string> = has('win32')
         ? ['~/_vimrc', '~/.vimrc', '~/vimfiles/vimrc', '$VIM/_vimrc', '$VIM/.vimrc',

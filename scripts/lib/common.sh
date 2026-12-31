@@ -144,8 +144,8 @@ run_step() {
 
 # ------------------------------------------------------ operating system
 
-# Sets PLATFORM (linux, macos, windows or unsupported), OS_NAME, ARCH, WSL and,
-# on Linux, PKG_MGR.
+# Sets PLATFORM (linux, macos or unsupported), OS_NAME, ARCH, WSL and, on Linux,
+# PKG_MGR.
 detect_platform() {
     local kernel pm
     kernel="$(uname -s 2>/dev/null || echo unknown)"
@@ -169,7 +169,7 @@ detect_platform() {
             OS_NAME="macOS $(sw_vers -productVersion 2>/dev/null || true)"
             ;;
         MINGW*|MSYS*|CYGWIN*)
-            PLATFORM=windows
+            PLATFORM=unsupported
             OS_NAME="Windows (from a $kernel shell)"
             ;;
         *)
@@ -178,22 +178,10 @@ detect_platform() {
     esac
 }
 
-# Hand the work to a PowerShell script, for Git Bash, MSYS2 and Cygwin on Windows.
-# delegate_to_powershell SCRIPT.ps1 ARGS...   (paths in ARGS must be Windows paths)
-delegate_to_powershell() {
-    local ps1="$1" ps win
-    shift
-    ps="$(command -v powershell.exe || command -v pwsh.exe || true)"
-    [ -n "$ps" ] || die "PowerShell was not found.  Run the .ps1 script from PowerShell instead."
-    command -v cygpath >/dev/null 2>&1 || die "cygpath was not found, cannot hand over to PowerShell"
-    win="$(cygpath -w "$ps1")"
-    exec "$ps" -NoProfile -ExecutionPolicy Bypass -File "$win" "$@"
-}
-
 describe_platform() {
     log "Detected $OS_NAME ($ARCH)"
     if [ "$WSL" -eq 1 ]; then
-        warn "this is WSL: aVim is built for Linux inside it.  For the Windows version run install.ps1 from PowerShell"
+        warn "this is WSL: aVim is built for Linux inside it"
     fi
 }
 

@@ -50,19 +50,25 @@ other Vim keys are unchanged.
 | Key                           | Action                                                           |
 | ----------------------------- | ---------------------------------------------------------------- |
 | `Tab` / `Shift+Tab`           | next panel / next Main Panel tab                                 |
-| `Space` `d` `f` `t` `m`       | go to the Diff Explorer, File Explorer, Terminal, Main Panel     |
+| `Space` `d` `f` `m`           | go to the Diff Explorer, File Explorer, Main Panel               |
+| `Space` `t`                   | hide or show the Built-In Terminal, its shell keeps running      |
 | ``Ctrl+` ``                   | type in the Built-In Terminal, shows it when it is hidden; also while typing in the agent or a file. While typing in the terminal: hide it and go to the agent |
 | `Space` `c` or `Ctrl+Shift+C` | open the Commit Dialog                                           |
 | `Space` `l` or `:lookup {text}` | look up a literal substring in project file contents              |
 | `Space` `o` or `:fsearch {name}` | search for a literal substring in project filenames               |
 | `Ctrl+]`, `Ctrl+Esc` or `Shift+Esc` | in a terminal panel: leave the job, so the keys above work again |
 | `Esc`                         | in the Built-In Terminal: leave typing                           |
+| `:newsession`                 | name a new session and start it, see [Sessions](#sessions)       |
+| `:closesession`               | close this session and remove its worktree, asks first           |
+| `Space` `w`                   | go to the Session Explorer, `Enter` switches to a session        |
+| `[` `w` / `]` `w`             | show the previous / next session                                 |
 | `Space` `a`                   | show the next session whose agent stopped and needs a look       |
 | `Space` `n`                   | open a new empty file, "Untitled"                                |
+| `Space` `r`                   | in the File Explorer: rename a file or directory where its name is |
 | `Space` `Del`                 | in the File Explorer: delete a file or directory, asks first (macOS: also `Space` `Backspace`) |
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
-| `Space` `q`                   | quit aVim, asks first                                            |
+| `Space` `q`                   | quit aVim, asks first; sessions can be kept for later            |
 | `:settings`                   | choose the harness, explorer and terminal that aVim starts with  |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `u`                           | on a change in a file: undo it, asks first (elsewhere: Vim's undo) |
@@ -73,13 +79,28 @@ Some terminals send `Ctrl+Shift+C` as `Ctrl+C`, and `Ctrl+Esc` or `Shift+Esc`
 as `Esc`; the other keys of the rows above always work, except that some send
 ``Ctrl+` `` as `Ctrl+Space`, then it works in Normal and Visual mode only.  To use keys of your own, see below.
 
+## Sessions
+
+Run a session for each task. Each one is an aVim of its own, with its own panels,
+agent and terminal, in its own git worktree on its own branch. The others keep
+working while you look at one of them.
+
+`:newsession` asks for a name, which is also the name of the new branch. The
+**Session Explorer** (`Space` `w`) lists the running sessions, with the lines each
+one added and deleted and what its agent does: `»` it works, `●` it stopped and
+needs a look, `○` no agent runs. `Space` `a` goes to the next one that needs a look.
+
+`:closesession` removes the worktree and the branch of the session, after asking.
+Session 1 is the directory you started in, and is never removed. When you quit
+with `Space` `q`, the sessions are kept for later unless you uncheck that. The next
+time aVim starts there it offers to restore them, also after a crash.
+
 ## Settings
 
-Put them in `~/.avimrc`, the settings file of aVim (the same name on Windows, in
-your home folder). The installer makes it, and never changes one that is there.
-If you had a `~/.vimrc`, the new file loads it; remove those lines to keep aVim
-apart from Vim. When there is no `~/.avimrc`, aVim reads `~/.vimrc` like Vim does,
-and makes the file.
+Put them in `~/.avimrc`, the settings file of aVim. The installer makes it, and
+never changes one that is there. If you had a `~/.vimrc`, the new file loads it;
+remove those lines to keep aVim apart from Vim. When there is no `~/.avimrc`, aVim
+reads `~/.vimrc` like Vim does, and makes the file.
 
 Type `:settings` to choose what aVim starts with: the harness, which explorer is
 shown, and whether the terminal is. It writes the first three of these for you.
@@ -92,6 +113,7 @@ shown, and whether the terminal is. It writes the first three of these for you.
 | `g:avim_commit_key` | extra key(s) that open the Commit Dialog                                |
 | `g:avim_leave_key`  | extra key(s) that leave the job in a terminal panel                     |
 | `g:avim_icons`      | `'plain'` for markers that work in any font, instead of Nerd Font icons |
+| `g:avim_termguicolors` | `'on'` or `'off'` for 24-bit colors; `'auto'`, the default, detects them |
 
 ## Quick install
 
@@ -101,29 +123,19 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_install/quick_install.sh | bash
 ```
 
-Windows, in PowerShell (experimental):
-
-```
-irm https://raw.githubusercontent.com/luizparente/avim/master/scripts/quick_install/quick_install.ps1 | iex
-```
-
 This downloads aVim, installs the build tools when they are missing (on Linux
 it asks for `sudo` for that, on macOS it installs the Command Line Tools, not
-the full Xcode), builds aVim from source and installs it in `~/.avim`
-(`%LOCALAPPDATA%\avim` on Windows). It sets `AVIM_HOME`, adds aVim to your
-`PATH` and makes `~/.avimrc` for your settings, so open a new terminal and type
-`avim`. A progress bar shows how far it is. The scripts detect your system (the Linux package manager, macOS, or a
-Windows shell such as Git Bash) and adapt.
+the full Xcode), builds aVim from source and installs it in `~/.avim`. It sets
+`AVIM_HOME`, adds aVim to your `PATH` and makes `~/.avimrc` for your settings, so
+open a new terminal and type `avim`. A progress bar shows how far it is.
 
 To update later, type `:updatefromsource` (`:ufs`) in aVim and press `Y`.
 It builds the newest source of the master branch, installs it over the old one
 (the old one is kept when that fails) and starts aVim again with your files.
-Linux and macOS only.
 
-Already have the source? Run `scripts/install/install.sh` (or
-`scripts\install\install.ps1`) for the same thing from your copy. To remove
-aVim and its environment variables, run `scripts/uninstall/uninstall.sh` (or
-`scripts\uninstall\uninstall.ps1`). The build tools stay installed.
+Already have the source? Run `scripts/install/install.sh` for the same thing from
+your copy. To remove aVim and its environment variables, run
+`scripts/uninstall/uninstall.sh`. The build tools stay installed.
 
 ## Building
 

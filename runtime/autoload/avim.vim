@@ -2025,6 +2025,53 @@ export def ShowSessions()
   OpenSessions()
 enddef
 
+# Tell the helper of the Agent where the server for another device is, '' when
+# there is none.
+export def Remote(where: string)
+  CompSend('REMOTE ' .. (where == '' ? '0' : where .. ' ' .. avim#session#Id()))
+enddef
+
+# The dialog of the server is about to open.  The keys go to the editor, and not
+# to an agent or a shell.  Returns the panel to go back to.
+export def RemoteBegin(): string
+  if empty(tabs) || win_id2win(get(win_ids, 'diff', 0)) == 0
+    return ''
+  endif
+  if mode() == 't'
+    feedkeys("\<C-\>\<C-N>", 'nx')
+  elseif mode() =~# '^[iR]'
+    stopinsert
+  endif
+  var panel = get(w:, 'avim_panel', '')
+  Goto('diff')
+  return panel
+enddef
+
+# This computer has the sessions again: show what was done meanwhile.
+export def RemoteEnd(panel: string)
+  if panel != '' && win_id2win(get(win_ids, panel, 0)) > 0
+    Goto(panel)
+  endif
+  silent! checktime
+  Refresh()
+  RedrawView('files')
+  RedrawSessions()
+  RedrawTabs()
+enddef
+
+# Start the agent that was chosen on the other device.
+export def RemoteAgent(cmd: string)
+  if AgentRunning() || empty(tabs)
+    return
+  endif
+  var program = matchstr(cmd, '^\s*\zs[^ \t;|&<>()]\+')
+  if !executable(program)
+    avim#session#SendLine('REMOTEERR ' .. program .. ' was not found in $PATH.')
+    return
+  endif
+  StartAgent(cmd)
+enddef
+
 export def RedrawSessions()
   RedrawView('sessions')
 enddef

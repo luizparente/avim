@@ -2470,6 +2470,9 @@ set_popups(char *s)
     }
 }
 
+/* Where the server for another device is, for the helper of the Agent. */
+static char remote_line[160];
+
 /* Bytes that follow a KEYAGENT or KEYSHELL line. */
 static char ed_back[COMP_BUF];
 static int ed_back_need = 0;
@@ -2536,6 +2539,13 @@ handle_editor_line(char *line)
     else if (sscanf(line, "START %d %d%n", &rows, &cols, &used) == 2)
         start_panel(agent_panel, rows, cols,
                 line[used] == ' ' ? line + used + 1 : "");
+    else if (strncmp(line, "REMOTE ", 7) == 0)
+    {
+        /* Also for an agent that is started later. */
+        snprintf(remote_line, sizeof remote_line, "%s\n", line);
+        if (agent_panel->fd != NO_SOCK)
+            comp_write(agent_panel->fd, remote_line, strlen(remote_line));
+    }
     else if (strcmp(line, "STOP") == 0)
         comp_write(agent_panel->fd, "STOP\n", 5);
     else if (strcmp(line, "STOPSHELL") == 0)
@@ -2777,6 +2787,8 @@ read_pending(int idx)
                 /* Nothing of the one before it stays. */
                 p->nrows = p->ncols = 0;
                 send_resize(p);
+                if (p == agent_panel && remote_line[0] != '\0')
+                    comp_write(p->fd, remote_line, strlen(remote_line));
                 read_helper(p);
                 route_keys(0);
                 return;

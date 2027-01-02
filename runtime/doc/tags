@@ -3477,6 +3477,7 @@ $quote	eval.txt	/*$quote*
 :startinsert	insert.txt	/*:startinsert*
 :startr	insert.txt	/*:startr*
 :startreplace	insert.txt	/*:startreplace*
+:startserver	avim.txt	/*:startserver*
 :static	vim9class.txt	/*:static*
 :stj	tagsrch.txt	/*:stj*
 :stjump	tagsrch.txt	/*:stjump*
@@ -6405,6 +6406,7 @@ avim-restore	avim.txt	/*avim-restore*
 avim-save	avim.txt	/*avim-save*
 avim-scrollback	avim.txt	/*avim-scrollback*
 avim-search	avim.txt	/*avim-search*
+avim-server	avim.txt	/*avim-server*
 avim-session-explorer	avim.txt	/*avim-session-explorer*
 avim-session-keys	avim.txt	/*avim-session-keys*
 avim-session-status	avim.txt	/*avim-session-status*
@@ -7921,6 +7923,7 @@ g:avim_explorer	avim.txt	/*g:avim_explorer*
 g:avim_harness	avim.txt	/*g:avim_harness*
 g:avim_icons	avim.txt	/*g:avim_icons*
 g:avim_leave_key	avim.txt	/*g:avim_leave_key*
+g:avim_server_port	avim.txt	/*g:avim_server_port*
 g:avim_termguicolors	avim.txt	/*g:avim_termguicolors*
 g:avim_terminal	avim.txt	/*g:avim_terminal*
 g:avim_update_url	avim.txt	/*g:avim_update_url*

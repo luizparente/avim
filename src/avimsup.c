@@ -32,6 +32,11 @@
  * not written, git says what removing each worktree would lose, the session
  * that was asked shows that, and nothing is removed unless the session
  * whose worktree it is has exited on its own.
+ *
+ * ":startserver" gives the sessions to another device, see avimserver.c.  The
+ * server is one more child, it is only there while it is used.  It gets the
+ * table of the sessions, and asks for what an editor asks for here: a new
+ * session, or to close one.  Every editor shows a dialog meanwhile.
  */
 
 #define _GNU_SOURCE
@@ -39,6 +44,7 @@
 #include "avimsup.h"
 #include "avimcomp.h"
 #include "avimagent.h"
+#include "avimserver.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -229,6 +235,7 @@ typedef struct {
     int		need_table;
     int		need_stale;
     int		need_info;
+    int		need_serve;
     char	err[512];
     size_t	err_len;
 } sup_link_T;
@@ -428,6 +435,24 @@ static int claim_session(const char *path);
 static int owner_alive(const char *path);
 static int path_inside(const char *inner, const char *outer);
 static void report_add(const char *msg);
+
+/* The server for another device. */
+enum {
+    SERVE_OFF = 0,
+    SERVE_START,
+    SERVE_UP,
+    SERVE_FAILED
+};
+
+#define REQ_SERVE	(-1)	/* it asked for a job, not a session */
+
+static int	serve_state;
+static int	serve_view;	/* the session that the other device shows */
+static int	serve_table;	/* the table changed */
+static int	serve_closing[SUP_MAX];	/* sessions to close once they started */
+static char	serve_msg[2048];
+static void serve_build(void);
+static void serve_put(const char *word, const char *msg);
 
 /* Where session "s" keeps its tabs, "" outside a repository. */
     static void
@@ -921,6 +946,7 @@ link_close(sup_link_T *L)
     L->need_table = 0;
     L->need_stale = 0;
     L->need_info = 0;
+    L->need_serve = 0;
     L->err_len = 0;
     L->out_off = L->out_len = 0;
     L->in_len = 0;
@@ -999,6 +1025,18 @@ link_try_send(sup_link_T *L)
 	memcpy(L->out, info_msg, n);
 	L->out_len = n;
 	L->need_info = 0;
+	link_try_send(L);
+	return;
+    }
+    if (L->need_serve)
+    {
+	size_t	n;
+
+	serve_build();
+	n = strlen(serve_msg);
+	memcpy(L->out, serve_msg, n);
+	L->out_len = n;
+	L->need_serve = 0;
 	link_try_send(L);
 	return;
     }
@@ -1086,6 +1124,7 @@ sup_broadcast(void)
 {
     int		i;
 
+    serve_table = 1;
     for (i = 0; i < SUP_LINK; ++i)
 	if (links[i].used && links[i].idx >= 0)
 	    link_want_table(&links[i]);
@@ -1096,6 +1135,10 @@ err_to(int id, const char *msg)
 {
     sup_sess_T	*s = sup_find(id);
 
+    /* The user is at the other device. */
+    serve_put("ERR", msg);
+    if (id == REQ_SERVE)
+	return;
     if (s == NULL)
 	s = sup_find(attached_id);
     if (s != NULL)
@@ -2497,7 +2540,16 @@ finish_job(void)
 		    /* Created or restored, with something to say about it. */
 		    if (done.err[0] != '\0')
 			err_to(done.req_id, done.err);
-		    if (done.kind == JOB_ADD)
+		    if (done.kind == JOB_ADD && done.req_id == REQ_SERVE)
+		    {
+			char	num[16];
+
+			/* Shown on the other device, not here. */
+			snprintf(num, sizeof num, "%d", s->id);
+			sup_broadcast();
+			serve_put("CREATED", num);
+		    }
+		    else if (done.kind == JOB_ADD)
 			sup_attach(s->id, 1);
 		    else
 		    {
@@ -3960,29 +4012,19 @@ cmd_discard(sup_link_T *L)
 	    stale_job(i, JOB_REMOVE);
 }
 
-    static void
-cmd_create(sup_link_T *L, const char *name)
+/* Make session "name" from what is checked out in "s".  Returns why not, NULL
+ * when it is being made. */
+    static const char *
+create_session(const sup_sess_T *s, int req_id, const char *name)
 {
-    sup_sess_T	*s;
     sup_job_T	j;
     const char	*problem;
 
-    if (L->idx < 0 || L->idx >= SUP_MAX)
-	return;
-    s = &sess[L->idx];
-    if (!s->alive)
-	return;
     problem = name_problem(name);
     if (problem != NULL)
-    {
-	link_want_err(L, problem);
-	return;
-    }
+	return problem;
     if (q_count >= SUP_MAX || (job_live && q_count >= SUP_MAX - 1))
-    {
-	link_want_err(L, "aVim: a session is already being created");
-	return;
-    }
+	return "aVim: a session is already being created";
     /* Running ones and the ones being made already fill the table. */
     {
 	int	n = job_live && job.kind == JOB_ADD ? 1 : 0;
@@ -3995,24 +4037,35 @@ cmd_create(sup_link_T *L, const char *name)
 	    if (jobq[(q_head + i) % SUP_MAX].kind == JOB_ADD)
 		++n;
 	if (n >= SUP_MAX)
-	{
-	    link_want_err(L, "aVim: too many sessions");
-	    return;
-	}
+	    return "aVim: too many sessions";
     }
     memset(&j, 0, sizeof j);
     j.kind = JOB_ADD;
-    j.req_id = s->id;
+    j.req_id = req_id;
     j.new_id = next_id();
     if (j.new_id > 100000)
-    {
-	link_want_err(L, "aVim: too many sessions");
-	return;
-    }
+	return "aVim: too many sessions";
     snprintf(j.cwd, sizeof j.cwd, "%s", s->worktree);
     snprintf(j.branch, sizeof j.branch, "%s", name);
     pick_accent(j.accent, sizeof j.accent);
     enqueue_job(&j);
+    return NULL;
+}
+
+    static void
+cmd_create(sup_link_T *L, const char *name)
+{
+    sup_sess_T	*s;
+    const char	*problem;
+
+    if (L->idx < 0 || L->idx >= SUP_MAX)
+	return;
+    s = &sess[L->idx];
+    if (!s->alive)
+	return;
+    problem = create_session(s, s->id, name);
+    if (problem != NULL)
+	link_want_err(L, problem);
 }
 
 /* Tell the editor of "s" to show the Session Explorer, or remember to when it
@@ -4596,6 +4649,13 @@ cmd_quit(sup_link_T *L, char *line)
     return 1;
 }
 
+/* The session that somebody looks at, here or on the other device. */
+    static int
+seen_id(void)
+{
+    return serve_state == SERVE_UP ? serve_view : attached_id;
+}
+
 /* "STATUS <agent> <added> <deleted> <files not tracked>": what the Session
  * Explorer shows for this session.  Sent when it changed. */
     static void
@@ -4612,7 +4672,7 @@ cmd_status(sup_link_T *L, const char *arg)
 	return;
     if (agent == AGENT_BUSY && s->agent != AGENT_BUSY)
 	s->look = 0;
-    else if (agent != AGENT_BUSY && s->agent == AGENT_BUSY && s->id != attached_id)
+    else if (agent != AGENT_BUSY && s->agent == AGENT_BUSY && s->id != seen_id())
 	s->look = 1;
     s->agent = agent;
     s->added = added;
@@ -4627,11 +4687,400 @@ cmd_attention(sup_link_T *L)
 {
     sup_sess_T	*s = &sess[L->idx];
 
-    if (!s->alive || s->look || s->id == attached_id)
+    if (!s->alive || s->look || s->id == seen_id())
 	return;
     s->look = 1;
     sup_broadcast();
 }
+
+/* --- another device ----------------------------------------------------- */
+
+static int	serve_percent;
+static char	serve_text[256];	/* what it does, or why it failed */
+static char	serve_url[160];
+static char	serve_qr[512];
+static char	serve_relay[80];	/* where the helpers connect to */
+static int	serve_devices;
+
+/* What an editor has to know, in "serve_msg".  The last line is the state. */
+    static void
+serve_build(void)
+{
+    size_t	u = 0;
+
+#define ADD(...) \
+    do { \
+	int w = snprintf(serve_msg + u, sizeof serve_msg - u, __VA_ARGS__); \
+	if (w > 0 && (size_t)w < sizeof serve_msg - u) \
+	    u += (size_t)w; \
+	serve_msg[u] = '\0'; \
+    } while (0)
+    serve_msg[0] = '\0';
+    if (serve_state == SERVE_START || serve_state == SERVE_UP)
+    {
+	if (serve_relay[0] != '\0')
+	    ADD("SERVER relay %s\n", serve_relay);
+	if (serve_url[0] != '\0')
+	    ADD("SERVER url %s\n", serve_url);
+	if (serve_qr[0] != '\0')
+	    ADD("SERVER qr %s\n", serve_qr);
+    }
+    if (serve_state == SERVE_START)
+	ADD("SERVER progress %d %s\n", serve_percent, serve_text);
+    else if (serve_state == SERVE_UP)
+	ADD("SERVER up %d\n", serve_devices);
+    else if (serve_state == SERVE_FAILED)
+	ADD("SERVER fail %s\n", serve_text);
+    else
+	ADD("SERVER off\n");
+#undef ADD
+}
+
+    static void
+serve_tell(sup_link_T *L)
+{
+    L->need_serve = 1;
+    if (L->out != NULL && L->out_len == 0 && L->err_len == 0)
+	link_try_send(L);
+}
+
+    static void
+serve_tell_all(void)
+{
+    int		i;
+
+    for (i = 0; i < SUP_LINK; ++i)
+	if (links[i].used && links[i].idx >= 0)
+	    serve_tell(&links[i]);
+}
+
+#ifndef _WIN32
+static int	serve_fd = -1;
+static pid_t	serve_pid;
+static char	serve_in[SUP_LINE];
+static size_t	serve_in_len;
+static char	*serve_out;		/* what it did not take yet */
+static size_t	serve_out_len;
+static size_t	serve_out_size;
+
+    static void
+serve_add(const char *s, size_t n)
+{
+    if (serve_out_len + n > serve_out_size)
+    {
+	size_t	size = (serve_out_len + n) * 2;
+	char	*grown = realloc(serve_out, size);
+
+	if (grown == NULL)
+	    return;
+	serve_out = grown;
+	serve_out_size = size;
+    }
+    memcpy(serve_out + serve_out_len, s, n);
+    serve_out_len += n;
+}
+
+/* Say something to the server, when there is one. */
+    static void
+serve_put(const char *word, const char *msg)
+{
+    char	line[600];
+
+    if (serve_fd < 0)
+	return;
+    snprintf(line, sizeof line - 1, "%s %s", word, msg);
+    one_line(line);
+    strcat(line, "\n");
+    serve_add(line, strlen(line));
+}
+
+    static void
+serve_close(void)
+{
+    if (serve_fd >= 0)
+	close(serve_fd);
+    serve_fd = -1;
+    serve_in_len = serve_out_len = 0;
+    serve_view = serve_devices = 0;
+    serve_relay[0] = serve_url[0] = serve_qr[0] = '\0';
+}
+
+    static void
+serve_fail(const char *why)
+{
+    if (serve_state == SERVE_OFF || serve_state == SERVE_FAILED)
+	return;
+    serve_close();
+    snprintf(serve_text, sizeof serve_text, "%s", why);
+    serve_state = SERVE_FAILED;
+    serve_tell_all();
+}
+
+/* "SERVE <port> <directory>": start the server.  The directory has the files
+ * of its page.  Port 0 leaves the choice to the server. */
+    static void
+serve_start(const char *arg)
+{
+    extern char	**environ;
+    static char	dir[SUP_PATH + 32], port[32];
+    char	flag[] = "--avim-server";
+    char	*argv[3];
+    char	**envp;
+    const char	*path = strchr(arg, ' ');
+    int		sv[2] = {-1, -1}, null, n = 0, i;
+    pid_t	pid = -1;
+
+    if (serve_state == SERVE_START || serve_state == SERVE_UP || path == NULL
+						|| quit_state != QUIT_NONE)
+	return;
+    serve_close();
+    /* The one before this may still say goodbye. */
+    if (serve_pid > 0)
+    {
+	kill(serve_pid, SIGKILL);
+	while (waitpid(serve_pid, NULL, 0) < 0 && errno == EINTR)
+	    ;
+	serve_pid = 0;
+    }
+    serve_state = SERVE_START;
+    serve_percent = 10;
+    snprintf(serve_text, sizeof serve_text, "Starting the server");
+    serve_tell_all();
+
+    while (environ[n] != NULL)
+	++n;
+    envp = malloc((size_t)(n + 3) * sizeof(char *));
+    null = open("/dev/null", O_RDWR);
+    if (envp != NULL && null >= 0
+			    && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0)
+    {
+	snprintf(port, sizeof port, "AVIM_SERVER_PORT=%d", atoi(arg));
+	snprintf(dir, sizeof dir, "AVIM_SERVER_DIR=%s", path + 1);
+	for (i = 0; i < n; ++i)
+	    envp[i] = environ[i];
+	envp[n] = port;
+	envp[n + 1] = dir;
+	envp[n + 2] = NULL;
+	argv[0] = exe_path;
+	argv[1] = flag;
+	argv[2] = NULL;
+	pid = fork();
+	if (pid == 0)
+	{
+	    (void)setsid();
+	    exec_child(NULL, sv[1], null, null, exe_path, argv, envp, -1);
+	}
+    }
+    free(envp);
+    if (null >= 0)
+	close(null);
+    if (sv[1] >= 0)
+	close(sv[1]);
+    if (pid <= 0 || sv[0] >= FD_SETSIZE)
+    {
+	if (sv[0] >= 0)
+	    close(sv[0]);
+	serve_fail("The server could not be started.");
+	return;
+    }
+    serve_pid = pid;
+    serve_fd = sv[0];
+    set_cloexec(serve_fd);
+    set_nonblock(serve_fd);
+    serve_table = 1;
+}
+
+/* Back to the panels of this computer. */
+    static void
+serve_stop(void)
+{
+    sup_sess_T	*s = sup_find(attached_id);
+
+    if (serve_state == SERVE_OFF)
+	return;
+    /* It says goodbye to the devices when this is closed. */
+    serve_close();
+    serve_state = SERVE_OFF;
+    serve_tell_all();
+    /* This one is looked at again. */
+    if (s != NULL)
+	s->look = 0;
+    sup_broadcast();
+}
+
+    static void
+serve_reap(void)
+{
+    /* That its socket is closed tells the rest. */
+    if (serve_pid > 0 && waitpid(serve_pid, NULL, WNOHANG) == serve_pid)
+	serve_pid = 0;
+}
+
+/* A request of the other device. */
+    static void
+serve_line(char *line)
+{
+    char	*arg = strchr(line, ' ');
+    sup_sess_T	*s;
+    int		id;
+
+    arg = arg != NULL ? arg + 1 : line + strlen(line);
+    id = atoi(arg);
+    if (strncmp(line, "PROGRESS ", 9) == 0)
+    {
+	char	*text = strchr(arg, ' ');
+
+	serve_percent = id;
+	snprintf(serve_text, sizeof serve_text, "%s",
+					    text != NULL ? text + 1 : "");
+    }
+    else if (strncmp(line, "RELAY ", 6) == 0)
+	snprintf(serve_relay, sizeof serve_relay, "%s", arg);
+    else if (strncmp(line, "URL ", 4) == 0)
+    {
+	snprintf(serve_url, sizeof serve_url, "%s", arg);
+	return;			/* the code comes next */
+    }
+    else if (strncmp(line, "QR ", 3) == 0)
+	snprintf(serve_qr, sizeof serve_qr, "%s", arg);
+    else if (strcmp(line, "UP") == 0)
+	serve_state = SERVE_UP;
+    else if (strncmp(line, "DEVICES ", 8) == 0)
+	serve_devices = id;
+    else if (strncmp(line, "FAIL ", 5) == 0)
+    {
+	serve_fail(arg);
+	return;
+    }
+    else
+    {
+	s = sup_find(id);
+	arg = strchr(arg, ' ');
+	if (strncmp(line, "VIEW ", 5) == 0)
+	{
+	    serve_view = id;
+	    if (s != NULL && s->look)
+	    {
+		s->look = 0;
+		sup_broadcast();
+	    }
+	}
+	else if (s == NULL)
+	    serve_put("ERR", "That session is not running.");
+	else if (strncmp(line, "CREATE ", 7) == 0 && arg != NULL)
+	{
+	    const char	*problem = quit_state != QUIT_NONE ? "aVim is quitting."
+				    : create_session(s, REQ_SERVE, arg + 1);
+
+	    if (problem != NULL)
+		serve_put("ERR", problem);
+	}
+	else if (strncmp(line, "CLOSE ", 6) == 0)
+	{
+	    /* The editor of that session does it, as when it is asked there. */
+	    if (id <= 1)
+		serve_put("ERR", "Session 1 stays open.");
+	    else if (link_of(s) == NULL)
+		serve_closing[s - sess] = id;
+	    else
+		link_put(link_of(s), "REMOTECLOSE", "1");
+	}
+	else if (link_of(s) == NULL)
+	    serve_put("ERR", "That session is still starting.");
+	else if (strncmp(line, "AGENT ", 6) == 0 && arg != NULL)
+	    link_put(link_of(s), "REMOTEAGENT", arg + 1);
+	return;
+    }
+    serve_tell_all();
+}
+
+/* Read and write what there is.  Called on every turn of the main loop. */
+    static void
+serve_turn(const fd_set *rf)
+{
+    if (serve_fd >= 0 && rf != NULL && FD_ISSET(serve_fd, rf))
+    {
+	for (;;)
+	{
+	    ssize_t	n;
+	    char	*nl;
+
+	    n = recv(serve_fd, serve_in + serve_in_len,
+				    sizeof serve_in - 1 - serve_in_len, 0);
+	    if (n < 0 && errno == EINTR)
+		continue;
+	    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+		break;
+	    if (n <= 0)
+	    {
+		serve_fail("The server stopped.");
+		return;
+	    }
+	    serve_in_len += (size_t)n;
+	    serve_in[serve_in_len] = '\0';
+	    while (serve_fd >= 0
+			    && (nl = strchr(serve_in, '\n')) != NULL)
+	    {
+		char	line[1024];
+		size_t	used = (size_t)(nl + 1 - serve_in);
+
+		*nl = '\0';
+		snprintf(line, sizeof line, "%s", serve_in);
+		memmove(serve_in, serve_in + used, serve_in_len - used + 1);
+		serve_in_len -= used;
+		serve_line(line);
+	    }
+	    if (serve_fd < 0)
+		return;
+	}
+    }
+    if (serve_fd < 0)
+	return;
+    if (serve_table && serve_out_len == 0 && table_buf != NULL)
+    {
+	serve_table = 0;
+	build_table();
+	serve_add(table_buf, strlen(table_buf));
+    }
+    while (serve_out_len > 0)
+    {
+	ssize_t	n = send(serve_fd, serve_out, serve_out_len, MSG_NOSIGNAL);
+
+	if (n < 0 && errno == EINTR)
+	    continue;
+	if (n <= 0)
+	    break;		/* when it is gone, reading tells */
+	serve_out_len -= (size_t)n;
+	memmove(serve_out, serve_out + n, serve_out_len);
+    }
+}
+
+#else
+
+    static void
+serve_put(const char *word, const char *msg)
+{
+    (void)word;
+    (void)msg;
+}
+
+    static void
+serve_start(const char *arg)
+{
+    (void)arg;
+    snprintf(serve_text, sizeof serve_text, "%s",
+				"This does not work on MS-Windows yet.");
+    serve_state = SERVE_FAILED;
+    serve_tell_all();
+}
+
+    static void
+serve_stop(void)
+{
+    serve_state = SERVE_OFF;
+    serve_tell_all();
+}
+#endif
 
     static void
 sup_on_line(sup_link_T *L, char *line)
@@ -4663,8 +5112,33 @@ sup_on_line(sup_link_T *L, char *line)
 	link_want_table(L);
 	if (s->show_list)
 	    show_sessions(s);
+	if (serve_state != SERVE_OFF)
+	    serve_tell(L);
+	if (serve_closing[L->idx] == s->id)
+	    link_put(L, "REMOTECLOSE", "1");
+	serve_closing[L->idx] = 0;
 	return;
     }
+    if (strncmp(line, "SERVE ", 6) == 0)
+    {
+	serve_start(line + 6);
+	return;
+    }
+    if (strncmp(line, "REMOTEERR ", 10) == 0)
+    {
+	serve_put("ERR", line + 10);
+	return;
+    }
+    if (strcmp(line, "UNSERVE") == 0)
+    {
+	serve_stop();
+	return;
+    }
+    /* The other device has the control. */
+    if ((serve_state == SERVE_START || serve_state == SERVE_UP)
+	    && (strncmp(line, "CREATE ", 7) == 0
+		|| strncmp(line, "ATTACH ", 7) == 0))
+	return;
     if (cmd_quit(L, line))
 	return;
     if (strncmp(line, "CREATE ", 7) == 0)
@@ -5496,6 +5970,7 @@ parent_unix(int argc, char **argv)
 	sync_timeout();
 	flush_output();
 	flush_input();
+	serve_turn(NULL);
 	/* select(), not poll(): poll() does not work on a tty on macOS. */
 	FD_ZERO(&rf);
 	FD_ZERO(&wf);
@@ -5521,6 +5996,12 @@ parent_unix(int argc, char **argv)
 	    SUP_WATCH(rf, links[i].fd);
 	    if (links[i].out_off < links[i].out_len)
 		SUP_WATCH(wf, links[i].fd);
+	}
+	if (serve_fd >= 0)
+	{
+	    SUP_WATCH(rf, serve_fd);
+	    if (serve_out_len > 0)
+		SUP_WATCH(wf, serve_fd);
 	}
 #undef SUP_WATCH
 	{
@@ -5577,6 +6058,7 @@ parent_unix(int argc, char **argv)
 		for (i = 0; i < SUP_MAX; ++i)
 		    if (sess[i].alive)
 			consider_dead(&sess[i]);
+		serve_reap();
 	    }
 	    if (fatal)
 		stop_loop = 1;
@@ -5624,9 +6106,11 @@ parent_unix(int argc, char **argv)
 	    if (links[i].used && links[i].fd == lfd && FD_ISSET(lfd, &wf))
 		link_try_send(&links[i]);
 	}
+	serve_turn(&rf);
 	if (!any_alive())
 	    stop_loop = 1;
     }
+    serve_close();
     kill_children();
     for (i = 0; i < SUP_MAX; ++i)
 	if (sess[i].thread_live || sess[i].alive)
@@ -6402,6 +6886,7 @@ sup_skip(int argc, char **argv)
 	if (strcmp(a, "--avim-session") == 0
 		|| strcmp(a, "--avim-compositor") == 0
 		|| strcmp(a, "--avim-agent") == 0
+		|| strcmp(a, "--avim-server") == 0
 		|| strcmp(a, "--not-a-term") == 0
 		|| strcmp(a, "--stdio-channel") == 0
 		|| strcmp(a, "--version") == 0
@@ -6477,6 +6962,8 @@ avimsup_maybe_run(int argc, char **argv)
 	avimcomp_run(argc, argv);
     if (avimagent_wanted(argc, argv))
 	avimagent_run(argc, argv);
+    if (avimserver_wanted(argc, argv))
+	avimserver_run();
     if (sup_skip(argc, argv))
 	return;
 #ifndef _WIN32

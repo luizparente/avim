@@ -69,6 +69,7 @@ other Vim keys are unchanged.
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
 | `Space` `q`                   | quit aVim, asks first; sessions can be kept for later            |
+| `:startserver`                | use the sessions from your phone, see [Your phone](#your-phone)  |
 | `:settings`                   | choose the harness, explorer and terminal that aVim starts with  |
 | `Shift+Arrows`                | jump to the next or previous change in a file                    |
 | `u`                           | on a change in a file: undo it, asks first (elsewhere: Vim's undo) |
@@ -94,6 +95,17 @@ needs a look, `○` no agent runs. `Space` `a` goes to the next one that needs a
 Session 1 is the directory you started in, and is never removed. When you quit
 with `Space` `q`, the sessions are kept for later unless you uncheck that. The next
 time aVim starts there it offers to restore them, also after a crash.
+
+## Your phone
+
+`:startserver` shows a QR code. Scan it with a phone in the same network, and its
+browser shows your sessions: read what the agents say, answer them, start or close
+a session, and choose the model, the agent or a skill. The agents keep working on
+your computer, which waits until you press "Close remote session and continue
+locally". Then all you did is there.
+
+The server runs only while you use it, needs nothing installed, and encrypts all
+that is said with a key that is in the code. Linux and macOS. See `:help avim-server`.
 
 ## Settings
 

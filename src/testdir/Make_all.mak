@@ -85,6 +85,7 @@ NEW_TESTS = \
 	test_autocmd \
 	test_autoload \
 	test_avim \
+	test_avim_server \
 	test_avim_session \
 	test_avim_update \
 	test_backspace_opt \
@@ -395,6 +396,7 @@ NEW_TESTS_RES = \
 	test_autocmd.res \
 	test_autoload.res \
 	test_avim.res \
+	test_avim_server.res \
 	test_avim_session.res \
 	test_avim_update.res \
 	test_backspace_opt.res \

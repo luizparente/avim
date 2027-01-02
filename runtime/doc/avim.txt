@@ -1,4 +1,4 @@
-*avim.txt*	For aVim version 0.1.  Last change: 2026 Dec 31
+*avim.txt*	For aVim version 0.1.  Last change: 2027 Jan 02
 
 
 		  aVim REFERENCE MANUAL
@@ -35,6 +35,7 @@ the aVim version.
 12. File Search			|avim-file-search|
 13. Sessions			|avim-sessions|
 14. Settings			|avim-settings|
+15. Remote sessions		|avim-server|
 
 Closing a panel is not possible, see |avim-no-close|.
 
@@ -1381,5 +1382,83 @@ Another value is the same as not setting the variable: the default is used.
 Only the value in the last line that sets the variable is changed, the rest of
 the file stays as it is.  When that line is indented, such as in an `:if`, or
 has something else than a string, a new line is added at the end of the file.
+
+==============================================================================
+15. Remote sessions			*avim-server* *:startserver*
+
+:starts[erver]		Use the sessions from a phone or from another
+			computer.  Not available on MS-Windows.
+
+aVim starts a small web server and shows a QR code.  Scan it with a phone that
+is in the same network, and its browser shows the sessions of this computer.
+The address below the code can be opened in any browser.  Nothing has to be
+installed, and the server never runs without this command.
+
+From then on the other device has the control.  Each session on this computer
+shows the dialog with the code, and its panels wait.  The agents keep working
+here, in their worktrees.  The button of the dialog ends it:
+
+	Close remote session and continue locally
+
+The server stops, the other devices are told, and the panels show what was
+done meanwhile: the conversations, the changed files and the sessions that
+were started or closed.
+
+The page ~
+
+The first page shows the sessions.  Tap one to see its agent: this is the
+screen of the agent itself, made as wide as the device.  Scroll up for what
+was said before.  The list of the sessions is at the left, on a phone it is
+behind the button at the top right.  There a session can be started, like with
+|:newsession|, and closed, like with |:closesession|, which asks first.
+
+Write a message below and send it.  The message is only sent when the agent
+takes it.  Text that was at the prompt of the agent already is not sent with
+it, it goes to the message box.  While the agent works and the message box is
+empty, the button next to it stops the agent.
+
+The buttons above the message are for the model, the reasoning level, the
+context window, the agent, the skills and the commands.  Each shows a list to
+tap.  For the model, the reasoning level and the context window this is the
+menu of the agent itself: a tap sends it the command and the keys that you
+would type.  A choice is for this session, unless "Use it for new sessions
+too" is set, when the agent makes that difference.  "More models" opens the
+rest of the list, when Claude has it.
+
+When the agent asks something, the question comes up as a list as well.  "Not
+now" leaves it open, and "Answer" brings it back.
+
+"Keys" shows <Esc>, the arrows, <CR> and some more, for what cannot be tapped.
+"abc" sends every key right to the agent.  On a computer click on the screen
+of the agent to do that.
+
+With another agent Claude is started again with the same conversation, this is
+only possible while it waits for you.  Another harness has the keys and the
+messages only.
+
+Several devices can be connected.  The screen of an agent has the width of the
+device that was used last.
+
+Safety ~
+
+The code contains a key that is made each time the server starts, and the
+browser does not send it over the network.  Everything after the page itself
+is encrypted with it, and who does not have the key gets nothing.  Do not show
+the code to others: with it they can use your agents, and so your computer.
+Only devices in the networks of this computer are answered.
+
+The page itself comes over "http".  Somebody who can change the traffic of
+your network could change it, so do not use this in a network you do not
+trust.
+
+The computer does not go to sleep by itself while the server runs, closing
+the lid can still do that.  A firewall on this computer has to let the port
+through, macOS may ask about it.
+
+							*g:avim_server_port*
+The port is 2846, or one of the next when that is taken.  For a firewall rule
+it can be fixed: >
+	let g:avim_server_port = 8080
+The server does not start when that port is taken.
 
  vim:tw=78:ts=8:noet:ft=help:norl:

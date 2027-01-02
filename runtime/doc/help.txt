@@ -1,4 +1,4 @@
-*help.txt*	For aVim (Vim version 9.2).  Last change: 2026 Dec 24
+*help.txt*	For aVim (Vim version 9.2).  Last change: 2027 Jan 02
 
 			aVim (a fork of Vim) - main help file
 
@@ -32,6 +32,7 @@ directory, and h or <Left> closes it.  See |avim-tree-keys|.
 	:tt		Hide or show the Built-In Terminal.
 			|:toggleterminal|
 	:settings	Choose what aVim starts with.  |:settings|
+	:startserver	Use the sessions from your phone.  |avim-server|
 	:ufs		Update aVim from the source of master.
 			|:updatefromsource|
 	:qall		Exit aVim.  :wqall and :xall write and then exit.

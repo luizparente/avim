@@ -42,6 +42,9 @@ SRC_ALL =	\
 		src/arglist.c \
 		src/ascii.h \
 		src/autocmd.c \
+		src/avimqr.c \
+		src/avimserver.c \
+		src/avimserver.h \
 		src/beval.c \
 		src/beval.h \
 		src/blob.c \
@@ -203,6 +206,7 @@ SRC_ALL =	\
 		src/xxd/xxd.c \
 		src/testdir/*.in \
 		src/testdir/*.py \
+		src/testdir/test_avim_server.js \
 		src/testdir/AGENTS.md \
 		src/testdir/AGENTS_AREAS.md \
 		src/testdir/Make_all.mak \
@@ -915,6 +919,9 @@ RT_SCRIPTS =	\
 		runtime/autoload/*.vim \
 		runtime/autoload/README.txt \
 		runtime/autoload/avim/*.vim \
+		runtime/autoload/avim/server/app.js \
+		runtime/autoload/avim/server/index.html \
+		runtime/autoload/avim/server/style.css \
 		runtime/autoload/cargo/*.vim \
 		runtime/autoload/dist/*.vim \
 		runtime/autoload/rust/*.vim \

@@ -1,4 +1,4 @@
-*index.txt*	For Vim version 9.2.  Last change: 2026 Dec 31
+*index.txt*	For Vim version 9.2.  Last change: 2027 Jan 02
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -1682,6 +1682,7 @@ tag		command		action ~
 |:startinsert|	:star[tinsert]	start Insert mode
 |:startgreplace|  :startg[replace] start Virtual Replace mode
 |:startreplace|	:startr[eplace]	start Replace mode
+|:startserver|	:starts[erver]	use the sessions from another device
 |:static|	:static		prefix for a class member or function
 |:stopinsert|	:stopi[nsert]	stop Insert mode
 |:stjump|	:stj[ump]	do ":tjump" and split window

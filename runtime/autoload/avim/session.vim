@@ -3,7 +3,7 @@ vim9script
 # aVim sessions.
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 29
+# Last Change:	2027 Jan 01
 #
 # The process on the screen is one session.  The parent owns the terminal and
 # pushes the list of sessions.  The Session Explorer, a view of the left panel
@@ -467,6 +467,13 @@ def CloseDiscard()
   ShowCursor()
 enddef
 
+export def CloseDialog()
+  discard_cmd = ''
+  if discard_dialog != 0
+    CloseDiscard()
+  endif
+enddef
+
 def OnDiscardClose(id: number, _result: any)
   if discard_shadow != 0
     popup_close(discard_shadow)
@@ -811,6 +818,22 @@ export def Feed(line: string)
     rows = pending
     pending = []
     avim#RedrawSessions()
+    return
+  endif
+  if stridx(line, 'SERVER ') == 0
+    avim#server#Feed(line[7 : ])
+    return
+  endif
+  if stridx(line, 'REMOTECLOSE ') == 0
+    # The other device asked already.
+    last_cmd = 'CLOSE'
+    Send(last_cmd)
+    Leave()
+    return
+  endif
+  if stridx(line, 'REMOTEAGENT ') == 0
+    var cmd = line[12 : ]
+    timer_start(0, (_) => avim#RemoteAgent(cmd))
     return
   endif
   if line ==# 'SHOW sessions'

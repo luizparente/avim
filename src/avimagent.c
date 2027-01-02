@@ -709,6 +709,15 @@ ag_cell_space(int cols)
     return ag_cells;
 }
 
+/* The screen is also shown on another device, see "Remote" below.  Nothing of
+ * this is used while there is no server. */
+static int rm_sock = -1;	/* the server, -1 when there is none */
+static int rm_sized = 0;	/* the other device chose the size */
+static int rm_base = 0;		/* the number of the first line in sb_line[] */
+static int rm_low = 0;		/* the lines before this one did not change */
+static int rm_dirty = 0;	/* something was written since the last frame */
+static long rm_since = 0;	/* the first of it */
+
 /*
  * The rows of the emulator, encoded, and the rows the compositor has.
  * "row_new" is set for a row that has to be encoded again.
@@ -821,6 +830,7 @@ ag_pushline(int cols, const VTermScreenCell *cells, void *user UNUSED)
         sb_line[sb_first] = NULL;
         sb_first = (sb_first + 1) % SB_LINES;
         --sb_count;
+        ++rm_base;
     }
     *sb_get(sb_count++) = line;
     /* A panel that is scrolled back keeps showing the same lines. */
@@ -843,6 +853,8 @@ ag_popline(int cols, VTermScreenCell *cells, void *user UNUSED)
     avim_row_decode(*line, work, cols);
     free(*line);
     *line = NULL;
+    if (rm_low > rm_base + sb_count)
+        rm_low = rm_base + sb_count;
     if (ag_view > 0)
         --ag_view;
     for (col = 0; col < cols; ++col)
@@ -892,6 +904,7 @@ ag_sb_clear(void *user UNUSED)
         *line = NULL;
     }
     sb_first = 0;
+    rm_base = rm_low = 0;
     ag_view = 0;
     return 1;
 }
@@ -967,6 +980,9 @@ ag_touch(void)
 
     if (!ag_dirty)
         ag_dirty_since = now;
+    if (!rm_dirty)
+        rm_since = now;
+    rm_dirty = 1;
     ag_dirty = 1;
     ag_dirty_last = now;
 }
@@ -1206,6 +1222,10 @@ ag_publish(void)
         else
             wait = SYNC_MAX - ag_since(ag_sync_since);
     }
+    /* The panel keeps what it shows while the screen has the size of another
+     * device, it gets all of it when it has its own size again. */
+    if (rm_sized)
+        return wait;
     /* The compositor is behind.  Send the newest screen when it is not. */
     if (!queue_empty(&ag_to_comp))
         return wait;
@@ -1524,12 +1544,19 @@ ag_keys(const unsigned char *p, int n)
 
 static void ag_stop_child(void);
 static void ag_resize_child(void);
+#ifndef _WIN32
+static int rm_local_line(const char *line);
+#endif
 
     static void
 ag_handle_line(char *line)
 {
     int a = 0, b = 0;
 
+#ifndef _WIN32
+    if (rm_local_line(line))
+        return;
+#endif
     if (sscanf(line, "RESIZE %d %d", &a, &b) == 2)
     {
         if (ag_set_size(a, b))
@@ -1563,7 +1590,9 @@ ag_feed(const char *buf, int n)
             if (key_got == key_need)
             {
                 ag_busy_input();
-                ag_keys((unsigned char *)keys, key_got);
+                /* The other device has the control. */
+                if (rm_sock < 0)
+                    ag_keys((unsigned char *)keys, key_got);
                 key_need = 0;
             }
             continue;
@@ -1640,6 +1669,10 @@ static int ag_master = -1;
 static int ag_sock = -1;
 static pid_t ag_pid = -1;
 static volatile sig_atomic_t ag_chld;
+static int rm_pass_on(int status);
+static void rm_watch(fd_set *rf, fd_set *wf, int *maxfd, long *wait);
+static void rm_turn(fd_set *rf);
+static void rm_close(void);
 
     static void
 ag_on_chld(int sig UNUSED)
@@ -1794,6 +1827,8 @@ ag_open_pty(int rows, int cols)
         close(m);
         if (ag_sock >= 0)
             close(ag_sock);
+        if (rm_sock >= 0)
+            close(rm_sock);
         ag_child_env();
         if (ag_is_shell)
             execl(shell, shell, (char *)NULL);
@@ -1874,6 +1909,502 @@ ag_read_sock(void)
     }
 }
 
+/*
+ * Remote {{{1
+ *
+ * ":startserver" gives the sessions to another device.  The compositor passes
+ * on where the server is, and this process connects to it: a second reader of
+ * the same emulator.  The panel works as before, and when the server goes away
+ * everything is as it was.
+ *
+ * The server gets lines with a number: the ones that scrolled off the top and
+ * then the rows of the screen.  A line keeps its number when the screen
+ * scrolls, so that only lines with another text are sent, also when a harness
+ * clears everything and prints the whole thread again.
+ */
+#define RM_ROWS	    1000	/* the largest screen */
+#define RM_LINES    (SB_LINES + RM_ROWS)
+#define RM_ECHO	    1500	/* ms for a message to show up at the prompt */
+#define RM_STOP	    3000	/* ms for the harness to end */
+#define RM_START    10000	/* it did not start when it ends before this */
+
+static ag_queue_T ag_to_srv;
+static ag_queue_T rm_in;
+static unsigned long long rm_hash[RM_LINES];	/* of line i at i % RM_LINES */
+static int rm_sent_from = 0;	/* the lines the server has */
+static int rm_sent_to = 0;
+static int rm_sent_state[8];
+static int rm_panel_rows = 0;	/* the size of the panel meanwhile */
+static int rm_panel_cols = 0;
+/* A message that was pasted and has to show up before Enter is typed. */
+static char rm_find[64];
+static int rm_found = 0;	/* how often it was there before */
+static int rm_finding = 0;
+static long rm_find_since = 0;
+/* What to start once the harness has ended, and when that does not work. */
+static char *rm_next = NULL;
+static char *rm_back = NULL;
+static char *rm_cmd = NULL;	/* what the panel started */
+static long rm_when = 0;
+static int rm_started = 0;
+
+    static int
+rm_say(const char *s)
+{
+    return queue_add(&ag_to_srv, s, strlen(s));
+}
+
+    static void
+rm_restore_size(void)
+{
+    if (!rm_sized)
+        return;
+    rm_sized = 0;
+    (void)ag_set_size(rm_panel_rows, rm_panel_cols);
+    ag_busy_input();
+    ag_resize_child();
+    /* All of it, this also makes the panel take the size. */
+    ag_sent_size[0] = ag_sent_size[1] = 0;
+    ag_touch();
+}
+
+    static void
+rm_close(void)
+{
+    if (rm_sock < 0)
+        return;
+    close(rm_sock);
+    rm_sock = -1;
+    ag_to_srv.len = ag_to_srv.off = 0;
+    rm_in.len = rm_in.off = 0;
+    rm_finding = 0;
+    rm_restore_size();
+}
+
+    static void
+rm_connect(int port, const char *token, int id)
+{
+    struct sockaddr_in addr;
+    char buf[160];
+    int fd, on = 1;
+
+    rm_close();
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd >= FD_SETSIZE
+            || connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0)
+    {
+        close(fd);
+        return;
+    }
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    rm_sock = fd;
+    if (rm_cmd == NULL && getenv("AVIM_AGENT_CMD") != NULL)
+        rm_cmd = strdup(getenv("AVIM_AGENT_CMD"));
+    snprintf(buf, sizeof buf, "HELLO %s %d\nPID %ld\nCMD ", token, id,
+            (long)ag_pid);
+    (void)rm_say(buf);
+    (void)rm_say(rm_cmd != NULL ? rm_cmd : "");
+    (void)rm_say("\n");
+    /* It has nothing yet. */
+    rm_sent_from = rm_sent_to = 0;
+    memset(rm_sent_state, -1, sizeof rm_sent_state);
+    rm_low = 0;
+    ag_scroll(-ag_view);
+    if (!rm_dirty)
+        rm_since = ag_now();
+    rm_dirty = 1;
+}
+
+/* A line of the compositor.  Returns 1 when nothing else is to be done with
+ * it. */
+    static int
+rm_local_line(const char *line)
+{
+    int a = 0, b = 0;
+    char token[80];
+
+    if (strncmp(line, "REMOTE ", 7) == 0)
+    {
+        if (sscanf(line + 7, "%d %79s %d", &a, token, &b) == 3)
+            rm_connect(a, token, b);
+        else
+            rm_close();
+        return 1;
+    }
+    if (!rm_sized || sscanf(line, "RESIZE %d %d", &a, &b) != 2)
+        return 0;
+    rm_panel_rows = a;
+    rm_panel_cols = b;
+    return 1;
+}
+
+    static unsigned long long
+rm_hash_of(const char *s)
+{
+    unsigned long long h = 14695981039346656037ULL;
+
+    for (; *s != '\0'; ++s)
+        h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+    return h;
+}
+
+/*
+ * Send the lines that changed, when it is time to.  Returns the number of
+ * milliseconds until this has to be called again, -1 for no limit.
+ */
+    static long
+rm_publish(void)
+{
+    static ag_queue_T text;
+    int state[8];
+    VTermMouseState mouse;
+    VTermPos pos;
+    int visible, i, count = 0;
+    int screen = rm_base + sb_count;	/* the first row */
+    int total = screen + ag_rows;
+    char num[96];
+
+    /* The screen is not complete, or the server is behind. */
+    if (!rm_dirty || !queue_empty(&ag_to_srv)
+            || vterm_screen_sync_active(ag_screen))
+        return -1;
+    if (ag_since(ag_dirty_last) < FRAME_QUIET
+            && ag_since(rm_since) < FRAME_MAX)
+        return FRAME_QUIET - ag_since(ag_dirty_last);
+    rm_dirty = 0;
+    rows_encode();
+    text.len = text.off = 0;
+    for (i = rm_low > rm_base ? rm_low : rm_base; i < total; ++i)
+    {
+        const char *line = i < screen ? *sb_get(i - rm_base)
+            : i - screen < row_alloc ? row_enc[i - screen] : NULL;
+        unsigned long long h;
+
+        if (line == NULL)
+            line = "";
+        h = rm_hash_of(line);
+        if (i >= rm_sent_from && i < rm_sent_to && rm_hash[i % RM_LINES] == h)
+            continue;
+        rm_hash[i % RM_LINES] = h;
+        ++count;
+        (void)queue_add(&text, num, (size_t)sprintf(num, "%d ", i));
+        (void)queue_add(&text, line, strlen(line));
+        (void)queue_add(&text, "\n", 1);
+    }
+    if (!vterm_screen_sync_cursor(ag_screen, &pos, &visible))
+    {
+        vterm_state_get_cursorpos(vterm_obtain_state(ag_vt), &pos);
+        visible = vterm_state_get_cursorvisible(vterm_obtain_state(ag_vt));
+    }
+    vterm_state_get_mousestate(vterm_obtain_state(ag_vt), &mouse);
+    state[0] = rm_base;
+    state[1] = total;
+    state[2] = ag_rows;
+    state[3] = ag_cols;
+    state[4] = (ag_altscreen ? 1 : 0) | (mouse.flags != 0 ? 2 : 0);
+    state[5] = pos.row;
+    state[6] = pos.col;
+    state[7] = visible != 0;
+    rm_low = screen;
+    rm_sent_from = rm_base;
+    rm_sent_to = total;
+    if (count == 0 && memcmp(state, rm_sent_state, sizeof state) == 0)
+        return -1;
+    memcpy(rm_sent_state, state, sizeof state);
+    (void)queue_add(&ag_to_srv, num, (size_t)snprintf(num, sizeof num,
+                "FRAME %d %d %d %d %d %d %d %d %d\n", state[0], state[1],
+                state[2], state[3], state[4], state[5], state[6], state[7],
+                count));
+    if (text.len > 0)
+        (void)queue_add(&ag_to_srv, text.buf, text.len);
+    (void)rm_say("END\n");
+    return -1;
+}
+
+/*
+ * How often "what" is on the screen.  Blanks do not count: the harness breaks
+ * lines where it wants.
+ */
+    static int
+rm_count(const char *what)
+{
+    static ag_queue_T text;
+    const char *s;
+    int row, count = 0;
+
+    rows_encode();
+    text.len = text.off = 0;
+    for (row = 0; row < ag_rows && row < row_alloc; ++row)
+        for (s = row_enc[row]; s != NULL && *s != '\0'; ++s)
+        {
+            if (*s == ROW_COLOR && strlen(s) >= 15)
+                s += 14;
+            else if ((unsigned char)*s > ' ')
+                (void)queue_add(&text, s, 1);
+        }
+    if (!queue_add(&text, "", 1))
+        return 0;
+    for (s = text.buf; (s = strstr(s, what)) != NULL; ++s)
+        ++count;
+    return count;
+}
+
+/* All that shows that a message is at the prompt: its start, or what Claude
+ * and Copilot show in place of a long one. */
+    static int
+rm_count_message(void)
+{
+    return (rm_find[0] == '\0' ? 0 : rm_count(rm_find)) + rm_count("[Paste");
+}
+
+/*
+ * Type the message "s" and Enter.  The Enter has to wait for the message to be
+ * at the prompt.  When the harness asks something it does not take a message,
+ * and the Enter would be an answer to that.
+ */
+    static void
+rm_message(const char *s, int n)
+{
+    int i, u = 0;
+
+    for (i = 0; i < n && u < 24; ++i)
+    {
+        unsigned char c = (unsigned char)s[i];
+
+        if (c == '\n' && u > 0)
+            break;
+        if (c > ' ' && c != 0x7f)
+            rm_find[u++] = (char)c;
+    }
+    /* Not half a character. */
+    while (u > 0 && i < n && ((unsigned char)s[i] & 0xc0) == 0x80
+            && ((unsigned char)rm_find[u - 1] & 0x80) != 0)
+    {
+        int lead = ((unsigned char)rm_find[--u] & 0xc0) == 0xc0;
+
+        if (lead)
+            break;
+    }
+    rm_find[u] = '\0';
+    rm_found = rm_count_message();
+    vterm_keyboard_start_paste(ag_vt);
+    for (i = 0; i < n; ++i)
+        /* Nothing in it can end the paste. */
+        if (s[i] != 0x1b)
+            ag_reply(s + i, 1, NULL);
+    vterm_keyboard_end_paste(ag_vt);
+    rm_finding = 1;
+    rm_find_since = ag_now();
+}
+
+    static void
+rm_message_turn(void)
+{
+    if (!rm_finding)
+        return;
+    if (rm_count_message() > rm_found)
+    {
+        ag_keys((const unsigned char *)"\r", 1);
+        (void)rm_say("SAID 1\n");
+    }
+    else if (ag_since(rm_find_since) < RM_ECHO)
+        return;
+    else
+        (void)rm_say("SAID 0\n");
+    rm_finding = 0;
+}
+
+/* End the harness and start "cmd" in its place, "back" when that fails. */
+    static void
+rm_restart(const char *cmd, const char *back)
+{
+    free(rm_next);
+    free(rm_back);
+    rm_next = strdup(cmd);
+    rm_back = strdup(back);
+    rm_when = ag_now();
+    ag_stop_child();
+}
+
+/*
+ * The harness has ended.  Returns 1 when another one was started in its place:
+ * the panel does not notice.
+ */
+    static int
+rm_pass_on(int status)
+{
+    char *cmd = rm_next;
+
+    if (cmd == NULL && rm_started && rm_back != NULL && status != 0
+            && ag_since(rm_when) < RM_START)
+    {
+        /* It did not start.  Go on with what was there before. */
+        cmd = rm_back;
+        rm_back = NULL;
+        (void)rm_say("RESTARTED 0\n");
+    }
+    if (cmd == NULL)
+        return 0;
+    rm_next = NULL;
+    rm_started = rm_back != NULL;
+    rm_when = ag_now();
+    (void)ag_read_pty(4 * AG_BUF);
+    close(ag_master);
+    ag_master = -1;
+    ag_to_pty.len = ag_to_pty.off = 0;
+    (void)ag_sb_clear(NULL);
+    vterm_free(ag_vt);
+    ag_vt = NULL;
+    ag_altscreen = 0;
+    ag_pasting = 0;
+    ag_sync_seen = 0;
+    setenv("AVIM_AGENT_CMD", cmd, 1);
+    free(cmd);
+    if (!ag_start_vterm() || ag_open_pty(ag_rows, ag_cols) != 0)
+        return 0;
+    fcntl(ag_master, F_SETFL, fcntl(ag_master, F_GETFL) | O_NONBLOCK);
+    if (rm_sock >= 0)
+    {
+        char buf[64];
+
+        snprintf(buf, sizeof buf, "PID %ld\n%s", (long)ag_pid,
+                rm_started ? "RESTARTED 1\n" : "");
+        (void)rm_say(buf);
+    }
+    ag_touch();
+    return 1;
+}
+
+/* Take what the server sent: a word and a number, then as many bytes. */
+    static void
+rm_take(void)
+{
+    for (;;)
+    {
+        char *s = rm_in.buf + rm_in.off;
+        size_t have = rm_in.len - rm_in.off;
+        char *nl = have > 0 ? memchr(s, '\n', have) : NULL;
+        int a = 0, b = 0;
+        size_t head;
+
+        if (nl == NULL)
+            return;
+        *nl = '\0';
+        head = (size_t)(nl + 1 - s);
+        if (sscanf(s, "SIZE %d %d", &a, &b) == 2)
+        {
+            rm_in.off += head;
+            if (!rm_sized)
+            {
+                rm_panel_rows = ag_rows;
+                rm_panel_cols = ag_cols;
+                rm_sized = 1;
+            }
+            if (ag_set_size(a > RM_ROWS ? RM_ROWS : a, b))
+            {
+                ag_busy_input();
+                ag_resize_child();
+            }
+            continue;
+        }
+        if (sscanf(s, "%*s %d", &a) != 1 || a < 0)
+        {
+            rm_in.off += head;
+            continue;
+        }
+        if (have - head < (size_t)a)
+        {
+            *nl = '\n';		/* the rest still comes */
+            return;
+        }
+        rm_in.off += head + (size_t)a;
+        ag_busy_input();
+        if (strncmp(s, "KEY ", 4) == 0)
+            ag_keys((unsigned char *)nl + 1, a);
+        else if (strncmp(s, "SAY ", 4) == 0)
+            rm_message(nl + 1, a);
+        else if (strncmp(s, "RESTART ", 8) == 0 && a > 1)
+        {
+            /* Two commands, with a NUL between them. */
+            char *two = malloc((size_t)a + 1);
+            size_t n;
+
+            if (two == NULL)
+                continue;
+            memcpy(two, nl + 1, (size_t)a);
+            two[a] = '\0';
+            n = strlen(two);
+            rm_restart(two, n < (size_t)a ? two + n + 1 : "");
+            free(two);
+        }
+    }
+}
+
+/* What the main loop has to wait for. */
+    static void
+rm_watch(fd_set *rf, fd_set *wf, int *maxfd, long *wait)
+{
+    long ms = -1;
+
+    if (rm_next != NULL && ag_since(rm_when) >= RM_STOP && ag_pid > 1)
+    {
+        kill(-ag_pid, SIGKILL);
+        rm_when = ag_now();
+    }
+    if (rm_sock < 0)
+        return;
+    rm_message_turn();
+    ms = rm_publish();
+    if (rm_finding && (ms < 0 || ms > 20))
+        ms = 20;
+    if (ms >= 0 && (*wait < 0 || ms < *wait))
+        *wait = ms;
+    if (!queue_flush(&ag_to_srv, rm_sock))
+    {
+        rm_close();
+        *wait = 0;
+        return;
+    }
+    FD_SET(rm_sock, rf);
+    if (!queue_empty(&ag_to_srv))
+        FD_SET(rm_sock, wf);
+    if (rm_sock > *maxfd)
+        *maxfd = rm_sock;
+}
+
+    static void
+rm_turn(fd_set *rf)
+{
+    static char buf[AG_BUF];
+
+    if (rm_sock < 0 || rf == NULL || !FD_ISSET(rm_sock, rf))
+        return;
+    for (;;)
+    {
+        ssize_t n = read(rm_sock, buf, sizeof buf);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        if (n <= 0 || !queue_add(&rm_in, buf, (size_t)n))
+        {
+            /* The server is gone, go on as before. */
+            rm_close();
+            return;
+        }
+    }
+    rm_take();
+}
+
     static void
 agent_unix(void)
 {
@@ -1914,6 +2445,11 @@ agent_unix(void)
                     status = WEXITSTATUS(st);
                 else if (WIFSIGNALED(st))
                     status = 128 + WTERMSIG(st);
+                if (rm_pass_on(status))
+                {
+                    pty_open = 1;
+                    continue;
+                }
                 ag_pid = -1;
                 break;
             }
@@ -1938,6 +2474,7 @@ agent_unix(void)
             if (ag_master > maxfd)
                 maxfd = ag_master;
         }
+        rm_watch(&rf, &wf, &maxfd, &wait);
         /* SIGCHLD can arrive just before select(). */
         if (wait < 0 || wait > 250)
             wait = 250;
@@ -1958,8 +2495,10 @@ agent_unix(void)
         if (pr > 0 && pty_open && FD_ISSET(ag_master, &rf)
                 && !ag_read_pty(4 * AG_BUF))
             pty_open = 0;
+        rm_turn(pr > 0 ? &rf : NULL);
     }
 
+    rm_close();
     if (ag_pid <= 0)
     {
         if (pty_open)

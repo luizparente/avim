@@ -793,6 +793,7 @@ OBJ = \
 	$(OUTDIR)\avimsup.obj \
 	$(OUTDIR)\avimcomp.obj \
 	$(OUTDIR)\avimagent.obj \
+	$(OUTDIR)\avimserver.obj \
 	$(OUTDIR)\sha256.obj \
 	$(OUTDIR)\sign.obj \
 	$(OUTDIR)\socketserver.obj \
@@ -1804,6 +1805,8 @@ $(OUTDIR)/avimsup.obj: $(OUTDIR) avimsup.c $(INCL)
 $(OUTDIR)/avimcomp.obj: $(OUTDIR) avimcomp.c $(INCL)
 
 $(OUTDIR)/avimagent.obj: $(OUTDIR) avimagent.c $(INCL)
+
+$(OUTDIR)/avimserver.obj: $(OUTDIR) avimserver.c avimserver.h
 
 $(OUTDIR)/sha256.obj: $(OUTDIR) sha256.c $(INCL)
 

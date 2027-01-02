@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>aVim</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#16181d">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316181d'/%3E%3Cpath d='M8 23 16 8l8 15' fill='none' stroke='%23b7c83d' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style nonce="{{nonce}}">{{style}}</style>
+</head>
+<body>
+<div id="app" data-view="home">
+  <aside id="side" aria-label="Sessions">
+    <div class="side-top">
+      <button id="brand" class="brand" type="button"><b>aVim</b><span id="host"></span></button>
+      <button id="sideClose" class="icon" type="button" aria-label="Close the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <nav id="list"></nav>
+    <button class="new" type="button" data-new><span>+</span> Start new session</button>
+  </aside>
+  <div id="veil"></div>
+  <main>
+    <header>
+      <button id="back" class="icon" type="button" aria-label="All sessions"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+      <div id="title"><b></b><span></span></div>
+      <button id="size" class="icon only-session" type="button" aria-label="Text size"><svg viewBox="0 0 24 24"><path d="M3 18L8 6l5 12M4.8 14h6.4M15 18l3-7.5 3 7.5M16.1 15.5h3.8"/></svg></button>
+      <button id="burger" class="icon" type="button" aria-label="Sessions"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><i></i></button>
+    </header>
+    <div id="net" role="status" hidden></div>
+    <section id="home">
+      <div class="bar"><span>sessions</span><span class="live"><i></i><b id="count">0</b> running</span></div>
+      <div id="field"><svg id="edges" aria-hidden="true"></svg></div>
+    </section>
+    <section id="session">
+      <div id="term" tabindex="0" aria-label="The screen of the agent"><div id="doc"><div id="cursor"></div></div></div>
+      <button id="latest" type="button" hidden>Latest <svg viewBox="0 0 24 24"><path d="M12 5v13M6.5 12.5L12 18l5.5-5.5"/></svg></button>
+      <div id="none" hidden>
+        <h2>No agent runs here</h2>
+        <p>Start one. It works on the computer, in the worktree of this session.</p>
+        <div class="pick"></div>
+      </div>
+      <div id="dock">
+        <button id="ask" type="button" hidden><span><b></b></span><i>Answer</i></button>
+        <div id="chips"></div>
+        <div id="keys" hidden></div>
+        <form id="say" autocomplete="off">
+          <textarea id="text" rows="1" placeholder="Message" enterkeyhint="enter" aria-label="Message"></textarea>
+          <input id="direct" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Every key goes to the agent" aria-label="Keys for the agent" hidden>
+          <button id="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path class="go" d="M12 19V5.5M5.5 11.5L12 5l6.5 6.5"/><rect class="halt" x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+        </form>
+      </div>
+    </section>
+    <section id="over" hidden><div><h2></h2><p></p><button class="main" type="button" hidden>Try again</button></div></section>
+  </main>
+  <div id="toasts" popover="manual" aria-live="polite"></div>
+</div>
+<dialog id="dialog"></dialog>
+<noscript>This page needs JavaScript.</noscript>
+<script nonce="{{nonce}}">{{script}}</script>
+</body>
+</html>

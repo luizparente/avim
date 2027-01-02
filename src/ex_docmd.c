@@ -121,6 +121,7 @@ static void	ex_newsession(exarg_T *eap);
 static void	ex_session(exarg_T *eap);
 static void	ex_closesession(exarg_T *eap);
 static void	ex_settings(exarg_T *eap);
+static void	ex_startserver(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
 # define ex_toggleterminal	ex_ni
@@ -130,6 +131,7 @@ static void	ex_settings(exarg_T *eap);
 # define ex_session		ex_ni
 # define ex_closesession	ex_ni
 # define ex_settings		ex_ni
+# define ex_startserver		ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6854,6 +6856,26 @@ ex_settings(exarg_T *eap)
     typval_T	argv[1];
     typval_T	rettv;
     char_u	func[] = "avim#settings#Open";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":startserver": use the sessions from a phone or another computer.
+ * ":starts" is this command, ":start" and shorter is ":startinsert".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_startserver(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#server#Start";
 
     if (eap->skip)
 	return;

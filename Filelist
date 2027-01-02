@@ -42,6 +42,9 @@ SRC_ALL =	\
 		src/arglist.c \
 		src/ascii.h \
 		src/autocmd.c \
+		src/avimnet.h \
+		src/avimpreview.c \
+		src/avimpreview.h \
 		src/avimqr.c \
 		src/avimserver.c \
 		src/avimserver.h \
@@ -919,6 +922,13 @@ RT_SCRIPTS =	\
 		runtime/autoload/*.vim \
 		runtime/autoload/README.txt \
 		runtime/autoload/avim/*.vim \
+		runtime/autoload/avim/preview/index.html \
+		runtime/autoload/avim/preview/markdown.js \
+		runtime/autoload/avim/preview/mermaid-LICENSE.txt \
+		runtime/autoload/avim/preview/mermaid.min.js \
+		runtime/autoload/avim/preview/page.js \
+		runtime/autoload/avim/preview/paint.vim \
+		runtime/autoload/avim/preview/style.css \
 		runtime/autoload/avim/server/app.js \
 		runtime/autoload/avim/server/index.html \
 		runtime/autoload/avim/server/paint.vim \

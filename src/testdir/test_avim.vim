@@ -61,6 +61,7 @@ func TearDown()
   silent! nunmap <Space>w
   silent! nunmap <Space>x
   silent! nunmap <Space>q
+  silent! nunmap <Space>p
   silent! nunmap [w
   silent! nunmap ]w
   silent! call avim#session#Reset()

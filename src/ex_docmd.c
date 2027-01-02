@@ -122,6 +122,7 @@ static void	ex_session(exarg_T *eap);
 static void	ex_closesession(exarg_T *eap);
 static void	ex_settings(exarg_T *eap);
 static void	ex_startserver(exarg_T *eap);
+static void	ex_preview(exarg_T *eap);
 #else
 # define ex_updatefromsource	ex_ni
 # define ex_toggleterminal	ex_ni
@@ -132,6 +133,7 @@ static void	ex_startserver(exarg_T *eap);
 # define ex_closesession	ex_ni
 # define ex_settings		ex_ni
 # define ex_startserver		ex_ni
+# define ex_preview		ex_ni
 #endif
 static void	ex_print(exarg_T *eap);
 #ifdef FEAT_BYTEOFF
@@ -6876,6 +6878,26 @@ ex_startserver(exarg_T *eap)
     typval_T	argv[1];
     typval_T	rettv;
     char_u	func[] = "avim#server#Start";
+
+    if (eap->skip)
+	return;
+    argv[0].v_type = VAR_UNKNOWN;
+    if (call_vim_function(func, 0, argv, &rettv) == OK)
+	clear_tv(&rettv);
+}
+#endif
+
+/*
+ * ":preview": show the Markdown or Mermaid file in a browser.
+ * ":previe" is this command, ":previ" and shorter is ":previous".
+ */
+#ifdef FEAT_EVAL
+    static void
+ex_preview(exarg_T *eap)
+{
+    typval_T	argv[1];
+    typval_T	rettv;
+    char_u	func[] = "avim#preview#Command";
 
     if (eap->skip)
 	return;

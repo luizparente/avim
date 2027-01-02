@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>aVim preview</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316181d'/%3E%3Cpath d='M8 23 16 8l8 15' fill='none' stroke='%23b7c83d' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>{{style.css}}</style>
+</head>
+<body>
+<header class="pv-bar"><b></b><span class="pv-dir"></span><span class="pv-state" role="status"></span></header>
+<div class="pv-note" role="status" hidden><span></span></div>
+<div class="pv-note pv-images" hidden><span></span> <a href="?remote=1">Load them</a></div>
+<main class="pv-doc"></main>
+<noscript>This page needs JavaScript.</noscript>
+<script nonce="{{nonce}}">{{markdown.js}}</script>
+<script nonce="{{nonce}}">{{page.js}}</script>
+</body>
+</html>

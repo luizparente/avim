@@ -896,6 +896,7 @@ OBJ = \
 	$(OUTDIR)/avimcomp.o \
 	$(OUTDIR)/avimagent.o \
 	$(OUTDIR)/avimserver.o \
+	$(OUTDIR)/avimpreview.o \
 	$(OUTDIR)/sha256.o \
 	$(OUTDIR)/sign.o \
 	$(OUTDIR)/socketserver.o \

@@ -1,0 +1,106 @@
+/* aVim: the page of ":preview".  It follows the light or dark setting of the
+ * computer, and a document looks much like it does on GitHub.  The names of the
+ * page itself start with "pv-", a document cannot use these. */
+:root{
+  color-scheme:light dark;
+  --bg:#fff;--ink:#1f2328;--mute:#59636e;--line:#d1d9e0;--soft:#d1d9e0b3;--panel:#f6f8fa;--code:#818b981f;
+  --link:#0969da;--bad:#d1242f;--bad-bg:#ffebe9;--live:#1a7f37;--mark:#fff8c5;
+  --note:#0969da;--tip:#1a7f37;--important:#8250df;--warning:#9a6700;--caution:#d1242f;
+  --c:#59636e;--s:#0a3069;--n:#0550ae;--k:#cf222e;--f:#6639ba;--t:#953800;--p:#0550ae;--i:#953800;--x:#116329;
+  --a:#116329;--r:#82071e;--a-bg:#dafbe1;--r-bg:#ffebe9;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;
+}
+/* The dark one has the colors of aVim. */
+@media (prefers-color-scheme:dark){:root{
+  --bg:#16181d;--ink:#dcdee3;--mute:#9197a2;--line:#3a3f48;--soft:#3a3f48b3;--panel:#1e2128;--code:#abb2bf26;
+  --link:#61afef;--bad:#e06c75;--bad-bg:#e06c751f;--live:#b7c83d;--mark:#e5c07b40;
+  --note:#61afef;--tip:#98c379;--important:#c678dd;--warning:#e5c07b;--caution:#e06c75;
+  --c:#7f848e;--s:#98c379;--n:#d19a66;--k:#569cd6;--f:#61afef;--t:#e5c07b;--p:#56b6c2;--i:#e06c75;--x:#d98a80;
+  --a:#98c379;--r:#e06c75;--a-bg:#0f3320;--r-bg:#4a1519;
+}}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{overflow-anchor:none;scroll-padding-top:56px;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+
+.pv-bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;height:40px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--bg);font-size:13px;white-space:nowrap}
+.pv-bar b{overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.pv-dir{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--mute)}
+.pv-state{display:flex;align-items:center;gap:7px;color:var(--mute)}
+.pv-state::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.pv-state.on::before{background:var(--live)}
+.pv-note{padding:9px 16px;border-bottom:1px solid var(--line);background:var(--panel);font-size:14px}
+.pv-note a{color:var(--link)}
+.pv-message{padding:18vh 0;color:var(--mute);text-align:center}
+
+.pv-doc{max-width:980px;margin:0 auto;padding:32px 32px 30vh;overflow-wrap:break-word}
+@media (max-width:640px){.pv-doc{padding:20px 16px 30vh}}
+.pv-doc>:first-child{margin-top:0!important}
+.pv-doc p,.pv-doc blockquote,.pv-doc ul,.pv-doc ol,.pv-doc dl,.pv-doc table,.pv-doc pre,.pv-doc details,.pv-doc .alert,.pv-doc figure{margin:0 0 16px}
+.pv-doc h1,.pv-doc h2,.pv-doc h3,.pv-doc h4,.pv-doc h5,.pv-doc h6{margin:24px 0 16px;font-weight:600;line-height:1.25}
+.pv-doc h1{padding-bottom:.3em;border-bottom:1px solid var(--soft);font-size:2em}
+.pv-doc h2{padding-bottom:.3em;border-bottom:1px solid var(--soft);font-size:1.5em}
+.pv-doc h3{font-size:1.25em}
+.pv-doc h4{font-size:1em}
+.pv-doc h5{font-size:.875em}
+.pv-doc h6{color:var(--mute);font-size:.85em}
+.pv-doc a{color:var(--link);text-underline-offset:.2em}
+.pv-doc a:not([href]){color:inherit;text-decoration:none}
+.pv-doc ul,.pv-doc ol{padding-left:2em}
+.pv-doc :is(ul,ol) :is(ul,ol){margin-bottom:0}
+.pv-doc ol ol,.pv-doc ul ol{list-style-type:lower-roman}
+.pv-doc :is(ul,ol) :is(ul,ol) ol{list-style-type:lower-alpha}
+.pv-doc li+li{margin-top:.25em}
+.pv-doc li>p{margin-top:16px}
+.pv-doc li.task{list-style:none}
+.pv-doc li.task input{margin:0 .2em .25em -1.4em;vertical-align:middle}
+.pv-doc blockquote{padding:0 1em;border-left:.25em solid var(--line);color:var(--mute)}
+.pv-doc :is(blockquote,.alert,li,details,td,th,dd)>:last-child{margin-bottom:0}
+.pv-doc hr{height:.25em;margin:24px 0;border:0;background:var(--line)}
+.pv-doc img{max-width:100%;height:auto;vertical-align:middle}
+.pv-doc img[align=left]{margin-right:16px}
+.pv-doc img[align=right]{margin-left:16px}
+.pv-doc .no-image{display:inline-block;padding:1px 8px;border:1px dashed var(--line);border-radius:6px;color:var(--mute);font-size:.85em}
+.pv-doc table{display:block;width:max-content;max-width:100%;overflow:auto;border-spacing:0;border-collapse:collapse}
+.pv-doc th,.pv-doc td{padding:6px 13px;border:1px solid var(--line)}
+.pv-doc th{font-weight:600}
+.pv-doc tr:nth-child(2n){background:var(--panel)}
+.pv-doc dt{font-weight:600;font-style:italic}
+.pv-doc dd{margin:0 0 16px;padding:0 16px}
+.pv-doc summary{cursor:pointer}
+.pv-doc details[open]>summary{margin-bottom:8px}
+.pv-doc mark{background:var(--mark);color:inherit}
+.pv-doc sub,.pv-doc sup{font-size:75%;line-height:0}
+.pv-doc :is(code,tt,samp){padding:.2em .4em;border-radius:6px;background:var(--code);font:85%/1.45 var(--mono);white-space:break-spaces}
+.pv-doc pre{padding:16px;overflow:auto;border-radius:6px;background:var(--panel);font:85%/1.45 var(--mono);tab-size:4}
+.pv-doc pre code{padding:0;background:none;font:inherit;white-space:pre}
+.pv-doc kbd{display:inline-block;padding:4px 5px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--panel);font:11px/10px var(--mono);vertical-align:middle}
+.pv-doc .alert{--alert:var(--note);padding:8px 16px;border-left:.25em solid var(--alert)}
+.pv-doc .alert-title{color:var(--alert);font-weight:600}
+.pv-doc .tip{--alert:var(--tip)}
+.pv-doc .important{--alert:var(--important)}
+.pv-doc .warning{--alert:var(--warning)}
+.pv-doc .caution{--alert:var(--caution)}
+.pv-doc .footnotes{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);color:var(--mute);font-size:12px}
+.pv-doc .footnote{padding:0 2px;text-decoration:none}
+.pv-doc .back{text-decoration:none}
+.pv-doc :target:not(h1,h2,h3,h4,h5,h6){border-radius:4px;background:var(--mark)}
+
+/* The code, see paint.vim. */
+.pv-c{color:var(--c)}.pv-s{color:var(--s)}.pv-n{color:var(--n)}.pv-k{color:var(--k)}.pv-f{color:var(--f)}
+.pv-t{color:var(--t)}.pv-p{color:var(--p)}.pv-i{color:var(--i)}.pv-x{color:var(--x)}.pv-d{color:var(--k);font-weight:600}
+.pv-u{text-decoration:underline}.pv-h{color:var(--f);font-weight:600}.pv-g{color:var(--t)}
+.pv-a{color:var(--a);background:var(--a-bg)}.pv-r{color:var(--r);background:var(--r-bg)}
+
+.pv-doc .pv-diagram{overflow:auto;text-align:center}
+.pv-diagram svg{max-width:100%;height:auto}
+.pv-diagram.old .pv-svg{opacity:.35}
+.pv-wait{padding:40px 0;color:var(--mute);font-size:14px}
+.pv-error{margin:0 0 12px;padding:10px 14px;border-left:.25em solid var(--bad);background:var(--bad-bg);font:13px/1.45 var(--mono);text-align:left;white-space:pre-wrap}
+.pv-diagram pre{text-align:left}
+
+@media print{
+  .pv-bar,.pv-note{display:none}
+  .pv-doc{max-width:none;padding:0}
+}

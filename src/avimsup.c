@@ -45,6 +45,7 @@
 #include "avimcomp.h"
 #include "avimagent.h"
 #include "avimserver.h"
+#include "avimpreview.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -6887,6 +6888,7 @@ sup_skip(int argc, char **argv)
 		|| strcmp(a, "--avim-compositor") == 0
 		|| strcmp(a, "--avim-agent") == 0
 		|| strcmp(a, "--avim-server") == 0
+		|| strcmp(a, "--avim-preview") == 0
 		|| strcmp(a, "--not-a-term") == 0
 		|| strcmp(a, "--stdio-channel") == 0
 		|| strcmp(a, "--version") == 0
@@ -6964,6 +6966,8 @@ avimsup_maybe_run(int argc, char **argv)
 	avimagent_run(argc, argv);
     if (avimserver_wanted(argc, argv))
 	avimserver_run(argv[0]);
+    if (avimpreview_wanted(argc, argv))
+	avimpreview_run(argv[0]);
     if (sup_skip(argc, argv))
 	return;
 #ifndef _WIN32

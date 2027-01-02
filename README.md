@@ -66,6 +66,7 @@ other Vim keys are unchanged.
 | `Space` `n`                   | open a new empty file, "Untitled"                                |
 | `Space` `r`                   | in the File Explorer: rename a file or directory where its name is |
 | `Space` `Del`                 | in the File Explorer: delete a file or directory, asks first (macOS: also `Space` `Backspace`) |
+| `Space` `p` or `:preview`     | show a Markdown or Mermaid file in your browser, see [Preview](#preview) |
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
 | `Space` `q`                   | quit aVim, asks first; sessions can be kept for later            |
@@ -106,6 +107,16 @@ a skill. The agents keep working on your computer, which waits until you press
 
 The server runs only while you use it, needs nothing installed, and encrypts all
 that is said with a key that is in the code. Linux and macOS. See `:help avim-server`.
+
+## Preview
+
+Press `Space` `p` in a Markdown or Mermaid file, or on one in an explorer. It opens
+in your browser as it looks on GitHub, diagrams included, and is updated each time
+the file is saved, by you or by your agent. The next file you preview is shown in the
+same tab.
+
+A small server does this. Only your computer can connect to it, and it stops after
+you close the tab. Linux and macOS. See `:help avim-preview`.
 
 ## Settings
 
@@ -166,3 +177,6 @@ install.
 aVim is maintained by Luiz Parente. The editor underneath is Vim, created by
 Bram Moolenaar and the Vim contributors. Vim is Charityware, see
 [`runtime/doc/uganda.txt`](runtime/doc/uganda.txt).
+
+Diagrams in the preview are drawn by [Mermaid](https://github.com/mermaid-js/mermaid),
+which comes with aVim under the [MIT license](runtime/autoload/avim/preview/mermaid-LICENSE.txt).

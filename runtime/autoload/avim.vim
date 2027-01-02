@@ -3,7 +3,7 @@ vim9script
 # aVim: the Agentic Vim window layout
 #
 # Maintainer:	Luiz Parente
-# Last Change:	2026 Dec 31
+# Last Change:	2027 Jan 02
 #
 # A green ribbon at the top, and four panels (the two explorers share the left
 # side, one is shown at a time):
@@ -2240,6 +2240,10 @@ def SetupMappings()
   # then the "x" would delete a character in it.
   nnoremap <silent> <Space>x <ScriptCmd>CloseCurrentTab()<CR>
   nnoremap <silent> <Space>q <ScriptCmd>Quit()<CR>
+  # The same, for the "p".  A mapping of the user's own stays.
+  if maparg('<Space>p', 'n') == ''
+    nnoremap <silent> <Space>p <ScriptCmd>avim#preview#Open()<CR>
+  endif
 enddef
 
 def SetupAutocmds()
@@ -2812,6 +2816,17 @@ def FindKey(view: string, key: string): number
     endfor
   endif
   return 0
+enddef
+
+# The full path of the file on the cursor line of an explorer, '' when there is
+# none.
+export def CursorFile(): string
+  var item = CursorItem()
+  if get(item, 'kind', '') != 'file'
+    return ''
+  endif
+  var root = b:avim_view == 'diff' && git_root != '' ? git_root : getcwd()
+  return root .. '/' .. item.path
 enddef
 
 # <CR> and <Space> in an explorer: open the file, or open or close the

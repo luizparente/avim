@@ -1,6 +1,7 @@
 vim9script
 
-# aVim: ":preview" and <Space>p, a Markdown or Mermaid file in the browser.
+# aVim: ":preview" and <Space>p, a Markdown, Mermaid or HTML file in the
+# browser.
 #
 # Maintainer:	Luiz Parente
 # Last Change:	2027 Jan 02
@@ -12,8 +13,8 @@ vim9script
 
 # Where the files of the web page are.
 const PAGE_DIR = expand('<script>:p:h') .. '/preview'
-# The same files as is_document() in src/avimpreview.c.
-const SUPPORTED = '\c\.\%(md\|markdown\|mermaid\|mmd\)$'
+# The same files as is_document() and is_html() in src/avimpreview.c.
+const SUPPORTED = '\c\.\%(md\|markdown\|mermaid\|mmd\|html\|htm\)$'
 
 var job: any = null_job
 var url = ''

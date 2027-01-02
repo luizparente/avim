@@ -1,6 +1,6 @@
 /* vi:set ts=8 sts=4 sw=4 et:
  *
- * aVim: the preview of Markdown and Mermaid files.  The editor starts this
+ * aVim: the preview of Markdown, Mermaid and HTML files.  The editor starts this
  * process for ":preview".  It serves the preview to a browser on this computer.
  */
 

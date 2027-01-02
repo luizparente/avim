@@ -923,6 +923,7 @@ RT_SCRIPTS =	\
 		runtime/autoload/README.txt \
 		runtime/autoload/avim/*.vim \
 		runtime/autoload/avim/preview/index.html \
+		runtime/autoload/avim/preview/live.js \
 		runtime/autoload/avim/preview/markdown.js \
 		runtime/autoload/avim/preview/mermaid-LICENSE.txt \
 		runtime/autoload/avim/preview/mermaid.min.js \

@@ -18,7 +18,7 @@ work in Insert mode or Terminal-Job mode.  CTRL-] leaves a terminal job.
 			|:toggleterminal|
 	<Space>c	Commit Dialog.  |avim-commit|
 	<Space>n	New file.  |avim-new-file|
-	<Space>p	Markdown or Mermaid file in the browser.
+	<Space>p	Markdown, Mermaid or HTML file in the browser.
 			|avim-preview|
 	<Space><Del>	Delete a file, in the File Explorer.  |avim-delete-file|
 			On macOS <Space><BS> too.

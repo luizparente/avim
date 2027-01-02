@@ -66,7 +66,7 @@ other Vim keys are unchanged.
 | `Space` `n`                   | open a new empty file, "Untitled"                                |
 | `Space` `r`                   | in the File Explorer: rename a file or directory where its name is |
 | `Space` `Del`                 | in the File Explorer: delete a file or directory, asks first (macOS: also `Space` `Backspace`) |
-| `Space` `p` or `:preview`     | show a Markdown or Mermaid file in your browser, see [Preview](#preview) |
+| `Space` `p` or `:preview`     | show a Markdown, Mermaid or HTML file in your browser, see [Preview](#preview) |
 | `Space` `s`                   | save the file, asks for a name when it is "Untitled"             |
 | `Space` `x`                   | close the file tab that is shown, asks about unsaved changes     |
 | `Space` `q`                   | quit aVim, asks first; sessions can be kept for later            |
@@ -110,9 +110,10 @@ that is said with a key that is in the code. Linux and macOS. See `:help avim-se
 
 ## Preview
 
-Press `Space` `p` in a Markdown or Mermaid file, or on one in an explorer. It opens
-in your browser as it looks on GitHub, diagrams included, and is updated each time
-the file is saved, by you or by your agent. The next file you preview is shown in the
+Press `Space` `p` in a Markdown, Mermaid or HTML file, or on one in an explorer. It
+opens in your browser, Markdown as it looks on GitHub with its diagrams, and is updated
+each time the file is saved, by you or by your agent. For an HTML page that goes for its
+styles, scripts and images too. The next file you preview is shown in the
 same tab.
 
 A small server does this. Only your computer can connect to it, and it stops after

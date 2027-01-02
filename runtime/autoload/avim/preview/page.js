@@ -11,9 +11,7 @@
 const parts = location.pathname.split('/');
 const base = `/${parts[1]}/`;
 const root = parts[3];
-const quoted = parts.slice(4).join('/');
-const path = decodeURIComponent(quoted);
-const name = path.replace(/^.*\//, '');
+let quoted, path, name;
 const remote = location.search === '?remote=1';
 const nonce = document.currentScript.nonce;
 const UNSUPPORTED = 'Preview not supported for this file type.';
@@ -24,9 +22,16 @@ const note = document.querySelector('.pv-note');
 const images = document.querySelector('.pv-images');
 const dark = matchMedia('(prefers-color-scheme: dark)');
 
-document.title = name + ' - aVim preview';
-document.querySelector('.pv-bar b').textContent = name;
-document.querySelector('.pv-dir').textContent = path.slice(0, -name.length).replace(/\/$/, '');
+function setFile(q) {
+  quoted = q;
+  path = decodeURIComponent(q);
+  name = path.replace(/^.*\//, '');
+  document.title = name + ' - aVim preview';
+  document.querySelector('.pv-bar b').textContent = name;
+  document.querySelector('.pv-dir').textContent = path.slice(0, -name.length).replace(/\/$/, '');
+}
+
+setFile(parts.slice(4).join('/'));
 
 function tell(text) {
   note.firstElementChild.textContent = text;
@@ -435,11 +440,124 @@ async function get() {
   }
 }
 
+// An HTML file {{{1
+//
+// It is shown as it is, in a frame.  It comes from another port, so that its
+// scripts cannot reach this page.  There live.js is put in it, which says what
+// is shown and does what it is asked here.
+
+const frame = document.querySelector('.pv-site');
+const HTML = /\.html?$/i;
+let site = null;              // {origin, top, tab}: where the files of it are
+let answered = false;         // the page in the frame can be asked something
+let gone = false;
+let asked = 0;
+let changing = 0;
+const changes = new Set();
+
+async function openSite() {
+  const answer = await fetch(`${base}s/${root}/${quoted}`);
+  if (!answer.ok) {
+    message('This file cannot be shown.');
+    return;
+  }
+  const [port, tab, there] = (await answer.text()).split(' ');
+  const origin = `http://${location.hostname}:${port}`;
+  site = {origin, top: `/${tab}/`, tab, port};
+  if (there === '1') loadFrame();
+  else {
+    gone = true;
+    message('This file does not exist.');
+  }
+}
+
+function loadFrame() {
+  for (const b of blocks) b.el.remove();
+  blocks = [];
+  body.hidden = true;
+  frame.hidden = false;
+  document.body.classList.add('pv-with-site');
+  frame.src = site.origin + site.top + quoted + location.hash;
+  wait(() => tell(`The page does not come. When aVim runs on another computer, port ${site.port} has to be forwarded too.`));
+}
+
+// Call "late" when nothing comes from the frame.
+function wait(late) {
+  clearTimeout(asked);
+  asked = setTimeout(late, 4000);
+}
+
+// A file changed that the page uses, "" when nothing did.
+function siteEvent(word, file) {
+  const mine = file === '' || file === path;
+  if (mine && word === 'gone') {
+    gone = true;
+    if (answered) tell('This file is gone. This is what was in it.');
+    return;
+  }
+  if (mine && gone) {
+    gone = false;
+    tell('');
+  } else if (file === '') return;
+  changes.add(file);
+  // There can be more of them, when an agent writes them or a program does.
+  clearTimeout(changing);
+  changing = setTimeout(update, 100);
+}
+
+function update() {
+  if (gone) return;
+  const files = [...changes];
+  changes.clear();
+  if (!answered) {
+    loadFrame();
+    return;
+  }
+  const css = files.every(f => /\.css$/i.test(f)) ? files : null;
+  frame.contentWindow.postMessage({avim: css ? 'css' : 'reload', css}, site.origin);
+  wait(loadFrame);
+}
+
+addEventListener('message', e => {
+  if (!site || e.source !== frame.contentWindow || e.origin !== site.origin || !e.data) return;
+  const at = e.data.avim;
+  if (typeof at !== 'string') return;
+  clearTimeout(asked);
+  if (!answered) tell('');
+  answered = true;
+  if (!at.startsWith(site.top)) return;
+  // The reader can follow a link there, then that file is the one to show.
+  const to = at.slice(site.top.length).replace(/(^|\/)$/, '$1index.html');
+  try {
+    if (decodeURIComponent(to) === path) return;
+  } catch {
+    return;
+  }
+  const url = `${base}v/${root}/${to}`;
+  if (!HTML.test(to)) {
+    location.replace(url);
+    return;
+  }
+  history.replaceState(null, '', url);
+  setFile(to);
+  gone = false;
+  const old = events;
+  listen();
+  if (old) old.close();
+});
+
+frame.addEventListener('load', () => {
+  // The keys are for the page.
+  if (document.activeElement === document.body) frame.focus();
+});
+
+// Events {{{1
+
 let failed = 0;
 let events = null;
 
 function listen() {
-  events = new EventSource(`${base}e/${root}/${quoted}`);
+  events = new EventSource(`${base}e/${root}/${quoted}${site ? '?tab=' + site.tab : ''}`);
   events.onmessage = e => {
     const at = e.data.indexOf(' ');
     const word = e.data.slice(0, at), arg = e.data.slice(at + 1);
@@ -455,7 +573,8 @@ function listen() {
     failed = 0;
     state.textContent = 'Live';
     state.classList.add('on');
-    if (word === 'gone') {
+    if (site) siteEvent(word, arg);
+    else if (word === 'gone') {
       if (shown) tell('This file is gone. This is what was in it.');
       have = '';
     } else if (arg !== have) {
@@ -479,7 +598,7 @@ function ended() {
   if (failed < 60) setTimeout(listen, failed < 4 ? 500 : 5000);
 }
 
-get().then(listen);
+(HTML.test(name) ? openSite() : get()).then(listen);
 
 })();
 

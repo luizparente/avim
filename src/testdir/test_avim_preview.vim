@@ -1,4 +1,5 @@
-" Tests for ":preview" and <Space>p: a Markdown or Mermaid file in the browser.
+" Tests for ":preview" and <Space>p: a Markdown, Mermaid or HTML file
+" in the browser.
 
 scriptencoding utf-8
 source util/check.vim
@@ -108,6 +109,32 @@ func Test_avim_preview_server()
   call assert_match('\V' .. url, said)
   call WaitForAssert({-> assert_equal([url], s:Opened())})
   let out = system('python3 ' .. s:script .. ' check ' .. url .. ' ' .. top .. ' 2>&1')
+  call assert_equal("ok\n", out)
+endfunc
+
+" An HTML file has a port of its own, and can use the files around it.
+func Test_avim_preview_html()
+  CheckExecutable python3
+  let top = s:dir .. '/project'
+  for dir in ['web/sub', 'shared', '.hidden']
+    call mkdir(top .. '/' .. dir, 'p')
+  endfor
+  call writefile(['<!DOCTYPE html>', '<!-- <head> -->', "<html a=\">\"><head><meta charset=\"latin1\"><p>\xe9</p>"],
+        \ top .. '/web/page.html')
+  call writefile(['text'], top .. '/web/bare.htm')
+  call writefile(['sub'], top .. '/web/sub/index.html')
+  call writefile(['a{}'], top .. '/web/a.css')
+  call writefile(['a{}'], top .. '/web/unused.css')
+  call writefile(['let b'], top .. '/shared/b c.js')
+  call writefile(['0123456789'], top .. '/web/v.mp4', 'b')
+  for file in ['/notes.md', '/.env', '/.env.json', '/.hidden/x.js', '/.git/x.json', '/web/key.pem', '/web/noext', '/../secret.json']
+    call writefile(['secret'], top .. file)
+  endfor
+  call system('cd ' .. top .. '/web && ln -s ../../secret.json out.json && ln -s ../.env.json env.json')
+
+  exe 'edit ' .. top .. '/web/page.html'
+  call s:Preview('preview at http')
+  let out = system('python3 ' .. s:script .. ' html ' .. avim#preview#Url() .. ' ' .. top .. ' 2>&1')
   call assert_equal("ok\n", out)
 endfunc
 

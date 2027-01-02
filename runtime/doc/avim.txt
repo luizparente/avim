@@ -139,8 +139,9 @@ These work in Standard Mode, but not in Insert mode or Terminal-Job mode:
 			|avim-comments|.
 			In the File Explorer: rename a file or directory, see
 			|avim-rename|.
-	<Space>p	Show a Markdown or Mermaid file in the browser, in a
-			file or on one in an explorer, see |avim-preview|.
+	<Space>p	Show a Markdown, Mermaid or HTML file in the browser,
+			in a file or on one in an explorer, see
+			|avim-preview|.
 	<Space><Del>	Delete a file or directory, in the File Explorer, see
 			|avim-delete-file|.  On macOS <Space><BS> too.
 	<Space>x	Close the file with the cursor, see |avim-close-tab|.
@@ -1482,13 +1483,14 @@ The server does not start when that port is taken.
 ==============================================================================
 16. Preview				*avim-preview* *:previe* *:preview*
 
-:previe[w]		Show a Markdown or Mermaid file in your browser, and
-			keep it up to date.  Not available on MS-Windows.
+:previe[w]		Show a Markdown, Mermaid or HTML file in your browser,
+			and keep it up to date.  Not available on MS-Windows.
 
 <Space>p in Standard Mode does the same, without showing the address.  In a
 file it is for that file, in the Diff Explorer and the File Explorer for the
 file on the cursor line, which is not opened in aVim.  It works for files that
-end in ".md", ".markdown", ".mermaid" and ".mmd".  For others you get: >
+end in ".md", ".markdown", ".mermaid", ".mmd", ".html" and ".htm".  For others
+you get: >
 
 	Preview not supported for this file type.
 <
@@ -1498,8 +1500,8 @@ The page shows the file as it is on the disk, and changes when it is written:
 by you, by the agent or by another program.  The place where you read stays.
 When a diagram has an error the last good one is shown with the message.
 
-The preview of another file is shown in the same page.  Links to other
-Markdown and Mermaid files work, the page then follows that file.
+The preview of another file is shown in the same page.  Links to other files
+that can be previewed work, the page then follows that file.
 
 What is shown ~
 
@@ -1512,17 +1514,37 @@ Diagrams are drawn by Mermaid, version 12.4.1, which comes with aVim.  Its
 license is in "$VIMRUNTIME/autoload/avim/preview/mermaid-LICENSE.txt".
 
 Images are shown when they are below the top of the repository, or below the
-current directory when there is no repository.  Images from other sites are not
-loaded, since that tells these sites that you read the document.  The page says
-so, and has a link to load them.
+current directory when there is no repository.  Images from other sites are
+not loaded, since that tells these sites that you read the document.  The
+page says so, and has a link to load them.
+
+HTML files ~
+							*avim-preview-html*
+An HTML file is shown as it is, and its scripts run.  The page is loaded again
+when the file changes, or one that it uses: a script, an image, data.  For a
+style sheet only the styles change, what you typed in the page stays.
+
+It can use the files of the repository that web pages are made of: styles,
+scripts, fonts, images, sound, video, PDF, and data such as JSON and text.
+Others are not given to it, nor files and directories that start with a dot,
+nor Markdown files.  An address that starts with a slash, such as
+"/css/site.css", is looked for in the directory of the file and then in the
+ones above it, up to the top of the repository.
+
+Other sites can be used too, for fonts and libraries.  This is like opening
+the file in your browser: only preview a page with scripts that you trust.
+
+Pages that need a program to make them, such as with PHP or Vite, have to be
+looked at with the server of that program.
 
 The server ~
 
-A small web server runs while the page is open, only this computer can connect
-to it.  It starts with the first preview, and stops half a minute after you
-close the page, or when you quit aVim.  The address has a key that is made each
-time, so that other sites in your browser cannot use it.  It only gives out
-Markdown and Mermaid files and images.
+A small web server runs while the page is open, only this computer can
+connect to it.  It starts with the first preview, and stops half a minute
+after you close the page, or when you quit aVim.  The address has a key that
+is made each time, so that other sites in your browser cannot use it.  It
+only gives out Markdown and Mermaid files and images.  HTML files have a port
+of their own, so that their scripts cannot get at the rest.
 
 When aVim runs on another computer, over ssh, no browser is opened and the
 address is shown.  Forward its port, for the address
@@ -1530,7 +1552,8 @@ address is shown.  Forward its port, for the address
 
 	ssh -L 40123:127.0.0.1:40123 host
 
-and open the same address on your side.
+and open the same address on your side.  For an HTML file forward the next
+port in the same way, 40124 here.  The page tells when it is another one.
 
 The browser is the one that |:Open| uses.  To use another program set
 |g:Openprg|.

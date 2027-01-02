@@ -371,24 +371,6 @@ html.no-display .sess-copy .title{font-size:clamp(36px,4.2vw,64px)}
 }
 
 /* ==========================================================================
-   FAQ
-   ========================================================================== */
-.faq{position:relative;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:28px clamp(32px,6vw,112px);align-items:start;padding:clamp(72px,9vw,136px) var(--gutter);border-top:1px solid var(--line);interpolate-size:allow-keywords}
-.faq-head{position:sticky;top:112px}
-.faq-head .title{font-size:clamp(36px,4.2vw,68px)}
-.faq-head .sub{max-width:22em}
-.faq-list{border-top:1px solid var(--line)}
-.faq-item{border-bottom:1px solid var(--line)}
-.faq-item summary{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:17px 0;list-style:none;cursor:pointer;font:500 clamp(15.5px,1.1vw,17.5px)/1.4 var(--ui);color:var(--ink);transition:color .2s}
-.faq-item summary::-webkit-details-marker{display:none}
-.faq-item summary::after{content:"";flex:none;width:11px;height:11px;color:var(--mute);background:linear-gradient(currentColor,currentColor) 50%/100% 1.5px no-repeat,linear-gradient(currentColor,currentColor) 50%/1.5px 100% no-repeat;transition:background-size .3s var(--snap),color .2s}
-.faq-item[open] summary::after{background-size:100% 1.5px,1.5px 0}
-.faq-item summary:hover{color:var(--accent)}
-.faq-item summary:hover::after{color:currentColor}
-.faq-item p{margin:0;max-width:44em;padding:0 40px 20px 0;color:var(--mute);font-size:clamp(15px,1.05vw,16.5px);line-height:1.6}
-@media (max-width:959px){.faq{grid-template-columns:minmax(0,1fr)}.faq-head{position:static}}
-
-/* ==========================================================================
    FOOTER
    ========================================================================== */
 .foot{position:relative;overflow:clip;padding:clamp(96px,12vw,168px) var(--gutter) 44px;border-top:1px solid var(--line);background:radial-gradient(circle,rgba(var(--ink-rgb),.07) 1px,transparent 1.4px) 0 0/24px 24px,var(--night)}
@@ -429,7 +411,7 @@ html.no-display .hero .headline{font-size:clamp(38px,4.6vw,80px)}
 .hero .lead{margin-top:22px;font-size:clamp(16px,1.25vw,19px)}
 @media (max-width:1279px){.bar-chapters{gap:15px}.bar-nav{gap:18px}}
 code{font-family:var(--mono);font-size:.92em;color:var(--ink)}
-.sub code,.chap-copy p code,.faq-item p code{background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:.08em .4em}
+.sub code,.chap-copy p code{background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:.08em .4em}
 
 /* keys + settings tables */
 .mod{position:relative;padding:clamp(80px,10vw,150px) var(--gutter);border-top:1px solid var(--line)}
@@ -481,7 +463,6 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <li><a href="#sessions"><i>04</i>Sessions</a></li>
       <li><a href="#phone"><i>05</i>Phone</a></li>
       <li><a href="#keys"><i>06</i>Keys</a></li>
-      <li><a href="#faq"><i>07</i>FAQ</a></li>
     </ol>
     <ul class="bar-links"><li><a href="https://github.com/luizparente/avim">GitHub</a></li></ul>
   </div>
@@ -687,7 +668,7 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
       <tr><th scope="row"><kbd>Ctrl+]</kbd><kbd>Ctrl+Esc</kbd><kbd>Shift+Esc</kbd></th><td>In a terminal panel: leave the job, so the keys above work again.</td></tr>
       <tr><th scope="row"><kbd>Esc</kbd></th><td>In the Built-In Terminal: stop typing.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>n</kbd></th><td>Open a new empty file. Saving it asks for the name.</td></tr>
-      <tr><th scope="row"><kbd>Space</kbd> <kbd>p</kbd></th><td>Show a Markdown or Mermaid file in your browser, in a file or on one in an explorer. It is updated when the file is saved. Linux and macOS.</td></tr>
+      <tr><th scope="row"><kbd>Space</kbd> <kbd>p</kbd></th><td>Show a Markdown, Mermaid or HTML file in your browser, in a file or on one in an explorer. It is updated when the file is saved. Linux and macOS.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>s</kbd></th><td>Save the file and keep it open. A new file is asked for its name.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>r</kbd></th><td>In the File Explorer: rename a file or directory where its name is. Enter renames, Esc cancels.</td></tr>
       <tr><th scope="row"><kbd>Space</kbd> <kbd>Del</kbd></th><td>In the File Explorer: delete a file, or a directory with all that is in it. Asks first. On macOS, <kbd>Space</kbd> <kbd>Backspace</kbd> too.</td></tr>
@@ -722,23 +703,6 @@ code,kbd,pre,.say code,.spec th,.hud{font-variant-ligatures:none}
   <p class="spec-note" data-reveal>Read it all with <code>:help avim</code>.</p>
 </section>
 
-<!-- ============================ FAQ ============================ -->
-<section class="faq" id="faq" data-rail="07 FAQ" aria-labelledby="faqTitle">
-  <div class="faq-head">
-    <p class="kicker" data-reveal>07 · FAQ</p>
-    <h2 class="title" id="faqTitle" data-reveal style="--d:.05s">Plain answers.</h2>
-    <p class="sub" data-reveal style="--d:.15s">What it is, what it is not yet, and what it needs.</p>
-  </div>
-  <div class="faq-list" data-reveal>
-    <details class="faq-item"><summary>Is it still Vim?</summary><p>Yes. aVim is a fork of Vim 9.2.1514. Every Vim key, command, option and plugin still works, and scripts keep seeing the Vim version. aVim adds the layout and the keys listed above.</p></details>
-    <details class="faq-item"><summary>Which agents does it run?</summary><p>Claude, Copilot or any command. The Agent tab asks when aVim starts. Choose one with <code>:settings</code> to skip the question.</p></details>
-    <details class="faq-item"><summary>Does it handle several agent sessions and worktrees?</summary><p>Yes. <code>:newsession</code> asks for a name and starts another aVim in its own git worktree, on a new branch of that name, with its own agent and terminal. <code>Space w</code> lists them, and <code>[w</code> and <code>]w</code> move between them. Session 1 keeps the green ribbon. Each later session takes a different color. <code>:closesession</code> asks before it removes that worktree and its branch. <code>Space q</code> quits them all and keeps them for later, unless you uncheck that. A crash, a closed terminal, or a killed process leaves later sessions on disk too. The next start offers to restore them, keep them for later, or delete them, which asks once more. Session 1 is never removed.</p></details>
-    <details class="faq-item"><summary>Can I close or move a panel?</summary><p>No. The panels stay where they are, and closing one fails with error EA1. Use the keys above to move between them.</p></details>
-    <details class="faq-item"><summary>Ctrl+Shift+C or Shift+Esc does nothing in my terminal.</summary><p>Many terminals send them as Ctrl+C and Esc, which cannot be told apart. Use <code>Space c</code> and <code>Ctrl+]</code>, which work everywhere, or choose your own keys with <code>g:avim_commit_key</code> and <code>g:avim_leave_key</code>.</p></details>
-    <details class="faq-item"><summary>How do I update it?</summary><p>Type <code>:updatefromsource</code> in aVim and press Y. It builds the newest source of the master branch, installs it over the old version and starts aVim again with your files. If the build fails, the old version stays. Linux and macOS only.</p></details>
-    <details class="faq-item"><summary>What does it cost?</summary><p>aVim is open source and freely distributable, under the Vim license.</p></details>
-  </div>
-</section>
 </main>
 
 <!-- ============================ FOOTER ============================ -->

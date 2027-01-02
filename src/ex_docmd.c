@@ -6888,7 +6888,7 @@ ex_startserver(exarg_T *eap)
 #endif
 
 /*
- * ":preview": show the Markdown or Mermaid file in a browser.
+ * ":preview": show the Markdown, Mermaid or HTML file in a browser.
  * ":previe" is this command, ":previ" and shorter is ":previous".
  */
 #ifdef FEAT_EVAL

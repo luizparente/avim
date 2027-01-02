@@ -1417,13 +1417,19 @@ takes it.  Text that was at the prompt of the agent already is not sent with
 it, it goes to the message box.  While the agent works and the message box is
 empty, the button next to it stops the agent.
 
-The buttons above the message are for the model, the reasoning level, the
-context window, the agent, the skills and the commands.  Each shows a list to
-tap.  For the model, the reasoning level and the context window this is the
+The buttons above the message are for the mode, the model, the reasoning
+level, the context window, the agent, the skills and the commands.  Each shows
+a list to tap.  For the model, the reasoning level and the context window this is the
 menu of the agent itself: a tap sends it the command and the keys that you
 would type.  A choice is for this session, unless "Use it for new sessions
 too" is set, when the agent makes that difference.  "More models" opens the
 rest of the list, when Claude has it.
+
+"Mode" shows the mode of the agent, such as Plan or Auto, and lists the others.
+Tap one: <S-Tab> is sent to the agent until it shows that mode.  This works
+for Claude, Copilot, Grok, Gemini, Codex and OpenCode, for another agent "Next
+mode" sends <S-Tab> once.  While the agent works a change is refused when the
+way to it goes through a mode in which the agent never asks.
 
 When the agent asks something, the question comes up as a list as well.  "Not
 now" leaves it open, and "Answer" brings it back.
@@ -1442,8 +1448,8 @@ nothing can be edited there.  Only files below the directory of the session are
 shown, and of a very long one the first part.
 
 With another agent Claude is started again with the same conversation, this is
-only possible while it waits for you.  Another harness has the keys and the
-messages only.
+only possible while it waits for you.  Another harness has the mode, the keys
+and the messages only.
 
 Several devices can be connected.  The screen of an agent has the width of the
 device that was used last.

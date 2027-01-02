@@ -338,7 +338,26 @@ function readMenu(rows) {
   menu.sign = [menu.title, menu.across, ...menu.items.map((i) => i.label)].join('\n');
   return menu;
 }
-if (typeof module !== 'undefined') { module.exports = {hchacha, Cipher, poly1305, readMenu}; return; }
+// The mode of an agent, from the text around its prompt.  "at" is the row with the
+// cursor.  The agents have other words for it, what it means is the same:
+// ask, edits, plan, auto, pilot, free, locked or build.  '' when none is shown.
+const MODE_WORDS = [['ask', /^(manual|default|normal|interactive)( mode)?( on)?$/i], ['edits', /^(auto-)?accept(ing)? edits( mode)?( on)?$/i],
+  ['plan', /^plan( mode)?( on)?$/i], ['auto', /^auto(-review| mode)( on)?$/i], ['pilot', /^autopilot( mode)?( on)?$/i],
+  ['free', /^(bypass permissions|always-approve|yolo)( mode)?( on)?$/i], ['locked', /^don['’]t ask( mode)?( on)?$/i]];
+const MODE_MORE = {grok: [['auto', /^auto$/i]], opencode: [['build', /^build\b/i], ['plan', /^plan\b/i]]};
+function readMode(rows, at, agent) {
+  const txt = rows.map((r) => bare(r || '')), near = txt.slice(at + 1);
+  // It may be in the line above the prompt.
+  for (let i = at; i >= Math.max(0, at - 12); --i) if (/[─━▔▀]{3}/.test(txt[i])) { near.unshift(txt[i]); break; }
+  // "shift+tab to plan" is about the next one.
+  const s = near.join('\n').replace(/\(?\b(shift|ctrl)\s*\+\s*\w+(\s+(to\s+)?(accept\s+edits|plan|manual|cycle|toggle|switch\s+mode))?((?! {2})[^·•|│)\n])*\)?/gi, ' · ');
+  for (const part of s.split(/[·•|│\n()]|\s{2,}|[─━▔▀╭╮╰╯┌┐└┘]+/)) {
+    const t = part.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+    for (const [id, re] of MODE_WORDS.concat(MODE_MORE[agent] || [])) if (re.test(t)) return id;
+  }
+  return '';
+}
+if (typeof module !== 'undefined') { module.exports = {hchacha, Cipher, poly1305, readMenu, readMode}; return; }
 
 // The connection ---------------------------------------------------------------
 
@@ -779,6 +798,7 @@ function takeFrame(head, rest) {
   d.menu = undefined;
   for (const f of [...onFrame]) f();
   lookAtMenu();
+  drawMode();
   draw();
 }
 // A program with its own screen moves the text in it.  By how many rows, so that
@@ -1260,6 +1280,14 @@ function drawChips(r) {
     b.onclick = () => typeof what === 'string' ? openMenu(name, what) : what();
     return b;
   }));
+  modeChip = null;
+  if (r && r.agent) {
+    modeChip = el('button', '', 'Mode');
+    modeChip.type = 'button';
+    modeChip.onclick = modeSheet;
+    box.prepend(modeChip);
+    drawMode();
+  }
   // For what cannot be tapped.
   const k = el('button', 'quiet', 'Keys');
   k.type = 'button';
@@ -1337,6 +1365,159 @@ for (const [name, cmd] of [['Claude', 'claude'], ['Copilot', 'copilot'], ['Other
   $('.pick').append(b);
 }
 
+// The mode of the agent ---------------------------------------------------------------
+//
+// The agents go from one mode to the next with Shift+Tab and show which one it is.
+// So this works for all of them: press it until the one that was tapped is shown.
+
+// Of each: what it is here, its name, what it does, and whether it is not always there.
+const MODES = {
+  claude: [['ask', 'Manual', 'Asks before it changes a file or runs a command'],
+    ['edits', 'Accept edits', 'Changes files without asking'], ['plan', 'Plan', 'Looks and makes a plan, changes nothing'],
+    ['free', 'Bypass permissions', 'Never asks', true], ['auto', 'Auto', 'Goes on by itself, risky actions are checked']],
+  copilot: [['ask', 'Interactive', 'Asks before it does something'], ['plan', 'Plan', 'Makes a plan first'],
+    ['pilot', 'Autopilot', 'Goes on by itself until it is done']],
+  grok: [['ask', 'Normal', 'Asks before it does something'], ['plan', 'Plan', 'Makes a plan first'],
+    ['auto', 'Auto-review', 'Goes on by itself, risky actions are checked'], ['free', 'Always-approve', 'Never asks']],
+  gemini: [['free', 'YOLO', 'Never asks', true], ['ask', 'Manual', 'Asks before it does something'],
+    ['edits', 'Auto-accept edits', 'Changes files without asking'], ['plan', 'Plan', 'Makes a plan first']],
+  codex: [['ask', 'Default', 'Works on what you ask'], ['plan', 'Plan', 'Makes a plan first']],
+  opencode: [['build', 'Build', 'Works on what you ask'], ['plan', 'Plan', 'Makes a plan first']],
+};
+const MODE_NAMES = {ask: 'Manual', edits: 'Accept edits', plan: 'Plan', auto: 'Auto', pilot: 'Autopilot', free: 'Never asks',
+  locked: 'Don’t ask', build: 'Build'};
+const ALONE = new Set(['free', 'pilot']);      // nobody is asked in these
+const modesSeen = new Map();      // of each session and agent: {has, lacks, now}
+let modeChip = null, switching = false;
+const harness = () => (byId(view) || {}).agent || '';
+function modeMemory() {
+  const k = view + ' ' + harness();
+  if (!modesSeen.has(k)) modesSeen.set(k, {has: new Set(), lacks: new Set(), now: ''});
+  return modesSeen.get(k);
+}
+const modeName = (id) => ((MODES[harness()] || []).find((m) => m[0] === id) || [])[1] || MODE_NAMES[id] || '';
+// What the agent has around its prompt, [lines, the one with the cursor].
+function footOf(d) {
+  const at = Math.max(0, d.on ? d.total - d.rows + d.row - d.from : d.lines.length - 6), from = Math.max(0, at - 12);
+  return [d.lines.slice(from), at - from];
+}
+function modeNow() {
+  const d = docs.get(view), m = modeMemory();
+  if (!d || !d.lines || !d.lines.length || menuOf(d)) return m.now;
+  const id = readMode(...footOf(d), harness());
+  if (id) m.has.add(id);
+  // Most show nothing for the one they start in.  Grok is only believed after it showed another.
+  const plain = (MODES[harness()] || []).some((x) => x[0] === 'ask') && (harness() !== 'grok' || m.has.size);
+  return m.now = id || (plain && d.on ? 'ask' : '');
+}
+function drawMode() {
+  if (!modeChip) return;
+  const name = modeName(modeNow()), s = name ? 'Mode: ' + name : 'Mode';
+  if (modeChip.textContent !== s) modeChip.textContent = s;
+  if (modeBox && modeBox.isConnected && !switching) fillModes();
+}
+let modeBox = null, modeLook = '';
+function modeSheet() {
+  text.blur();
+  const d = openDialog('Mode', 'sheet'), body = el('div', 'body'), a = el('div', 'acts'), b = el('button', '', 'Close');
+  sheetOf = null;
+  modeBox = el('div', 'opts');
+  modeLook = '';
+  b.type = 'button';
+  b.onclick = closeDialog;
+  body.append(modeBox);
+  a.append(b);
+  d.append(body, a);
+  fillModes();
+}
+function fillModes() {
+  const now = modeNow(), m = modeMemory(), known = MODES[harness()] || [], doc = docs.get(view);
+  const list = known.filter((x) => !x[3] || m.has.has(x[0]));
+  for (const id of m.has) if (!list.some((x) => x[0] === id)) list.push([id, modeName(id), '']);
+  // For one that is not known: what it says itself.
+  const says = known.length && now || !doc || !doc.lines ? '' : doc.lines.slice(-4).map((l) => bare(l || '').trim()).filter((l) => l && !RULE.test(l)).join('\n');
+  const look = JSON.stringify([now, list, [...m.lacks], says]);
+  if (look === modeLook) return;
+  modeLook = look;
+  const add = (name, what, cls, act) => {
+    const b = el('button', cls);
+    b.type = 'button';
+    b.append(el('b', '', name), el('span', '', what));
+    b.onclick = () => { if (!switching) act(b); };
+    modeBox.append(b);
+  };
+  modeBox.replaceChildren();
+  for (const [id, name, what] of list) {
+    add(name, m.lacks.has(id) ? 'Not offered in this session' : what, id === now ? 'now' : '', (b) => switchMode(id, b));
+  }
+  add('Next mode', 'The same as Shift+Tab', 'fold', nextMode);
+  if (says) modeBox.append(el('p', 'says', says));
+}
+function maySwitch() {
+  const why = !ready ? 'Not connected to the computer' : menuOf(docs.get(view)) ? `${agentName()} asks something. Answer that first.`
+    : waiting ? 'The last message is still on its way' : '';
+  if (why) toast(why, true);
+  return !why;
+}
+// Where the next press goes, as far as that is known.
+function modeAfter(id) {
+  const m = modeMemory(), all = (MODES[harness()] || []).filter((x) => (!x[3] || m.has.has(x[0])) && !m.lacks.has(x[0]));
+  const i = all.findIndex((x) => x[0] === id);
+  return i < 0 ? '' : all[(i + 1) % all.length][0];
+}
+async function nextMode(b) {
+  if (!maySwitch()) return;
+  const id = view, was = modeNow();
+  switching = true;
+  b.classList.add('doing');
+  send('KEY \x1b[Z');
+  await until(() => view !== id || modeNow() !== was || menuOf(docs.get(view)), 700);
+  switching = false;
+  b.classList.remove('doing');
+  if (view === id && menuOf(docs.get(id)) && modeBox.isConnected) closeDialog();
+  drawMode();
+}
+async function switchMode(want, b) {
+  if (modeNow() === want) { closeDialog(); return; }
+  if (!maySwitch()) return;
+  const id = view, m = modeMemory(), start = modeNow(), here = () => view === id, asks = () => here() && menuOf(docs.get(id));
+  const works = () => (byId(id) || {}).state === 2;
+  let why = '', done = false;
+  switching = true;
+  b.classList.add('doing');
+  for (let n = 0; n < 9 && here() && ready && !asks(); ++n) {
+    const now = modeNow();
+    if (now === want) {
+      // It has to stay.
+      await until(() => !here() || modeNow() !== want, 150);
+      if (here() && modeNow() === want) { done = true; break; }
+      continue;
+    }
+    if (n && now === start) { m.lacks.add(want); why = `${agentName()} does not offer “${modeName(want)}” in this session.`; break; }
+    const next = modeAfter(now);
+    // Something could be done without a question in that moment.
+    if (works() && next !== want && ALONE.has(next)) {
+      why = `The way there goes through “${modeName(next)}”. Wait until ${agentName()} is done, or stop it first.`;
+      break;
+    }
+    send('KEY \x1b[Z');
+    if (!await until(() => !here() || asks() || modeNow() !== now, 1200)) {
+      why = `${agentName()} did not show another mode. Try “Next mode”, or “Keys” to see its screen.`;
+      break;
+    }
+  }
+  switching = false;
+  b.classList.remove('doing');
+  if (done) m.lacks.delete(want);
+  if (here()) {
+    drawMode();
+    // It wants to know something first: that comes up now.
+    if ((done || asks()) && modeBox.isConnected) closeDialog();
+    if (done) toast(`${agentName()}: ${modeName(want)}`);
+    else if (!asks()) toast(why || `${agentName()} is still in “${modeName(modeNow()) || 'another mode'}”.`, true);
+  }
+}
+
 // A menu of the agent, to tap ------------------------------------------------------
 //
 // It is the menu of the agent that is used: a tap moves the mark in it, and only
@@ -1351,7 +1532,7 @@ function menuOf(d) {
   if (d.menu === undefined) d.menu = readMenu(d.map.slice(-160).map((i) => d.lines[i - d.from]));
   return d.menu;
 }
-const agentName = () => ({claude: 'Claude', copilot: 'Copilot'}[(byId(view) || {}).agent] || 'The agent');
+const agentName = () => ({claude: 'Claude', copilot: 'Copilot', grok: 'Grok', gemini: 'Gemini', codex: 'Codex', opencode: 'OpenCode'}[(byId(view) || {}).agent] || 'The agent');
 function openMenu(name, cmd) {
   const d = docs.get(view);
   if (wanted) return;

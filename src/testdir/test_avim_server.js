@@ -5,7 +5,7 @@
 // The screens are those of Claude Code and Copilot at the width of a phone.
 
 'use strict';
-const {readMenu} = require(require('path').resolve(process.argv[2]));
+const {readMenu, readMode} = require(require('path').resolve(process.argv[2]));
 const R = '─'.repeat(50);
 const T = {
   model: `❯ /model
@@ -159,4 +159,30 @@ check('agents', 'Custom Agents', 0, ['Default', 'pirate · project']);
 check('models', 'Select Model', 2, ['gpt-6.3-astra', 'gpt-6-sol', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'kimi-k3']);
 // A list in an answer is not a menu.
 for (const name of ['plain', 'busy']) if (readMenu(T[name].split('\n'))) bad.push(`${name}: is not a menu`);
+// The mode, from what is below the prompt or in the line above it.
+function mode(agent, want, foot, prompt) {
+  const rows = ['● I am in plan mode', '  plan', R, prompt || '❯ ', R].concat(foot.split('\n'));
+  const got = readMode(rows, 3, agent);
+  if (got !== want) bad.push(`mode of ${agent} "${foot}": expected "${want}" but got "${got}"`);
+}
+mode('claude', 'auto', '  auto mode on (shift+tab to cycle)');
+mode('claude', 'auto', '  ⏵⏵ auto mode on (shift+tab to\n  cycle) · esc to interrupt');
+mode('claude', 'edits', '  ⏵⏵ accept edits on (shift+tab to cycle)');
+mode('claude', 'plan', '  ⏸ plan mode on (shift+tab to cycle)');
+mode('claude', 'free', '  ⏵⏵ bypass permissions on (shift+tab to cycle)');
+mode('claude', '', '  ? for shortcuts');
+mode('claude', '', '  esc to interrupt', '❯ plan');
+mode('copilot', 'plan', ' plan · shift+tab switch mode · ctrl+y view/edit plan');
+mode('copilot', 'pilot', ' ⚠ autopilot · shift+tab switch mode');
+mode('copilot', '', ' shift+tab switch mode                 auto');
+mode('gemini', '', ' shift+tab to accept edits');
+mode('gemini', 'edits', ' auto-accept edits shift+tab to\n plan');
+mode('gemini', 'plan', ' plan shift+tab to manual');
+mode('gemini', 'free', ' YOLO ctrl+y');
+mode('codex', 'plan', '  gpt-6 high · Plan mode (shift+tab to cycle)');
+mode('grok', 'free', '  Grok 4.5 · always-approve');
+mode('grok', 'auto', '  Grok 4.5 │ auto');
+mode('opencode', 'build', '  Build  Claude Opus');
+if (readMode(['╭──── plan ─╮', '│ ❯         │', '╰───────────╯'], 1, 'grok') !== 'plan') bad.push('the mode in the border');
+
 require('fs').writeFileSync(process.argv[3], bad.concat('done').join('\n') + '\n');

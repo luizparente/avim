@@ -232,7 +232,7 @@ class Page:
                     i, _, line = r.partition(' ')
                     self.lines[int(i)] = line
             self.lines = {i: s for i, s in self.lines.items() if f[3] <= i < f[4]}
-        elif text[0] in 'DLV':
+        elif text[0] in 'DLVC':
             self.looked = text.replace('\0', '|')
         elif text[0] != 'P':
             self.said.append(head)

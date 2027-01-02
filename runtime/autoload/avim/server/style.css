@@ -179,6 +179,8 @@ header{display:flex;align-items:center;gap:2px;flex:none;height:calc(52px + var(
 .direct #send{display:none}
 
 #over{position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:24px;background:var(--bg);text-align:center}
+#app.over{grid-template-columns:minmax(0,1fr)}
+.over #side,.over #veil{display:none}
 #over div{display:flex;flex-direction:column;align-items:center;gap:10px}
 .main{height:46px;padding:0 22px;border-radius:12px;background:var(--accent);color:var(--on);font-weight:650}
 #over .main{margin-top:12px}
@@ -243,11 +245,12 @@ dialog .why{min-height:20px;padding-top:7px;color:var(--red);font-size:13px}
 dialog.file h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .where{flex:none;display:flex;gap:9px;align-items:center;padding:5px 20px 12px;border-bottom:1px solid var(--line);color:var(--mute);font-size:12.5px}
 .where span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.code{padding:6px 0 20px;font-family:var(--mono);line-height:1.5;tab-size:4;-moz-tab-size:4}
+.code{padding:6px 0 20px;color:#abb2bf;font-family:var(--mono);line-height:1.5;tab-size:4;-moz-tab-size:4}
 .ln{display:flex;padding-right:10px}
 .ln i{flex:none;box-sizing:content-box;width:var(--wide);padding:0 9px 0 10px;color:var(--dim);font-style:normal;text-align:right;user-select:none;-webkit-user-select:none}
 .ln span{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em}
 .add{background:#0f3320}.add i{color:var(--add)}
+.ln b{font-weight:inherit}
 .ln.del{background:#4a1519;color:#ffb3b8}
 .fold-line{display:block;width:100%;min-height:38px;margin:4px 0;border-block:1px solid var(--line);background:var(--panel-2);color:var(--mute);font:500 12px/1.3 var(--ui)}
 .fold-line:active{color:var(--ink)}

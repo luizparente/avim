@@ -443,7 +443,10 @@ setInterval(() => {
 function over(title, text, again) {
   const o = $('#over');
   o.hidden = !title;
+  // Nothing in the list works then.
+  app.classList.toggle('over', !!title);
   if (!title) return;
+  drawer(false);
   $('h2', o).textContent = title;
   $('p', o).textContent = text;
   $('button', o).hidden = !again;
@@ -458,6 +461,7 @@ function take(s) {
     case 'I': takeList(+head.slice(2), rest); break;
     case 'D': case 'L': takeLook(head, rest); break;
     case 'V': takeFile(head, rest); break;
+    case 'C': takeColors(head, rest); break;
     case 'S': { const p = head.split(' '); said(+p[1], p[2]); break; }
     case 'N': if (creating) { creating = false; closeDialog(); go(+head.slice(2)); } break;
     case 'E': failed(head.slice(2).replace(/^aVim: /, '')); break;
@@ -1585,7 +1589,7 @@ function answered(what) {
 function lookFailed(what) {
   const [, kind, id, path] = /^(\w+) (\d+) ?(.*)$/s.exec(what), k = looks.get(+id);
   if (kind === 'FILE') { fileFailed(what, 'The computer did not send it in time.'); return; }
-  if (!k) return;
+  if (!k || kind === 'COLOR') return;
   if (kind === 'DIFF') { if (!k.diff) k.diff = {files: [], base: '', why: 'late'}; } else k.bad.add(path);
   drawLook();
 }
@@ -1841,7 +1845,38 @@ function fileLine(l) {
   }
   const e = el('div', l[0] === '+' ? 'ln add' : l[0] === '-' ? 'ln del' : 'ln'), t = l[2].replace(/\r$/, '');
   e.append(el('i', '', l[1]), el('span', '', t.length > LONG ? t.slice(0, LONG) + ' …' : t));
+  // The colors are those of the file as it is now, as in the panel of aVim.
+  if (l[0] !== '-') { e.line = l[1]; e.text = t; paintLine(e); }
   return e;
+}
+// "4 7a 3": the number of characters, and how many of them have which color.
+function paintLine(e) {
+  const c = fileOf && fileOf.colors, row = c && c.rows[e.line - 1];
+  if (!row) return;
+  const parts = row.split(' '), t = e.text;
+  // It was written again in between.
+  if (parts.length < 2 || +parts[0] !== t.length || t.length > LONG) return;
+  const out = [];
+  let at = 0;
+  for (const p of parts.slice(1)) {
+    const n = parseInt(p, 10), color = c.colors[p.charCodeAt(p.length - 1) - 97], s = t.slice(at, at + n);
+    at += n;
+    if (!color) { out.push(s); continue; }
+    const b = el('b', '', s);
+    b.style.color = color.slice(0, 7);
+    if (color[7]) b.style.fontWeight = 700;
+    out.push(b);
+  }
+  out.push(t.slice(at));
+  e.lastChild.replaceChildren(...out);
+}
+function takeColors(head, rest) {
+  const what = 'FILE ' + head.slice(2), rows = rest.split('\n'), last = rows.findIndex((r) => r[0] === '=');
+  answered('COLOR ' + head.slice(2));
+  // Without them it is still a file to read.
+  if (!fileOf || fileOf.what !== what || last < 0) return;
+  fileOf.colors = {rows: rows.slice(0, last), colors: rows[last].slice(1).split(' ').filter((c) => /^#[0-9a-f]{6}b?$/i.test(c))};
+  for (const e of fileOf.body.querySelectorAll('.ln')) if (e.line) paintLine(e);
 }
 function takeFile(head, rest) {
   const what = 'FILE ' + head.slice(2);
@@ -1860,6 +1895,8 @@ function takeFile(head, rest) {
   const code = el('div', 'code'), end = el('div', 'end');
   code.style.setProperty('--wide', String(all.length).length + 'ch');
   code.style.fontSize = font + 'px';
+  // Tabs next to spaces only line up when they are as wide as Vim has them.
+  if (all.some((l) => l[2][0] === '\t') && all.some((l) => l[2].startsWith('    '))) code.style.tabSize = 8;
   code.append(end);
   body.replaceChildren(code);
   if (!rows.length) { const d = el('div', 'say-it'); d.append(el('b', '', 'Empty'), el('p', '', 'There is nothing in this file.')); body.replaceChildren(d); return; }
@@ -1880,6 +1917,9 @@ function takeFile(head, rest) {
   }, {root: body, rootMargin: '1200px 0px'});
   more();
   if (at < rows.length) io.observe(end);
+  // The text first, the colors come after it.
+  fileOf.colors = null;
+  if (all.some((l) => l[0] !== '-')) askFor('COLOR' + what.slice(4));
 }
 
 // Dialogs ------------------------------------------------------------------------------

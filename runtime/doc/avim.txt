@@ -1437,8 +1437,9 @@ the files that changed in the session that is shown, and "Files" all of its
 files, like the two explorers.  Tap a directory to open or close it, and a file
 to see it.  A changed file has its added lines in green and its deleted lines in
 red.  From "Diff" the lines that did not change are folded, tap them to see
-them.  These are only to look at: nothing can be edited there.  Only files below
-the directory of the session are shown, and of a very long one the first part.
+them.  The text has the colors that aVim gives it.  These are only to look at:
+nothing can be edited there.  Only files below the directory of the session are
+shown, and of a very long one the first part.
 
 With another agent Claude is started again with the same conversation, this is
 only possible while it waits for you.  Another harness has the keys and the

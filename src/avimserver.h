@@ -12,7 +12,7 @@
 #define QR_MAX 41
 
 int avimserver_wanted(int argc, char **argv);
-void avimserver_run(void);
+void avimserver_run(const char *exe);
 
 int avim_qr_make(const char *text, unsigned char *out);
 

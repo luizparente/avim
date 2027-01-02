@@ -326,6 +326,7 @@ func Test_avim_server_look()
   call writefile(['one', 'two', 'three'], repo .. '/sub/a file.txt')
   call writefile(['gone'], repo .. '/gone.txt')
   call writefile(['same'], repo .. '/same.txt')
+  call writefile(['int x; // é𝄞 y', '', 'return "a";', '// vim: ft=python'], repo .. '/code.c')
   call writefile(0z610062, repo .. '/binary')
   call writefile(['secret'], repo .. '-home/secret')
   let git = 'git -C ' .. shellescape(repo)
@@ -359,6 +360,10 @@ func Test_avim_server_look()
         \ 'looked \nnew\nnew\n$',
         \ 'send FILE 1 F same.txt',
         \ 'looked \nsame\nsame\n$',
+        \ 'send COLOR 1 F code.c',
+        \ 'looked ^C 1 F code\.c\n15 3(\w) 4 8(\w)\n0\n11 6\w 1 3\w\n17 17\2\n=(#[0-9a-f]{6}b? ?)+\n$',
+        \ 'send COLOR 1 F link',
+        \ 'looked ^C 1 F link\n$',
         \ 'send FILE 1 F binary',
         \ 'looked \nbinary\n$',
         \ 'send FILE 1 F link',

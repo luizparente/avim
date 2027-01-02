@@ -6963,7 +6963,7 @@ avimsup_maybe_run(int argc, char **argv)
     if (avimagent_wanted(argc, argv))
 	avimagent_run(argc, argv);
     if (avimserver_wanted(argc, argv))
-	avimserver_run();
+	avimserver_run(argv[0]);
     if (sup_skip(argc, argv))
 	return;
 #ifndef _WIN32

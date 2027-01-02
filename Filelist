@@ -921,6 +921,7 @@ RT_SCRIPTS =	\
 		runtime/autoload/avim/*.vim \
 		runtime/autoload/avim/server/app.js \
 		runtime/autoload/avim/server/index.html \
+		runtime/autoload/avim/server/paint.vim \
 		runtime/autoload/avim/server/style.css \
 		runtime/autoload/cargo/*.vim \
 		runtime/autoload/dist/*.vim \

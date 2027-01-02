@@ -56,6 +56,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -682,6 +683,7 @@ static int      want_rows, want_cols;   /* of every agent, 0: not known yet */
 static int      told_view = -1;
 static int      told_devices = -1;
 static int      stopping;
+static const char *program;         /* aVim itself, it knows the colors */
 
 static void conn_close(conn_T *c);
 
@@ -1965,7 +1967,47 @@ look_file(const char *worktree, int top, const char *path)
     fflush(stdout);
 }
 
-/* "DIFF id", "DIR id path" or "FILE id D|F path". */
+/*
+ * The colors of the text of the file "path", see paint.vim.  aVim has the rules
+ * for it.  It gets no terminal, no settings of the user and not much time.
+ */
+    static void
+look_color(const char *worktree, int top, const char *path)
+{
+    const char *dir = getenv("AVIM_SERVER_DIR");
+    char real[PATH_MAX], runtime[PATH_MAX], script[PATH_MAX + 16];
+    const char *argv[] = {program, "-u", "NONE", "-i", "NONE", "-n", "-N",
+                                                "-es", "-S", script, NULL};
+    const char *end;
+    struct stat st;
+    int null;
+
+    /* Three up from "autoload/avim/server". */
+    end = dir != NULL ? strstr(dir, "/autoload/avim/server") : NULL;
+    if (end == NULL || (size_t)(end - dir) >= sizeof runtime
+            || strlen(dir) >= PATH_MAX || !look_start(worktree)
+            || (top && !look_top()) || *path == '\0' || !look_path_ok(path)
+            || look_real(path, real) != 1 || stat(real, &st) != 0
+            || !S_ISREG(st.st_mode) || st.st_size > 16 * 1024 * 1024)
+        return;
+    memcpy(runtime, dir, (size_t)(end - dir));
+    runtime[end - dir] = '\0';
+    snprintf(script, sizeof script, "%s/paint.vim", dir);
+    if (setenv("VIMRUNTIME", runtime, 1) != 0
+            || setenv("AVIM_PAINT_FILE", real, 1) != 0
+            || setenv("AVIM_PAINT_NAME", path, 1) != 0)
+        return;
+    null = open("/dev/null", O_RDWR);
+    (void)dup2(null, 0);
+    (void)dup2(null, 2);
+    signal(SIGPIPE, SIG_DFL);
+    /* The agents go first. */
+    (void)setpriority(PRIO_PROCESS, 0, 10);
+    alarm(12);
+    execv(program, (char *const *)argv);
+}
+
+/* "DIFF id", "DIR id path", and "FILE" or "COLOR" with "id D|F path". */
     static void
 look(conn_T *c, int what, const char *arg, size_t left)
 {
@@ -1979,7 +2021,7 @@ look(conn_T *c, int what, const char *arg, size_t left)
         return;
     if (what != 'D' && arg[used] == ' ')
         path = arg + used + 1;
-    if (what == 'V')
+    if (what == 'V' || what == 'C')
     {
         if ((*path != 'D' && *path != 'F') || path[1] != ' ')
             return;
@@ -1996,6 +2038,8 @@ look(conn_T *c, int what, const char *arg, size_t left)
             look_diff(r->worktree);
         else if (what == 'L')
             look_dir(r->worktree, path);
+        else if (what == 'C')
+            look_color(r->worktree, top, path);
         else
             look_file(r->worktree, top, path);
         _exit(0);
@@ -2313,6 +2357,8 @@ conn_message(conn_T *c, char *s, size_t n)
         look(c, 'L', arg, left);
     else if (IS("FILE"))
         look(c, 'V', arg, left);
+    else if (IS("COLOR"))
+        look(c, 'C', arg, left);
     else if (IS("LOAD"))
     {
         if (sscanf(arg, "%d %n", &id, &used) >= 1)
@@ -3157,7 +3203,7 @@ avimserver_wanted(int argc, char **argv)
  * both directions.
  */
     void
-avimserver_run(void)
+avimserver_run(const char *exe)
 {
     agent_T *a;
     conn_T *c;
@@ -3168,6 +3214,7 @@ avimserver_run(void)
         a->fd = -1;
     for (c = conns; c < conns + SV_CONN; ++c)
         c->fd = -1;
+    program = exe;
     parent_fd = dup(0);
     if (parent_fd < 0)
         exit(1);
@@ -3189,8 +3236,9 @@ avimserver_wanted(int argc, char **argv)
 }
 
     void
-avimserver_run(void)
+avimserver_run(const char *exe)
 {
+    (void)exe;
     exit(1);
 }
 

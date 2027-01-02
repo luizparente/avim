@@ -2518,8 +2518,8 @@ installrtbase: $(HELPSOURCE)/vim.1 $(DEST_VIM) $(VIMTARGET) $(DEST_RT) \
 	cd $(DEST_AUTO)/rust; chmod $(HELPMOD) *.vim
 	cd $(AUTOSOURCE)/avim; $(INSTALL_DATA) *.vim $(DEST_AUTO)/avim
 	cd $(DEST_AUTO)/avim; chmod $(HELPMOD) *.vim
-	cd $(AUTOSOURCE)/avim/server; $(INSTALL_DATA) *.html *.css *.js $(DEST_AUTO)/avim/server
-	cd $(DEST_AUTO)/avim/server; chmod $(HELPMOD) *.html *.css *.js
+	cd $(AUTOSOURCE)/avim/server; $(INSTALL_DATA) *.html *.css *.js *.vim $(DEST_AUTO)/avim/server
+	cd $(DEST_AUTO)/avim/server; chmod $(HELPMOD) *.html *.css *.js *.vim
 # install the standard import files
 	cd $(IMPORTSOURCE)/dist; $(INSTALL_DATA) *.vim $(DEST_IMPORT)/dist
 	cd $(DEST_IMPORT)/dist; chmod $(HELPMOD) *.vim

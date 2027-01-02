@@ -456,6 +456,8 @@ function take(s) {
     case 'T': takeTable(head.slice(2), rest); break;
     case 'F': takeFrame(head, rest); break;
     case 'I': takeList(+head.slice(2), rest); break;
+    case 'D': case 'L': takeLook(head, rest); break;
+    case 'V': takeFile(head, rest); break;
     case 'S': { const p = head.split(' '); said(+p[1], p[2]); break; }
     case 'N': if (creating) { creating = false; closeDialog(); go(+head.slice(2)); } break;
     case 'E': failed(head.slice(2).replace(/^aVim: /, '')); break;
@@ -494,11 +496,14 @@ function takeTable(name, rest) {
       r.idle = was && was.idle || performance.now();
       if (r.id === view) setTimeout(drawSession, 1600);
     }
+    // Something was written in it.
+    if (was && r.id === lookId() && (was.added !== r.added || was.deleted !== r.deleted || was.state !== r.state)) lookSoon();
     if (was && was.state !== 3 && r.state === 3 && r.id !== view) {
       toast(r.name + ' needs a look', false, () => go(r.id));
     }
   }
   for (const id of docs.keys()) if (!byId(id)) docs.delete(id);
+  for (const id of looks.keys()) if (!byId(id)) looks.delete(id);
   if (view && table.length && !byId(view)) { toast('That session is closed'); go(0, true); }
   drawAll();
 }
@@ -506,6 +511,7 @@ function drawAll() {
   $('#host').textContent = host;
   $('#count').textContent = table.length;
   drawList();
+  drawLook();
   if (!view) drawHome();
   drawSession();
 }
@@ -1547,11 +1553,340 @@ function showKeys(on) {
   if (k) k.classList.toggle('on', on);
 }
 
+// The changes and the files -----------------------------------------------------------
+//
+// Only to look at.  The computer is lookups for the changes of a session and for one
+// directory at a time, and only while the list is in sight.
+
+let tab = 'sessions';
+const looks = new Map();      // of each session: {diff, dirs, open, shut}
+const lookups = new Map();      // what is on its way: {sock, timer}
+const WAIT = 20000;
+const lookId = () => byId(view) ? view : table.length ? table[0].id : 0;
+function looksOf(id) {
+  if (!looks.has(id)) looks.set(id, {diff: null, dirs: new Map(), open: new Set(), shut: new Set(), bad: new Set()});
+  return looks.get(id);
+}
+const panelSeen = () => app.classList.contains('drawer') || matchMedia('(min-width:821px)').matches;
+function askFor(what) {
+  const was = lookups.get(what);
+  if (was && was.sock === ws) return;
+  if (was) clearTimeout(was.timer);
+  if (!send(what)) { lookups.delete(what); return; }
+  lookups.set(what, {sock: ws, timer: setTimeout(() => { lookups.delete(what); lookFailed(what); }, WAIT)});
+}
+function answered(what) {
+  const a = lookups.get(what);
+  if (!a) return false;
+  clearTimeout(a.timer);
+  lookups.delete(what);
+  return true;
+}
+function lookFailed(what) {
+  const [, kind, id, path] = /^(\w+) (\d+) ?(.*)$/s.exec(what), k = looks.get(+id);
+  if (kind === 'FILE') { fileFailed(what, 'The computer did not send it in time.'); return; }
+  if (!k) return;
+  if (kind === 'DIFF') { if (!k.diff) k.diff = {files: [], base: '', why: 'late'}; } else k.bad.add(path);
+  drawLook();
+}
+// Ask again for what is shown.  What is there stays until the answer comes.
+function lookNow() {
+  const id = lookId();
+  clearTimeout(soon);
+  soon = 0;
+  if (tab !== 'sessions' && id && ready && panelSeen()) {
+    askFor('DIFF ' + id);
+    if (tab === 'files') {
+      const k = looksOf(id);
+      for (const dir of ['', ...k.open]) askFor(`DIR ${id} ${dir}`);
+    }
+  }
+  drawLook();
+}
+let soon = 0;
+function lookSoon() { if (!soon) soon = setTimeout(lookNow, 700); }
+function setTab(name) {
+  tab = name;
+  for (const b of document.querySelectorAll('.tabs [data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === name);
+  $('#panel').hidden = name !== 'sessions';
+  $('#look').hidden = name === 'sessions';
+  $('#tree').scrollTop = 0;
+  $('#tree').sign = '';
+  lookNow();
+}
+for (const b of document.querySelectorAll('.tabs [data-tab]')) b.onclick = () => setTab(b.dataset.tab);
+
+function takeLook(head, rest) {
+  const m = /^(\w) (\d+) ?(.*)$/s.exec(head), id = +m[2], k = looksOf(id);
+  answered(m[1] === 'D' ? 'DIFF ' + id : `DIR ${id} ${m[3]}`);
+  const all = rest.split('\0');
+  all.pop();
+  const whole = all[all.length - 1] === '.';
+  if (whole) all.pop();
+  if (m[1] === 'L') {
+    k.bad.delete(m[3]);
+    if (!whole && (!all.length || all[0] === '!')) { k.bad.add(m[3]); k.dirs.delete(m[3]); k.open.delete(m[3]); }
+    else {
+      k.dirs.set(m[3], {cut: !whole, all: all.map((s) => ({dir: s[0] === 'd', name: s.slice(1)}))
+        .sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}))});
+    }
+  } else if (all[0] === '!' || (!whole && !all.length)) k.diff = {files: [], base: '', why: all.length ? 'nogit' : 'late'};
+  else {
+    const base = all.shift().slice(1), sep = all.indexOf('='), counts = new Map();
+    for (const s of sep < 0 ? [] : all.slice(sep + 1)) {
+      const f = s.split('\t');
+      if (f.length > 2) counts.set(f.slice(2).join('\t'), [f[0], f[1]]);
+    }
+    k.diff = {why: '', base, cut: !whole, files: (sep < 0 ? all : all.slice(0, sep)).filter((s) => s[0] !== '!').map((s) => {
+      const x = s[0], y = s[1], path = s.slice(3), n = counts.get(path) || [];
+      const letter = x === '?' ? '?' : x === 'A' ? 'A' : x === 'D' || y === 'D' ? 'D' : y === ' ' ? x : y;
+      return {path, letter, added: n[0], deleted: n[1]};
+    })};
+  }
+  drawLook();
+}
+
+// The rows of the tree, as the explorers of aVim have them.
+function diffRows(k) {
+  const root = {dirs: new Map(), files: [], n: 0}, rows = [];
+  for (const f of k.diff.files) {
+    const parts = f.path.split('/'), name = parts.pop();
+    // A repository in this one ends in a slash.
+    if (!name) { root.files.push({...f, name: f.path}); ++root.n; continue; }
+    let d = root;
+    ++d.n;
+    for (const p of parts) {
+      if (!d.dirs.has(p)) d.dirs.set(p, {dirs: new Map(), files: [], n: 0});
+      d = d.dirs.get(p);
+      ++d.n;
+    }
+    d.files.push({...f, name});
+  }
+  const sorted = (a) => a.sort((x, y) => x.localeCompare(y, undefined, {sensitivity: 'base'}));
+  const add = (d, base, deep) => {
+    for (const name of sorted([...d.dirs.keys()])) {
+      const path = base + name, e = d.dirs.get(name), open = !k.shut.has(path);
+      rows.push({dir: true, path, name, deep, open, n: e.n});
+      if (open) add(e, path + '/', deep + 1);
+    }
+    for (const f of d.files.sort((x, y) => x.name.localeCompare(y.name, undefined, {sensitivity: 'base'}))) rows.push({...f, deep});
+  };
+  add(root, '', 0);
+  return rows;
+}
+function fileRows(k) {
+  const rows = [], state = new Map();
+  // The paths of git start at the repository, those of the files where the session is.
+  for (const f of k.diff ? k.diff.files : []) state.set(f.path, f);
+  const below = k.diff ? k.diff.base : '';
+  const add = (dir, deep) => {
+    const d = k.dirs.get(dir);
+    if (!d) { rows.push({wait: true, deep}); return; }
+    for (const e of d.all) {
+      const path = dir ? dir + '/' + e.name : e.name, open = e.dir && k.open.has(path), f = state.get(below + path);
+      rows.push(e.dir ? {dir: true, path, name: e.name, deep, open, bad: k.bad.has(path)}
+        : {path, name: e.name, deep, letter: f ? f.letter : '', added: f && f.added, deleted: f && f.deleted});
+      if (open) add(path, deep + 1);
+    }
+    if (d.cut) rows.push({note: 'There are more than can be shown.', deep});
+    else if (!d.all.length) rows.push({note: dir ? 'Empty' : 'There are no files here.', deep});
+  };
+  add('', 0);
+  return rows;
+}
+const MANY = 1500;
+function drawLook() {
+  const id = lookId(), r = byId(id), k = looks.get(id), n = $('.tabs [data-tab=diff] i');
+  n.hidden = !(k && k.diff && k.diff.files.length);
+  if (!n.hidden) n.textContent = k.diff.files.length > 999 ? '999+' : k.diff.files.length;
+  if (tab === 'sessions' || !r) return;
+  const head = $('#look .of'), box = $('#tree'), dot = $('.dot', head);
+  dot.dataset.s = r.state;
+  dot.style.setProperty('--c', accent(r));
+  $('b', head).textContent = r.name;
+  const have = k && (tab === 'diff' ? k.diff : k.dirs.get('') || k.bad.has(''));
+  const busy = [...lookups.keys()].some((s) => s === 'DIFF ' + id || s.startsWith(`DIR ${id} `));
+  $('.spin', head).hidden = !busy || !have;
+  const files = k && k.diff ? k.diff.files : [];
+  $('span', head).textContent = tab === 'diff' && have && !k.diff.why ? files.length === 1 ? '1 file' : files.length + ' files' : '';
+  let rows = [], say = null;
+  if (!have) say = ['', 'Loading…', true];
+  else if (tab === 'diff') {
+    if (k.diff.why === 'nogit') say = ['No repository', 'This session is not in a git repository.'];
+    else if (k.diff.why) say = ['That took too long', 'The computer did not send the changes.', false, true];
+    else if (!files.length) say = ['No changes', 'What the agent changes comes here.'];
+    else rows = diffRows(k);
+  } else if (!k.dirs.get('')) say = ['That did not work', 'The files of this session could not be read.', false, true];
+  else rows = fileRows(k);
+  const cut = rows.length > MANY || (tab === 'diff' && have && k.diff.cut);
+  const look = JSON.stringify([id, tab, rows.length > MANY ? rows.slice(0, MANY) : rows, say, cut]);
+  // A finger may be on it: it is only made again when it is different.
+  if (box.sign === look) return;
+  box.sign = look;
+  if (say) {
+    const d = el('div', 'say-it');
+    if (say[2]) d.append(el('i', 'spin'));
+    if (say[0]) d.append(el('b', '', say[0]));
+    d.append(el('p', '', say[1]));
+    if (say[3]) { const b = el('button', '', 'Try again'); b.type = 'button'; b.onclick = () => { if (tab === 'diff') k.diff = null; k.bad.clear(); lookNow(); }; d.append(b); }
+    box.replaceChildren(d);
+    return;
+  }
+  box.replaceChildren(...rows.slice(0, MANY).map((w) => treeRow(id, k, w)));
+  if (cut) box.append(el('p', 'note', 'There are more than can be shown.'));
+}
+const LETTER = {M: 'Changed', A: 'Added', D: 'Deleted', '?': 'New', U: 'In conflict', T: 'Changed', R: 'Renamed', C: 'Copied'};
+function treeRow(id, k, w) {
+  if (w.wait || w.note) {
+    const e = el(w.wait ? 'div' : 'p', 'note');
+    e.style.setProperty('--deep', w.deep);
+    if (w.wait) e.append(el('i', 'spin')); else e.textContent = w.note;
+    return e;
+  }
+  const b = el('button', w.dir ? 'tr dir' : 'tr');
+  b.type = 'button';
+  b.style.setProperty('--deep', w.deep);
+  if (w.dir) {
+    b.append(svg('M9 6l6 6-6 6'), el('b', '', w.name));
+    b.setAttribute('aria-expanded', w.open);
+    if (w.n) b.append(el('u', '', w.n));
+    if (w.bad) b.append(el('em', 'd', 'not readable'));
+    b.onclick = () => {
+      if (tab === 'diff') { if (!k.shut.delete(w.path)) k.shut.add(w.path); }
+      else if (!k.open.delete(w.path)) { k.open.add(w.path); askFor(`DIR ${id} ${w.path}`); }
+      drawLook();
+    };
+    return b;
+  }
+  const l = el('i', 'le', w.letter || '');
+  l.dataset.l = w.letter || '';
+  if (w.letter) l.setAttribute('aria-label', LETTER[w.letter] || 'Changed');
+  b.append(l, el('b', '', w.name));
+  if (+w.added) b.append(el('em', '', '+' + w.added));
+  if (+w.deleted) b.append(el('em', 'd', '−' + w.deleted));
+  b.onclick = () => openFile(id, tab === 'diff' ? 'D' : 'F', w);
+  return b;
+}
+
+// One file, in a sheet.
+let fileOf = null;            // {what, whole}
+function openFile(id, mode, w) {
+  const d = openDialog(w.path.split('/').pop() || w.path, 'sheet file'), body = el('div', 'body'), a = el('div', 'acts'), b = el('button', '', 'Close');
+  const p = el('div', 'where'), slash = w.path.lastIndexOf('/');
+  p.append(el('span', '', slash > 0 ? w.path.slice(0, slash) : '/'));
+  if (+w.added) p.append(el('em', '', '+' + w.added));
+  if (+w.deleted) p.append(el('em', 'd', '−' + w.deleted));
+  b.type = 'button';
+  b.onclick = closeDialog;
+  a.append(b);
+  d.append(p, body, a);
+  fileOf = {what: `FILE ${id} ${mode} ${w.path}`, mode, body};
+  loadFile();
+}
+function loadFile() {
+  const d = el('div', 'say-it');
+  d.append(el('i', 'spin'), el('p', '', 'Loading…'));
+  fileOf.body.replaceChildren(d);
+  askFor(fileOf.what);
+  if (!lookups.has(fileOf.what)) fileFailed(fileOf.what, 'Not connected to the computer.');
+}
+function fileFailed(what, why) {
+  if (!fileOf || fileOf.what !== what) return;
+  const d = el('div', 'say-it'), b = el('button', '', 'Try again');
+  b.type = 'button';
+  b.onclick = loadFile;
+  d.append(el('b', '', 'Not loaded'), el('p', '', why), b);
+  fileOf.body.replaceChildren(d);
+}
+const WHY = {binary: ['Not a text file', 'It can only be opened on the computer.'], large: ['Too large', 'It can only be opened on the computer.'],
+  gone: ['No longer there', 'The file was deleted or moved.'], no: ['Cannot be shown', 'This is not a file in the directory of the session.']};
+// The lines: [sign, number, text].
+function readFile(kind, s) {
+  const all = s.split('\n'), out = [];
+  if (all[all.length - 1] === '') all.pop();
+  if (kind !== 'diff') return all.map((t, i) => [kind === 'new' ? '+' : ' ', i + 1, t]);
+  let n = 0;
+  for (const t of all) {
+    const c = t[0], m = c === '@' && /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(t);
+    if (m) n = Math.max(1, +m[1]);
+    else if (c === '-') out.push(['-', '', t.slice(1)]);
+    else if (c === '+' || c === ' ' || t === '') out.push([c || ' ', n++, t.slice(1)]);
+  }
+  return out;
+}
+// Changes with some lines around them, and how many are left out in between.
+function foldLines(all) {
+  const near = new Uint8Array(all.length), out = [];
+  all.forEach((l, i) => { if (l[0] !== ' ') near.fill(1, Math.max(0, i - 3), i + 4); });
+  for (let i = 0; i < all.length;) {
+    let j = i;
+    while (j < all.length && !near[j]) ++j;
+    if (j - i > 4) out.push({fold: all.slice(i, j)}); else for (let k = i; k < j; ++k) out.push(all[k]);
+    for (i = j; i < all.length && near[i]; ++i) out.push(all[i]);
+  }
+  return out;
+}
+const PART = 300, LONG = 4000;
+function fileLine(l) {
+  if (l.fold) {
+    const b = el('button', 'fold-line');
+    b.type = 'button';
+    const name = () => { b.textContent = l.fold.length === 1 ? '1 line without changes' : l.fold.length + ' lines without changes'; };
+    name();
+    b.onclick = () => {
+      b.before(...l.fold.splice(0, PART).map(fileLine));
+      if (l.fold.length) name(); else b.remove();
+    };
+    return b;
+  }
+  const e = el('div', l[0] === '+' ? 'ln add' : l[0] === '-' ? 'ln del' : 'ln'), t = l[2].replace(/\r$/, '');
+  e.append(el('i', '', l[1]), el('span', '', t.length > LONG ? t.slice(0, LONG) + ' …' : t));
+  return e;
+}
+function takeFile(head, rest) {
+  const what = 'FILE ' + head.slice(2);
+  answered(what);
+  if (!fileOf || fileOf.what !== what) return;
+  const nl = rest.indexOf('\n'), first = nl < 0 ? '' : rest.slice(0, nl), cut = first.endsWith('+'), kind = first.replace('+', '');
+  if (!kind) { fileFailed(what, 'The computer could not read it.'); return; }
+  const body = fileOf.body;
+  if (WHY[kind]) {
+    const d = el('div', 'say-it');
+    d.append(el('b', '', WHY[kind][0]), el('p', '', WHY[kind][1]));
+    body.replaceChildren(d);
+    return;
+  }
+  const all = readFile(kind, rest.slice(nl + 1)), rows = kind === 'diff' && fileOf.mode === 'D' ? foldLines(all) : all;
+  const code = el('div', 'code'), end = el('div', 'end');
+  code.style.setProperty('--wide', String(all.length).length + 'ch');
+  code.style.fontSize = font + 'px';
+  code.append(end);
+  body.replaceChildren(code);
+  if (!rows.length) { const d = el('div', 'say-it'); d.append(el('b', '', 'Empty'), el('p', '', 'There is nothing in this file.')); body.replaceChildren(d); return; }
+  // A long file is made while it is scrolled.
+  let at = 0;
+  const more = () => {
+    end.before(...rows.slice(at, at + PART).map(fileLine));
+    at += PART;
+    if (at < rows.length) return;
+    io.disconnect();
+    if (cut) end.append(el('p', 'note', 'The file is longer. This is the first part.'));
+  };
+  const io = new IntersectionObserver((es) => {
+    if (!es.some((e) => e.isIntersecting)) return;
+    more();
+    // Once more when that was not enough to fill it.
+    if (at < rows.length) { io.unobserve(end); io.observe(end); }
+  }, {root: body, rootMargin: '1200px 0px'});
+  more();
+  if (at < rows.length) io.observe(end);
+}
+
 // Dialogs ------------------------------------------------------------------------------
 
 const dialog = $('#dialog');
 function openDialog(title, cls) {
-  sheetOf = null;
+  sheetOf = fileOf = null;
   dialog.replaceChildren(el('h2', '', title));
   dialog.className = cls || '';
   if (!dialog.open) dialog.showModal();
@@ -1563,6 +1898,7 @@ dialog.addEventListener('close', () => {
   creating = false;
   // Another one was opened at once.
   if (dialog.open) return;
+  fileOf = null;
   const was = sheetOf, m = menuOf(docs.get(view));
   sheetOf = null;
   if (!was) return;
@@ -1635,7 +1971,7 @@ function toast(s, bad, act) {
 
 // The frame -------------------------------------------------------------------------------
 
-function drawer(on) { app.classList.toggle('drawer', on); }
+function drawer(on) { app.classList.toggle('drawer', on); if (on) lookNow(); }
 $('#burger').onclick = () => drawer(true);
 $('#sideClose').onclick = $('#veil').onclick = () => drawer(false);
 $('#brand').onclick = () => { drawer(false); go(0); };

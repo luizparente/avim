@@ -99,10 +99,10 @@ time aVim starts there it offers to restore them, also after a crash.
 ## Your phone
 
 `:startserver` shows a QR code. Scan it with a phone in the same network, and its
-browser shows your sessions: read what the agents say, answer them, start or close
-a session, and choose the model, the agent or a skill. The agents keep working on
-your computer, which waits until you press "Close remote session and continue
-locally". Then all you did is there.
+browser shows your sessions: read what the agents say, answer them, look at the
+diffs and the files, start or close a session, and choose the model, the agent or
+a skill. The agents keep working on your computer, which waits until you press
+"Close remote session and continue locally". Then all you did is there.
 
 The server runs only while you use it, needs nothing installed, and encrypts all
 that is said with a key that is in the code. Linux and macOS. See `:help avim-server`.

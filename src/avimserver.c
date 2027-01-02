@@ -55,9 +55,11 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,6 +73,8 @@
 #define SV_LINES    12288           /* the lines kept of one session, more
                                      * than SB_LINES in avimagent.c and the
                                      * rows of a screen */
+#define SV_SCANS    12              /* things looked up at the same time */
+#define SV_FILE     (512 * 1024)    /* bytes shown of a file */
 #define SV_PORT     2846            /* "AVIM" on the keys of a phone */
 #define SV_HEAD     8192            /* longest request */
 #define SV_MESSAGE  (1024 * 1024)   /* longest message from a browser */
@@ -653,10 +657,7 @@ typedef struct
 
 static agent_T  agents[SV_SESS];
 static conn_T   conns[SV_CONN];
-static scan_T   scans[4] = {
-    {-1, 0, 0, {NULL, 0, 0, 0}}, {-1, 0, 0, {NULL, 0, 0, 0}},
-    {-1, 0, 0, {NULL, 0, 0, 0}}, {-1, 0, 0, {NULL, 0, 0, 0}}
-};
+static scan_T   scans[SV_SCANS];
 static row_T    table[SV_SESS];
 static int      table_n;
 static row_T    coming[SV_SESS];    /* while a new table is read */
@@ -1552,23 +1553,24 @@ scan_run(const char *name, const char *worktree)
     fflush(stdout);
 }
 
-    static void
-scan_start(conn_T *c, int id)
+/*
+ * Start a process that looks something up for "c", this one never waits for a
+ * disk or for git.  What it writes is sent after "head".  Returns 0 in the new
+ * process, where stdout goes there.  When it fails only "head" is sent.
+ */
+    static int
+scan_fork(conn_T *c, const char *head)
 {
-    agent_T *a = agent_find(id);
-    row_T *r = row_find(id);
-    char name[64];
     int p[2], i;
     pid_t pid;
 
-    for (i = 0; i < 4 && scans[i].fd >= 0; ++i)
+    for (i = 0; i < SV_SCANS && scans[i].fd >= 0; ++i)
         ;
-    if (a == NULL || r == NULL || i == 4 || pipe(p) != 0)
+    if (i == SV_SCANS || pipe(p) != 0)
     {
-        send_text(c, "I 0\n");
-        return;
+        send_text(c, head);
+        return 1;
     }
-    cmd_name(a->cmd, name, sizeof name);
     pid = fork();
     if (pid == 0)
     {
@@ -1576,21 +1578,42 @@ scan_start(conn_T *c, int id)
         close(p[0]);
         if (p[1] != 1)
             close(p[1]);
-        scan_run(name, r->worktree);
-        _exit(0);
+        return 0;
     }
     close(p[1]);
     if (pid < 0)
     {
         close(p[0]);
-        send_text(c, "I 0\n");
-        return;
+        send_text(c, head);
+        return 1;
     }
     fd_setup(p[0]);
     scans[i].fd = p[0];
     scans[i].conn = (int)(c - conns);
     scans[i].since = c->since;
-    (void)buf_fmt(&scans[i].got, "I %d\n", id);
+    (void)buf_add(&scans[i].got, head, strlen(head));
+    return 1;
+}
+
+    static void
+scan_start(conn_T *c, int id)
+{
+    agent_T *a = agent_find(id);
+    row_T *r = row_find(id);
+    char name[64], head[32];
+
+    if (a == NULL || r == NULL)
+    {
+        send_text(c, "I 0\n");
+        return;
+    }
+    cmd_name(a->cmd, name, sizeof name);
+    snprintf(head, sizeof head, "I %d\n", id);
+    if (scan_fork(c, head) == 0)
+    {
+        scan_run(name, r->worktree);
+        _exit(0);
+    }
 }
 
     static void
@@ -1624,6 +1647,358 @@ scan_read(scan_T *s)
         }
         buf_free(&s->got);
         return;
+    }
+}
+
+/*
+ * The changes and the files of a session, to look at {{{1
+ *
+ * All of this runs in a process of its own, see scan_fork().  Nothing is ever
+ * written, and nothing outside of the directory of the session is read.
+ */
+
+/*
+ * Run git with the arguments "args" in the current directory and add what it
+ * writes to "out", not more than "max" bytes.  Returns 0 when it fails.
+ */
+    static int
+git_run(const char *const *args, buf_T *out, size_t max)
+{
+    const char *argv[24] = {"git", "--no-optional-locks",
+                        "--literal-pathspecs", "-c", "core.quotepath=false"};
+    size_t start = out->len;
+    int p[2], i, status = -1;
+    ssize_t n;
+    pid_t pid;
+
+    for (i = 5; i < 23 && *args != NULL; ++i)
+        argv[i] = *args++;
+    argv[i] = NULL;
+    if (pipe(p) != 0)
+        return 0;
+    pid = fork();
+    if (pid == 0)
+    {
+        int null = open("/dev/null", O_RDWR);
+
+        signal(SIGPIPE, SIG_DFL);
+        (void)dup2(p[1], 1);
+        (void)dup2(null, 2);
+        close(p[0]);
+        if (p[1] > 2)
+            close(p[1]);
+        /* It stays for the program that is started here. */
+        alarm(20);
+        execvp("git", (char *const *)argv);
+        _exit(127);
+    }
+    close(p[1]);
+    while (pid > 0 && out->len - start < max && buf_room(out, 65536))
+    {
+        size_t room = max - (out->len - start);
+
+        n = read(p[0], out->s + out->len, room < 65536 ? room : 65536);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        out->len += (size_t)n;
+    }
+    close(p[0]);
+    if (pid < 0)
+        return 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    /* When it had more to say it was stopped. */
+    return out->len - start >= max
+                            || (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* Prepare the process.  Returns 0 when "dir" is not there. */
+    static int
+look_start(const char *dir)
+{
+    signal(SIGCHLD, SIG_DFL);
+    alarm(60);
+    return chdir(dir) == 0;
+}
+
+/* Go to the top of the repository, the paths of git start there. */
+    static int
+look_top(void)
+{
+    static const char *const args[] = {"rev-parse", "--show-toplevel", NULL};
+    buf_T b;
+    int ok;
+
+    memset(&b, 0, sizeof b);
+    ok = git_run(args, &b, PATH_MAX) && b.len > 1 && b.s[b.len - 1] == '\n';
+    if (ok)
+    {
+        b.s[b.len - 1] = '\0';
+        ok = chdir(b.s) == 0;
+    }
+    buf_free(&b);
+    return ok;
+}
+
+/* True for a path that stays below the current directory by its looks, and
+ * that is not in the directory of git.  "" is the directory itself. */
+    static int
+look_path_ok(const char *path)
+{
+    const char *p;
+
+    for (p = path; *p != '\0'; ++p)
+        if ((unsigned char)*p < ' ')
+            return 0;
+    p = path;
+    while (*p != '\0')
+    {
+        size_t n = strcspn(p, "/");
+
+        if (n == 0 || (n == 1 && p[0] == '.')
+                || (n == 2 && p[0] == '.' && p[1] == '.')
+                || (n == 4 && strncasecmp(p, ".git", 4) == 0))
+            return 0;
+        p += n;
+        if (*p == '/' && *++p == '\0')
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * Get the real path of "path", below the current directory.  Returns 1 when it
+ * is there, 0 when it does not exist and -1 when a link leads somewhere else.
+ */
+    static int
+look_real(const char *path, char *real)
+{
+    char top[PATH_MAX];
+    size_t n;
+
+    if (realpath(".", top) == NULL)
+        return -1;
+    if (realpath(*path != '\0' ? path : ".", real) == NULL)
+        return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+    n = strlen(top);
+    if (n == 1)                     /* the root directory */
+        n = 0;
+    if (strncmp(real, top, n) != 0 || (real[n] != '/' && real[n] != '\0'))
+        return -1;
+    return real[n] == '\0' || look_path_ok(real + n + 1) ? 1 : -1;
+}
+
+/* The changed files: ">" and where the session is in its repository, what "git
+ * status" writes, "=", and the counts.  A NUL ends each.  "." is the last one,
+ * "!" when there is no repository. */
+    static void
+look_diff(const char *worktree)
+{
+    static const char *const prefix[] = {"rev-parse", "--show-prefix", NULL};
+    static const char *const status[] = {"status", "--porcelain=v1", "-z",
+                        "--untracked-files=all", "--no-renames", NULL};
+    static const char *const counts[] = {"diff", "HEAD", "--numstat", "-z",
+                        "--no-renames", "--no-ext-diff", NULL};
+    buf_T b;
+
+    memset(&b, 0, sizeof b);
+    (void)buf_add(&b, ">", 1);
+    if (!look_start(worktree) || !git_run(prefix, &b, PATH_MAX)
+                                || b.s[b.len - 1] != '\n' || !look_top())
+    {
+        b.len = 0;
+        (void)buf_add(&b, "!", 2);
+    }
+    else if (b.s[b.len - 1] = '\0', !git_run(status, &b, SV_MESSAGE))
+    {
+        b.len = 0;
+        (void)buf_add(&b, "!", 2);
+    }
+    else
+    {
+        (void)buf_add(&b, "=", 2);
+        /* Fails without a commit, then there are no counts. */
+        (void)git_run(counts, &b, SV_MESSAGE);
+        (void)buf_add(&b, ".", 2);
+    }
+    (void)fwrite(b.s, 1, b.len, stdout);
+    fflush(stdout);
+}
+
+/* What is in directory "path": "d" or "f" and the name, with a NUL. */
+    static void
+look_dir(const char *worktree, const char *path)
+{
+    char real[PATH_MAX];
+    DIR *d = NULL;
+    struct dirent *e;
+
+    if (look_start(worktree) && look_path_ok(path)
+                                                && look_real(path, real) == 1)
+        d = opendir(real);
+    if (d == NULL)
+    {
+        (void)fwrite("!", 1, 2, stdout);
+        fflush(stdout);
+        return;
+    }
+    while ((e = readdir(d)) != NULL)
+    {
+        struct stat st;
+        int is_dir;
+
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        is_dir = fstatat(dirfd(d), e->d_name, &st, 0) == 0
+                                                        && S_ISDIR(st.st_mode);
+        if (is_dir && strcasecmp(e->d_name, ".git") == 0)
+            continue;
+        (void)fputc(is_dir ? 'd' : 'f', stdout);
+        (void)fwrite(e->d_name, 1, strlen(e->d_name) + 1, stdout);
+    }
+    closedir(d);
+    (void)fwrite(".", 1, 2, stdout);
+    fflush(stdout);
+}
+
+/* Write "what", with a "+" when there is more than what follows, and the text.
+ * It is cut after a whole line. */
+    static void
+look_put(const char *what, const char *s, size_t n, int more)
+{
+    if (more)
+    {
+        size_t u = n;
+
+        while (u > 0 && s[u - 1] != '\n')
+            --u;
+        if (u > 0)
+            n = u;
+    }
+    printf("%s%s\n", what, more ? "+" : "");
+    (void)fwrite(s, 1, n, stdout);
+}
+
+/*
+ * The text of the file "path".  The first line tells what it is: "diff", all of
+ * the file with its changes, "new", "same", or why there is none: "binary",
+ * "large", "gone" or "no".  For "top" the path starts at the repository.
+ */
+    static void
+look_file(const char *worktree, int top, const char *path)
+{
+    const char *diff[] = {"diff", "HEAD", "-U1000000", "--no-color",
+            "--no-ext-diff", "--no-textconv", "--no-renames", "--", path, NULL};
+    const char *state[] = {"status", "--porcelain=v1", "-z",
+                "--untracked-files=all", "--no-renames", "--", path, NULL};
+    char real[PATH_MAX];
+    struct stat st;
+    buf_T b;
+    int fd = -1, found = -1;
+    char *at = NULL;
+
+    memset(&b, 0, sizeof b);
+    if (look_start(worktree) && (!top || look_top()) && *path != '\0'
+                                                        && look_path_ok(path))
+        found = look_real(path, real);
+    if (found > 0)
+    {
+        /* Not waiting for the other side of a pipe. */
+        fd = open(real, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+            found = -1;
+        else if (st.st_size > 16 * 1024 * 1024)
+        {
+            look_put("large", "", 0, 0);
+            fflush(stdout);
+            return;
+        }
+    }
+    if (found < 0)
+    {
+        look_put("no", "", 0, 0);
+        fflush(stdout);
+        return;
+    }
+
+    if (git_run(diff, &b, SV_FILE) && b.len > 0 && buf_add(&b, "", 1))
+    {
+        --b.len;
+        at = strstr(b.s, "\n@@ ");
+        if (at == NULL && strstr(b.s, "\nBinary files ") != NULL)
+        {
+            look_put("binary", "", 0, 0);
+            fflush(stdout);
+            return;
+        }
+    }
+    if (at != NULL)
+        look_put("diff", at + 1, b.len - (size_t)(at + 1 - b.s),
+                                                            b.len >= SV_FILE);
+    else if (found == 0)
+        look_put("gone", "", 0, 0);
+    else
+    {
+        int is_new;
+        ssize_t n;
+
+        b.len = 0;
+        is_new = git_run(state, &b, 4096) && b.len > 2
+                                            && (b.s[0] == '?' || b.s[0] == 'A');
+        b.len = 0;
+        while (b.len <= SV_FILE && buf_room(&b, 65536)
+                        && (n = read(fd, b.s + b.len, 65536)) != 0)
+        {
+            if (n < 0 && errno != EINTR)
+                break;
+            if (n > 0)
+                b.len += (size_t)n;
+        }
+        if (memchr(b.s, '\0', b.len < 8000 ? b.len : 8000) != NULL)
+            look_put("binary", "", 0, 0);
+        else
+            look_put(is_new ? "new" : "same", b.s,
+                    b.len > SV_FILE ? SV_FILE : b.len, b.len > SV_FILE);
+    }
+    fflush(stdout);
+}
+
+/* "DIFF id", "DIR id path" or "FILE id D|F path". */
+    static void
+look(conn_T *c, int what, const char *arg, size_t left)
+{
+    char head[PATH_MAX + 64];
+    const char *path = "";
+    int id = 0, used = 0, top = 0;
+    row_T *r;
+
+    if (strlen(arg) != left || left > PATH_MAX || strchr(arg, '\n') != NULL
+                                    || sscanf(arg, "%d%n", &id, &used) < 1)
+        return;
+    if (what != 'D' && arg[used] == ' ')
+        path = arg + used + 1;
+    if (what == 'V')
+    {
+        if ((*path != 'D' && *path != 'F') || path[1] != ' ')
+            return;
+        top = *path == 'D';
+        path += 2;
+    }
+    snprintf(head, sizeof head, "%c %s\n", what, arg);
+    r = row_find(id);
+    if (r == NULL)
+        send_text(c, head);
+    else if (scan_fork(c, head) == 0)
+    {
+        if (what == 'D')
+            look_diff(r->worktree);
+        else if (what == 'L')
+            look_dir(r->worktree, path);
+        else
+            look_file(r->worktree, top, path);
+        _exit(0);
     }
 }
 
@@ -1932,6 +2307,12 @@ conn_message(conn_T *c, char *s, size_t n)
     }
     else if (IS("LIST"))
         scan_start(c, atoi(arg));
+    else if (IS("DIFF"))
+        look(c, 'D', arg, left);
+    else if (IS("DIR"))
+        look(c, 'L', arg, left);
+    else if (IS("FILE"))
+        look(c, 'V', arg, left);
     else if (IS("LOAD"))
     {
         if (sscanf(arg, "%d %n", &id, &used) >= 1)
@@ -2625,11 +3006,13 @@ check_address(void)
     static void
 serve(void)
 {
-    static struct pollfd fds[4 + SV_CONN + SV_SESS + 4];
+    static struct pollfd fds[4 + SV_CONN + SV_SESS + SV_SCANS];
     conn_T *c;
     agent_T *a;
     int i;
 
+    for (i = 0; i < SV_SCANS; ++i)
+        scans[i].fd = -1;
     while (!stopping)
     {
         int n = 0, at_conn, at_agent, at_scan;
@@ -2663,7 +3046,7 @@ serve(void)
             WATCH(a->fd, (short)(POLLIN
                                     | (buf_empty(&a->out) ? 0 : POLLOUT)));
         at_scan = n;
-        for (i = 0; i < 4; ++i)
+        for (i = 0; i < SV_SCANS; ++i)
             WATCH(scans[i].fd, POLLIN);
 #undef WATCH
         if (poll(fds, (nfds_t)n, step != STEP_UP ? 10 : 5000) < 0)
@@ -2681,7 +3064,7 @@ serve(void)
             if (fds[at_agent + i].revents != 0 && agents[i].fd >= 0
                     && !agent_read(&agents[i]))
                 agent_close(&agents[i]);
-        for (i = 0; i < 4; ++i)
+        for (i = 0; i < SV_SCANS; ++i)
             if (fds[at_scan + i].revents != 0 && scans[i].fd >= 0)
                 scan_read(&scans[i]);
         for (i = 0; i < SV_CONN; ++i)

@@ -13,13 +13,24 @@
 </head>
 <body>
 <div id="app" data-view="home">
-  <aside id="side" aria-label="Sessions">
+  <aside id="side" aria-label="Sessions and files">
     <div class="side-top">
       <button id="brand" class="brand" type="button"><b>aVim</b><span id="host"></span></button>
       <button id="sideClose" class="icon" type="button" aria-label="Close the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <nav id="list"></nav>
-    <button class="new" type="button" data-new><span>+</span> Start new session</button>
+    <div class="tabs" role="tablist" aria-label="What the list shows">
+      <button type="button" role="tab" data-tab="sessions" aria-selected="true">Sessions</button>
+      <button type="button" role="tab" data-tab="diff" aria-selected="false">Diff<i hidden></i></button>
+      <button type="button" role="tab" data-tab="files" aria-selected="false">Files</button>
+    </div>
+    <div id="panel" class="pane">
+      <nav id="list"></nav>
+      <button class="new" type="button" data-new><span>+</span> Start new session</button>
+    </div>
+    <div id="look" class="pane" hidden>
+      <div class="of"><i class="dot"></i><b></b><span></span><i class="spin" hidden></i></div>
+      <div id="tree"></div>
+    </div>
   </aside>
   <div id="veil"></div>
   <main>
@@ -27,7 +38,7 @@
       <button id="back" class="icon" type="button" aria-label="All sessions"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
       <div id="title"><b></b><span></span></div>
       <button id="size" class="icon only-session" type="button" aria-label="Text size"><svg viewBox="0 0 24 24"><path d="M3 18L8 6l5 12M4.8 14h6.4M15 18l3-7.5 3 7.5M16.1 15.5h3.8"/></svg></button>
-      <button id="burger" class="icon" type="button" aria-label="Sessions"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><i></i></button>
+      <button id="burger" class="icon" type="button" aria-label="Sessions, changes and files"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg><i></i></button>
     </header>
     <div id="net" role="status" hidden></div>
     <section id="home">

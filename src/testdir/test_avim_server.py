@@ -181,6 +181,7 @@ class Page:
         self.epoch = None
         self.rows = []
         self.said = []
+        self.looked = ''
         self.new = ''
 
     def more(self, seconds):
@@ -231,6 +232,8 @@ class Page:
                     i, _, line = r.partition(' ')
                     self.lines[int(i)] = line
             self.lines = {i: s for i, s in self.lines.items() if f[3] <= i < f[4]}
+        elif text[0] in 'DLV':
+            self.looked = text.replace('\0', '|')
         elif text[0] != 'P':
             self.said.append(head)
             if text[0] == 'N':
@@ -255,6 +258,7 @@ class Page:
 #   screen {pattern}	wait for it on the screen of the agent
 #   rows {pattern}	wait for it in the table of the sessions
 #   said {pattern}	wait for a message that is not one of those
+#   looked {pattern}	wait for the changes, a directory or a file, "|" is a NUL
 #   "{new}" is the number of the session that was created last.
 #   gone		wait for the end of the connection
 #   stranger		try to get in without the key, and from another site
@@ -282,6 +286,7 @@ def client():
             arg = arg.replace('\\n', '\n').replace('\\r', '\r').replace('{new}', page.new)
             if word == 'send':
                 page.said = []
+                page.looked = ''
                 page.send(arg)
                 continue
             if word == 'gone':
@@ -292,6 +297,7 @@ def client():
                     continue
             what = {'screen': page.text,
                     'rows': lambda: '\n'.join('\t'.join(r) for r in page.rows),
+                    'looked': lambda: page.looked,
                     'said': lambda: '\n'.join(page.said)}[word]
             if not page.until(lambda: re.search(arg, what())):
                 raise ValueError('no %r in %r' % (arg, what()))

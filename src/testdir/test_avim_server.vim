@@ -317,6 +317,68 @@ func Test_avim_server_ends()
   call WaitForAssert({-> assert_equal([], s:Servers(parent))}, 5000)
 endfunc
 
+" The changes and the files can be looked at, and nothing outside of the session.
+func Test_avim_server_look()
+  CheckExecutable git
+  CheckExecutable python3
+  let repo = s:Repo()
+  call mkdir(repo .. '/sub')
+  call writefile(['one', 'two', 'three'], repo .. '/sub/a file.txt')
+  call writefile(['gone'], repo .. '/gone.txt')
+  call writefile(['same'], repo .. '/same.txt')
+  call writefile(0z610062, repo .. '/binary')
+  call writefile(['secret'], repo .. '-home/secret')
+  let git = 'git -C ' .. shellescape(repo)
+  call system(git .. ' add -A')
+  call system(git .. ' -c user.name=test -c user.email=test@example.com commit -q -m files')
+  call writefile(['one', '2', 'three'], repo .. '/sub/a file.txt')
+  call delete(repo .. '/gone.txt')
+  call writefile(['new'], repo .. '/new.txt')
+  call system('ln -s ../' .. fnamemodify(repo, ':t') .. '-home/secret ' .. shellescape(repo .. '/link'))
+  call system('ln -s ../' .. fnamemodify(repo, ':t') .. '-home ' .. shellescape(repo .. '/out'))
+
+  let buf = s:Start(repo)
+  call s:See(buf, 'history 29\_.*size \d\+x\d\+')
+  let url = s:Serve(buf)
+  if url == ''
+    call s:Stop(buf, repo)
+    throw 'Skipped: not in a local network'
+  endif
+  call s:Client(url, [
+        \ 'send DIFF 1',
+        \ 'looked ^D 1\n>\|.* D gone\.txt\|.* M sub/a file\.txt\|.*\?\? new\.txt\|.*=\|.*1\t1\tsub/a file\.txt\|\.\|$',
+        \ 'send DIR 1 ',
+        \ 'looked ^L 1 \n(?=.*\bdsub\|)(?=.*\bfsame\.txt\|)(?!.*d\.git\|).*\|\.\|$',
+        \ 'send DIR 1 sub',
+        \ 'looked ^L 1 sub\nfa file\.txt\|\.\|$',
+        \ 'send FILE 1 D sub/a file.txt',
+        \ 'looked ^V 1 D sub/a file\.txt\ndiff\n@@ .*\n one\n-two\n\+2\n three\n$',
+        \ 'send FILE 1 D gone.txt',
+        \ 'looked \ndiff\n@@ .*\n-gone\n$',
+        \ 'send FILE 1 D new.txt',
+        \ 'looked \nnew\nnew\n$',
+        \ 'send FILE 1 F same.txt',
+        \ 'looked \nsame\nsame\n$',
+        \ 'send FILE 1 F binary',
+        \ 'looked \nbinary\n$',
+        \ 'send FILE 1 F link',
+        \ 'looked \nno\n$',
+        \ 'send FILE 1 F out/secret',
+        \ 'looked \nno\n$',
+        \ 'send FILE 1 F ../' .. fnamemodify(repo, ':t') .. '-home/secret',
+        \ 'looked \nno\n$',
+        \ 'send FILE 1 F ' .. repo .. '-home/secret',
+        \ 'looked \nno\n$',
+        \ 'send FILE 1 F .git/config',
+        \ 'looked \nno\n$',
+        \ 'send DIR 1 out',
+        \ 'looked ^L 1 out\n!\|$',
+        \ 'send DIR 1 ..',
+        \ 'looked ^L 1 \.\.\n!\|$',
+        \ ])
+  call s:Stop(buf, repo)
+endfunc
+
 " The page shows the menus of the agents as lists to tap.
 func Test_avim_server_menus()
   CheckExecutable node
